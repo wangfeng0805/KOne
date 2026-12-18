@@ -81,7 +81,7 @@ class ZentaoClient:
         if not (settings.ZENTAO_ACCOUNT and settings.ZENTAO_PASSWORD):
             raise ZentaoError("尚未配置禅道账号：请在 .env 配置 ZENTAO_ACCOUNT / ZENTAO_PASSWORD（建议只读服务账号）")
         self.base = base_url.rstrip("/") + "/"
-        self.client = ext.http_client()
+        self.client = ext.http_client(follow_redirects=False)
         self.mode = ""          # legacy / rest
         self.session_param: dict = {}
 
@@ -89,7 +89,11 @@ class ZentaoClient:
         self.client.close()
 
     def __enter__(self):
-        self.login()
+        try:
+            self.login()
+        except Exception:
+            self.close()
+            raise
         return self
 
     def __exit__(self, *a):
@@ -191,7 +195,10 @@ class ZentaoClient:
         out, seen = [], set()
         groups = raw.values() if isinstance(raw, dict) else [raw or []]
         for g in groups:
-            items = g.values() if isinstance(g, dict) else g
+            if isinstance(g, dict) and g.get("id"):
+                items = [g]
+            else:
+                items = g.values() if isinstance(g, dict) else g
             for t in items or []:
                 if isinstance(t, dict) and t.get("id") and int(t["id"]) not in seen:
                     seen.add(int(t["id"]))
@@ -204,13 +211,7 @@ class ZentaoClient:
             ids = list(dict.fromkeys(int(x) for x in re.findall(r"task-view-(\d+)", r.text)))[:30]
         except httpx.HTTPError:
             return []
-        out = []
-        for tid in ids:
-            try:
-                out.append(self._task_brief(self.get_task(tid)))
-            except ZentaoError:
-                continue
-        return out
+        return [self._task_brief({"id": tid, "name": f"任务 #{tid}"}) for tid in ids]
 
     # ---------------- 任务
     def get_task(self, task_id: int) -> dict:

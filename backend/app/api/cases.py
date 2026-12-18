@@ -252,17 +252,19 @@ async def upload(case_id: int, file: UploadFile = File(...), kind: str = Form("a
 
 
 @router.get("/attachments/{att_id}/file")
-def download(att_id: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+def download(att_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
     att = db.get(Attachment, att_id)
-    if not att or not Path(att.stored_path).exists():
+    if not att or (att.case_id is None and att.uploaded_by != user.username) or not Path(att.stored_path).exists():
         raise HTTPException(404, "附件不存在")
     return FileResponse(att.stored_path, media_type=att.mime, filename=att.filename,
                         content_disposition_type="inline")
 
 
 @router.delete("/attachments/{att_id}")
-def delete_attachment(att_id: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+def delete_attachment(att_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
     att = db.get(Attachment, att_id)
+    if att and att.case_id is None and att.uploaded_by != user.username:
+        raise HTTPException(404, "附件不存在")
     if att:
         case_id = att.case_id
         stored = att.stored_path
@@ -297,10 +299,30 @@ async def import_excel(library_id: int = Form(1), file: UploadFile = File(...),
 # ---------- AI 草稿采纳 ----------
 @router.post("/drafts/accept")
 def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    from ..models import DraftReceipt
+    from ..services import jobs
+
+    job = jobs.load(db, user.username, body.job_id, lock=True) if body.job_id else None
+    if not job and any(len(str(d.get("draft_id", ""))) == 32 for d in body.drafts):
+        raise HTTPException(409, "请从对应生成任务采纳草稿")
+    stored = jobs.draft_map(job) if job else {}
+    if job and job.state["library_id"] != body.library_id:
+        raise HTTPException(409, "用例库与任务不匹配")
     name = user.display_name or user.username
     lib_id = _default_lib_id(db, body.library_id)
     ids = []
+    accepted_ids = []
     for d in body.drafts:
+        if job:
+            original = stored.get(d.get("draft_id"))
+            if not original or original.get("discarded"):
+                raise HTTPException(409, "草稿不属于当前任务或已放弃")
+            if original.get("accepted_case_id"):
+                accepted_ids.append(original["accepted_case_id"])
+                continue
+            d = {**original, **d, "point_ids": original["point_ids"]}
+            if not str(d.get("title") or "").strip() or not d.get("steps"):
+                raise HTTPException(422, "请填写用例标题和步骤")
         levels = [str(d.get(k) or "").strip() for k in ("product", "module_name", "menu_l1", "menu_l2")]
         mpath = str(d.get("module_path") or "").strip()
         if not any(levels) and mpath:
@@ -328,9 +350,20 @@ def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User =
             continue
         case = case_svc.create_case(db, data, name, source="ai", reviewer=name)
         att_ids = list({*(body.attachment_ids or []), *(d.get("attachment_ids") or [])})
+        if job:
+            att_ids = list(set(job.state["attachment_ids"]) | set(att_ids))
+            extras = set(att_ids) - set(job.state["attachment_ids"])
+            if any(a.source_type not in ("", "upload") for a in jobs.verify_files(db, user.username, extras)):
+                raise HTTPException(409, "请使用本次任务的引用资料")
+            jobs.verify_files(db, user.username, job.state["attachment_ids"])
+            db.add(DraftReceipt(job_id=job.id, draft_id=d["draft_id"], case_id=case.id))
+            original.update(data, accepted_case_id=case.id, attachment_ids=att_ids)
         if att_ids:
             _bind_attachments(db, case, att_ids, clone=True)
         ids.append(case.id)
+        accepted_ids.append(case.id)
+    if job:
+        jobs.reviewed(job)
     db.commit()
     case_svc.sync_index(db, ids)
-    return {"created": ids}
+    return {"created": ids, "accepted_ids": accepted_ids}

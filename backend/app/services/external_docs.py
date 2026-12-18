@@ -28,7 +28,7 @@ _UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) KasiQA/1.0"
 def http_client(**kw) -> httpx.Client:
     headers = {"User-Agent": _UA, **kw.pop("headers", {})}
     return httpx.Client(transport=_transport, timeout=settings.EXTERNAL_TIMEOUT,
-                        follow_redirects=True, headers=headers, **kw)
+                        follow_redirects=kw.pop("follow_redirects", True), headers=headers, **kw)
 
 
 class SourceError(Exception):
@@ -77,11 +77,11 @@ def extract_links(*texts: str) -> list[str]:
 
 def classify_link(url: str) -> str:
     host = (urlparse(url).hostname or "").lower()
-    if host.endswith("yuque.com"):
+    if host == "yuque.com" or host.endswith(".yuque.com"):
         return "yuque"
     if host.endswith(("feishu.cn", "larksuite.com", "feishu.net", "larkoffice.com")):
         return "feishu"
-    if host.endswith("figma.com"):
+    if host == "figma.com" or host.endswith(".figma.com"):
         return "figma"
     return "other"
 
@@ -150,11 +150,13 @@ def fetch_yuque(url: str) -> dict:
     if len(parts) < 3:
         raise SourceError("语雀地址格式不正确（应为 https://www.yuque.com/团队/知识库/文档）")
     ns, slug = f"{parts[0]}/{parts[1]}", parts[2]
-    base = f"{p.scheme}://{p.netloc}"
+    if p.scheme != "https" or classify_link(url) != "yuque" or p.username or p.port not in (None, 443):
+        raise SourceError("请使用语雀 HTTPS 文档链接")
+    base = f"https://{p.hostname}"
     with http_client() as c:
         if settings.YUQUE_TOKEN:
             r = c.get(f"{base}/api/v2/repos/{ns}/docs/{slug}", params={"raw": 1},
-                      headers={"X-Auth-Token": settings.YUQUE_TOKEN})
+                      headers={"X-Auth-Token": settings.YUQUE_TOKEN}, follow_redirects=False)
             if r.status_code == 200:
                 d = r.json().get("data") or {}
                 body = d.get("body") or html_to_text(d.get("body_html") or "")

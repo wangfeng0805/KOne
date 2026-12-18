@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..models import User
-from ..services import doc_parser
+from ..services import doc_parser, jobs
 from ..services import external_docs as ext
 from ..services.auth import current_user
 from ..services.zentao import ZentaoClient, ZentaoError, parse_story_url
@@ -25,6 +25,7 @@ class StoryReq(BaseModel):
 
 
 class TasksReq(BaseModel):
+    job_id: str | None = None
     base_url: str
     story_id: int
     task_ids: list[int] = Field(default_factory=list)
@@ -34,9 +35,13 @@ def _check_base(base_url: str) -> str:
     p = urlparse(base_url)
     if p.scheme not in ("http", "https") or not p.netloc:
         raise HTTPException(400, "禅道地址无效")
+    if settings.ZENTAO_ACCOUNT and not settings.ZENTAO_BASE_URL:
+        raise HTTPException(400, "请先设置公司禅道 ZENTAO_BASE_URL")
     if settings.ZENTAO_BASE_URL:
-        allow = urlparse(settings.ZENTAO_BASE_URL).netloc
-        if allow and p.netloc != allow:
+        configured = urlparse(settings.ZENTAO_BASE_URL)
+        allow = configured.netloc
+        if (not allow or p.netloc != allow or p.scheme != configured.scheme
+                or p.path.rstrip("/") != configured.path.rstrip("/")):
             raise HTTPException(400, f"仅支持公司禅道地址：{allow}")
     return base_url
 
@@ -118,21 +123,33 @@ def read_story(body: StoryReq, db: Session = Depends(get_db), user: User = Depen
             sources += _file_sources(db, who, zc, s["files"], "prd", parent)
     except ZentaoError as e:
         raise HTTPException(400, str(e)) from e
-    db.commit()
+    db.flush()
     ok_ids = [x["attachment_id"] for x in sources if x["status"] == "ok" and x["attachment_id"]]
     prd_links = [x["url"] for x in sources if x["status"] == "ok" and x["source_type"] in ("yuque", "feishu")]
-    return {
+    result = {
         "base_url": info["base_url"],
         "story": {k: s[k] for k in ("id", "title", "product", "module", "status", "stage", "pri", "url")} | {"url": story_url},
         "tasks": s["tasks"], "sources": sources, "attachment_ids": ok_ids,
         "meta": {"requirement_ids": f"#{s['id']}", "prd_doc": "；".join(prd_links[:3]) or story_url},
         "integrations": ext.integration_status(),
     }
+    job = jobs.story_job(db, who, result)
+    db.commit()
+    return dict(result, job_id=job.id)
 
 
 @router.post("/zentao/tasks")
 def read_tasks(body: TasksReq, db: Session = Depends(get_db), user: User = Depends(current_user)):
     _check_base(body.base_url)
+    job = jobs.load(db, user.username, body.job_id, lock=True) if body.job_id else None
+    if job:
+        card = jobs.card_of(job, "zentao_story")
+        if (job.status != "tasks" or not card or card["_phase"] != "confirm"
+                or card["base_url"] != body.base_url or card["story"]["id"] != body.story_id
+                or not set(body.task_ids).issubset(t["id"] for t in card["tasks"])):
+            raise HTTPException(409, "请重新打开需求并确认其关联任务")
+    if len(body.task_ids) > 20:
+        raise HTTPException(422, "每次最多读取 20 个任务")
     if not body.task_ids:
         raise HTTPException(400, "请至少勾选一个关联任务")
     who = user.username
@@ -166,9 +183,18 @@ def read_tasks(body: TasksReq, db: Session = Depends(get_db), user: User = Depen
                 tasks_out.append(brief)
     except ZentaoError as e:
         raise HTTPException(400, str(e)) from e
-    db.commit()
+    db.flush()
     ok_ids = [x["attachment_id"] for x in sources if x["status"] == "ok" and x["attachment_id"]]
     design_links = [x["url"] for x in sources if x["status"] == "ok" and x["source_type"] in ("yuque", "feishu", "figma")]
-    return {"tasks": tasks_out, "sources": sources, "attachment_ids": ok_ids,
+    result = {"tasks": tasks_out, "sources": sources, "attachment_ids": ok_ids,
             "meta": {"design_doc": "；".join(dict.fromkeys(design_links)) if design_links else
                      "；".join(t["url"] for t in tasks_out[:3])}}
+
+    if job:
+        card.update(taskSources=sources, _taskChecked=body.task_ids, _phase="done")
+        card["meta"].update(result["meta"])
+        card["attachment_ids"] = list(dict.fromkeys(card["attachment_ids"] + ok_ids))
+        job.state["attachment_ids"] = card["attachment_ids"]
+        jobs.save(job)
+    db.commit()
+    return result

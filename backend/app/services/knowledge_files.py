@@ -1,0 +1,98 @@
+"""文件检索专用解析。生成用的预览会截断，检索分段始终从原始文件读取。"""
+from pathlib import Path
+from zipfile import ZipFile
+
+import numpy as np
+from openpyxl import load_workbook
+from PIL import Image, ImageOps
+from pypdf import PdfReader
+
+from . import doc_parser
+
+IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+DOCUMENTS = {".docx", ".xlsx", ".pdf", ".csv", ".md", ".txt", ".json", ".yaml", ".yml", ".html", ".htm"}
+MAX_CHUNKS = 4096
+
+
+def visual_features(path: Path) -> np.ndarray:
+    """缩略图保留色块分布和界面布局，灰度梯度捕获控件边缘，对缩放不敏感。"""
+    with Image.open(path) as image:
+        if image.width * image.height > 40_000_000:
+            raise ValueError("图片像素过大")
+        thumb = ImageOps.exif_transpose(image).convert("RGB").resize((32, 32), Image.Resampling.LANCZOS)
+        rgb = np.asarray(thumb, dtype=np.float32) / 255
+        gray = np.asarray(thumb.convert("L"), dtype=np.float32) / 255
+    dy, dx = np.gradient(gray)
+    return np.concatenate([rgb.flatten(), dx.flatten(), dy.flatten()])
+
+
+def visual_similarity(left: np.ndarray, right: np.ndarray) -> float:
+    rgb, edges = np.split(np.abs(left - right), [32 * 32 * 3])
+    # Color and edge comparisons use different dynamic ranges.
+    distance = 3.5 * np.sqrt(np.mean(rgb ** 2)) + 5 * np.sqrt(np.mean(edges ** 2))
+    return float(np.exp(-distance))
+
+
+def _word(path):
+    heading = ""
+    # Reuse the existing parser's embedded screenshot OCR, preserving body/table order.
+    for line in doc_parser._parse_docx(str(path)).splitlines():
+        if line.startswith("#"):
+            heading = line.lstrip("# ").strip()[:180]
+        if line.strip() and not line.startswith("| ---"):
+            yield heading or "正文", line
+
+
+def _excel(path):
+    book = load_workbook(path, read_only=True, data_only=True)
+    try:
+        for sheet in book:
+            for idx, row in enumerate(sheet.iter_rows(values_only=True), start=1):
+                if any(v is not None for v in row):
+                    yield f"{sheet.title} · 第 {idx} 行", " | ".join(str(v) for v in row if v is not None)
+    finally:
+        book.close()
+
+
+def _blocks(path: Path, suffix: str):
+    if suffix in (".docx", ".xlsx"):
+        with ZipFile(path) as archive:
+            if sum(i.file_size for i in archive.infolist()) > 128 * 1024**2:
+                raise ValueError("文档解压后超过 128 MB")
+        yield from (_word(path) if suffix == ".docx" else _excel(path))
+    elif suffix == ".pdf":
+        for page, obj in enumerate(PdfReader(path).pages, 1):
+            yield f"第 {page} 页", obj.extract_text() or ""
+    elif suffix in DOCUMENTS:
+        raw = path.read_bytes()
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("gb18030", errors="replace")
+        if suffix == ".csv":
+            for idx, line in enumerate(text.splitlines(), 1):
+                yield f"第 {idx} 行", line
+        else:
+            yield "正文", text
+
+
+def chunks(path: Path, suffix: str, fallback: str = ""):
+    """保留页、标题和行号。长文本窗口重叠，避免切掉跨边界的规则。"""
+    blocks = _blocks(path, suffix) if path.is_file() and suffix in DOCUMENTS else [("正文", fallback)]
+    result = []
+    previous = ""
+    for label, content in blocks:
+        text = content.replace("\x00", "").strip()
+        if not text:
+            continue
+        if result and previous == label and len(result[-1][1]) + len(text) < 420:
+            result[-1] = (label, result[-1][1] + "\n" + text)
+            continue
+        previous = label
+        for offset in range(0, len(text), 360):
+            if len(result) >= MAX_CHUNKS:
+                return result, True
+            result.append((label, text[offset:offset + 420]))
+            if offset + 420 >= len(text):
+                break
+    return result, False

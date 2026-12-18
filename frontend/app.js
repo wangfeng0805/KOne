@@ -22,6 +22,27 @@ const emptyCase = (libraryId, modulePath) => {
 createApp({
   template: '#tpl',
   setup() {
+    const workspace = ref('cases');
+    const aiOpen = ref(false);
+    watch(aiOpen, open => { if (open && !integrations.value) loadIntegrations(); });
+    const showFilters = ref(false);
+    const inputMode = ref('question');
+    const treeOpen = ref(false);
+    const taskBusy = ref(false);
+    const accepting = ref(false);
+    const jobs = ref([]);
+    const jobId = ref(null);
+    const activeJob = computed(() => jobs.value.find(job => job.id === jobId.value));
+    const canRetry = ref(false);
+    const statusLabels = {
+      tasks: '确认任务', analysis: '分析中', decision: '确认信息', coverage: '确认测试点',
+      generating: '生成中', drafts: '待审核', partial: '部分完成', completed: '已完成', failed: '失败',
+    };
+    const knowledge = reactive({ q: '', kind: 'all', file: null, busy: false, items: [], warnings: [], searched: false });
+    const filePicker = ref(null);
+    const knowledgeInput = ref(null);
+    const searchKinds = { all: '全部', case: '用例', document: '文档', image: '图片' };
+
     const token = ref(localStorage.getItem('tc_token') || '');
     const user = ref(null);
     const loginForm = reactive({ username: '', password: '' });
@@ -75,7 +96,102 @@ createApp({
       const r = await api('/api/auth/login', { method: 'POST', json: loginForm });
       token.value = r.token; localStorage.setItem('tc_token', r.token); user.value = r.user; await init();
     }
-    function logout() { token.value = ''; user.value = null; localStorage.removeItem('tc_token'); }
+    function logout() {
+      token.value = ''; user.value = null; localStorage.removeItem('tc_token');
+      aiOpen.value = false;
+      workspace.value = 'cases';
+      resetChat();
+      jobs.value = [];
+      editorOpen.value = false;
+      Object.assign(knowledge, { q: '', file: null, items: [], warnings: [], searched: false });
+      loginForm.password = '';
+    }
+    function switchWorkspace(view) {
+      workspace.value = view;
+      inputMode.value = view === 'analysis' && !jobId.value ? 'analysis' : 'question';
+      aiOpen.value = false;
+      treeOpen.value = false;
+      if (view === 'analysis') {
+        loadIntegrations();
+        loadJobs();
+      }
+      if (view === 'knowledge') nextTick(() => knowledgeInput.value?.focus());
+    }
+
+    function pickKnowledge(file) {
+      if (knowledge.busy || !file) return;
+      knowledge.file = file;
+      knowledge.searched = false;
+    }
+    async function searchKnowledge() {
+      if (knowledge.busy) return;
+      if (!knowledge.q.trim() && !knowledge.file) return ElMessage.warning('请输入关键词或选择文件');
+      const data = new FormData();
+      data.append('kind', knowledge.kind);
+      data.append('library_id', libraryId.value);
+      data.append('q', knowledge.q.trim());
+      data.append('limit', '30');
+      if (knowledge.file) data.append('file', knowledge.file);
+      knowledge.busy = true;
+      knowledge.searched = false;
+      knowledge.items = [];
+      knowledge.warnings = [];
+      try {
+        const result = await api('/api/knowledge/search', { method: 'POST', body: data });
+        knowledge.items = result.items || [];
+        knowledge.warnings = result.warnings || [];
+        knowledge.searched = true;
+      } catch (error) {
+        knowledge.warnings = [error.message];
+      } finally { knowledge.busy = false; }
+    }
+
+    let jobsRequest = 0;
+    let pollingTimer;
+    async function loadJobs() {
+      const requestId = ++jobsRequest;
+      const list = await api('/api/jobs');
+      if (requestId === jobsRequest && user.value) jobs.value = list;
+    }
+    function watchRunningJob(id) {
+      clearTimeout(pollingTimer);
+      if (jobId.value !== id || !['analysis', 'generating'].includes(activeJob.value?.status)) return;
+      pollingTimer = setTimeout(async () => {
+        if (jobId.value !== id || !user.value) return;
+        try {
+          await loadJobs();
+          if (jobId.value !== id) return;
+          if (['analysis', 'generating'].includes(activeJob.value?.status)) watchRunningJob(id);
+          else if (!busy.value) await resumeJob(id);
+        } catch (e) {
+          if (user.value) ElMessage.warning('暂时无法刷新任务，请稍后从任务历史重新打开');
+        }
+      }, 3500);
+    }
+    async function resumeJob(id) {
+      if (busy.value) return;
+      taskBusy.value = true;
+      try {
+        const job = await api('/api/jobs/' + encodeURIComponent(id));
+        resetChat();
+        jobId.value = job.id;
+        inputMode.value = 'question';
+        canRetry.value = !!job.retryable;
+        const entry = jobs.value.find(j => j.id === job.id);
+        if (entry) entry.status = job.status;
+        watchRunningJob(job.id);
+        messages.value = (job.messages || []).map(m => ({
+          ...m, loading: false, cards: (m.cards || []).map(hydrateCard),
+        }));
+        treeOpen.value = false;
+        scrollDown();
+      } finally { taskBusy.value = false; }
+    }
+    function retryJob() {
+      if (busy.value || !jobId.value) return;
+      streamChatRequest({ job_id: jobId.value, card_action: { type: 'retry' } },
+        { role: 'user', text: '继续上次分析', cards: [] });
+    }
 
     async function init() {
       meta.value = await api('/api/meta');
@@ -137,6 +253,7 @@ createApp({
     }
     function selectModule(id) {
       moduleId.value = id;
+      treeOpen.value = false;
       if (!id) treeRef.value?.setCurrentKey(null);
       reloadList();
     }
@@ -253,7 +370,7 @@ createApp({
     // ---------- 用例新建 / 编辑（含未保存前的图片与文档上传） ----------
     const editorOpen = ref(false); const editorTab = ref('case');
     const editing = ref(emptyCase(1, '')); const history = ref([]);
-    const similarCases = ref([]); let simTimer = null; let pendingDraft = null;
+    const similarCases = ref([]); let simTimer = null; const pendingDraft = ref(null);
     const caseFileInput = ref(null); let caseUploadKind = 'attachment';
 
     const editingStages = computed({
@@ -268,12 +385,14 @@ createApp({
     function onEditHierarchyChange(lvl) { onHierarchyLevelChange(editing.value, lvl); }
 
     function newCase(prefill) {
+      pendingDraft.value = null;
       editing.value = { ...emptyCase(libraryId.value, currentModulePath.value), ...(prefill || {}) };
       if (!editing.value.attachment_ids) editing.value.attachment_ids = [];
       if (!editing.value.attachments) editing.value.attachments = [];
       similarCases.value = []; editorTab.value = 'case'; editorOpen.value = true;
     }
     async function openCase(id) {
+      pendingDraft.value = null;
       const c = await api(`/api/cases/${id}`);
       if (!c.steps.length) c.steps.push({ step: '', expected: '', level: 0 });
       editing.value = { ...c, attachment_ids: [], note: '' };
@@ -350,6 +469,17 @@ createApp({
       if (!c.title.trim()) return ElMessage.error('请填写用例名称');
       const body = { ...c };
       ['id', 'attachments', 'module_path', 'created_at', 'updated_at', 'owner', 'reviewer', 'revision', 'zentao_id'].forEach(k => delete body[k]);
+      if (pendingDraft.value && !c.id) {
+        const draft = pendingDraft.value;
+        const result = await acceptDrafts([{ ...draft, ...body }], body.attachment_ids);
+        if (result) {
+          Object.assign(draft, body);
+          draft._state = 'accepted';
+          draft.accepted_case_id = result[0];
+          editorOpen.value = false;
+        }
+        return;
+      }
       if (c.id) {
         await api(`/api/cases/${c.id}`, { method: 'PUT', json: body });
         ElMessage.success('已保存');
@@ -357,7 +487,7 @@ createApp({
         const r = await api('/api/cases', { method: 'POST', json: body });
         editing.value.id = r.id;
         ElMessage.success('已创建');
-        if (pendingDraft) { pendingDraft._state = 'accepted'; pendingDraft = null; }
+
       }
       const fresh = await api(`/api/cases/${editing.value.id}`);
       editing.value = { ...fresh, attachment_ids: [], note: '' };
@@ -384,8 +514,43 @@ createApp({
     }
 
     // ---------- AI 助手：上传 PRD/UI图 + 交互式决策卡片 + 批量生成草稿 ----------
-    const aiOpen = ref(false); const messages = ref([]); const chatInput = ref(''); const chatting = ref(false);
+    const messages = ref([]); const chatInput = ref(''); const chatting = ref(false);
     const pendingFiles = ref([]); const uploadingChat = ref(false); const chatFileInput = ref(null);
+    const busy = computed(() => uploadingChat.value || ztLoading.value || chatting.value || taskBusy.value || accepting.value);
+    const allCards = computed(() => messages.value.flatMap(m => m.cards || []));
+    const allDrafts = computed(() => allCards.value.filter(c => c.type === 'case_drafts').flatMap(c => c.items));
+    const latestCoverage = computed(() => allCards.value.filter(c => c.type === 'coverage').at(-1));
+    function linkedDrafts(point) {
+      return allDrafts.value.filter(d => !d.discarded && (d.point_ids || []).includes(point.id));
+    }
+    function coverageLabel(point) {
+      if (!point.selected) return '未选择';
+      if (point.action === '复用') return '复用已有';
+      if (point.action === '待确认') return '待确认';
+      const matches = linkedDrafts(point);
+      if (!matches.length) return '待覆盖';
+      return matches.some(d => d.accepted_case_id) ? '已入库' : matches.length + ' 条草稿';
+    }
+    const coveredCount = computed(() => (latestCoverage.value?.items || []).filter(p =>
+      p.selected && (p.action === '复用' || linkedDrafts(p).length)).length);
+    function selectedCount(card) {
+      return card.items.filter(p => p.selected && p.action !== '待确认').length;
+    }
+    async function confirmCoverage(card) {
+      if (busy.value || card._submitted || !selectedCount(card)) return;
+      if (card.items.some(p => !p.point.trim() || (p.selected && p.action === '待确认'))) {
+        return ElMessage.warning('请填写选中的测试点并确定处理方式');
+      }
+      if (card.items.some(p => p.selected && p.action === '复用' && !p.case_id)) {
+        return ElMessage.warning('没有匹配用例的测试点无法复用');
+      }
+      card._submitted = true;
+      const ok = await streamChatRequest({
+        job_id: card.job_id || jobId.value, library_id: libraryId.value,
+        card_action: { type: 'confirm_coverage', items: card.items },
+      }, { role: 'user', text: '已确认 ' + selectedCount(card) + ' 个测试点', cards: [] });
+      if (!ok) card._submitted = false;
+    }
     let chatUploadKind = 'prd';
     const msgBox = ref(null); let sessionId = 's' + Date.now();
     const tips = [
@@ -394,7 +559,6 @@ createApp({
       '检查「票务高级管理/退票手续费规则」已覆盖哪些边界，还缺什么异常场景',
     ];
 
-    function openPrdAssistant() { aiOpen.value = true; }
 
     // ---------- 禅道需求 → 关联文档 → 关联任务（确认后读取）→ 生成用例 ----------
     const ztUrl = ref(''); const ztLoading = ref(false); const ztInput = ref(null);
@@ -403,8 +567,7 @@ createApp({
       try { integrations.value = await api('/api/integrations/status'); } catch (e) { integrations.value = null; }
     }
     function openZentaoAssistant() {
-      aiOpen.value = true;
-      if (!integrations.value) loadIntegrations();
+      switchWorkspace('analysis');
       nextTick(() => ztInput.value?.focus());
     }
     const srcIcon = t => ({ zentao_story: '📌', zentao_task: '🛠', zentao_file: '📎', yuque: '📗',
@@ -413,14 +576,18 @@ createApp({
 
     async function readZentaoStory() {
       const url = ztUrl.value.trim();
-      if (!url || ztLoading.value || chatting.value) return;
+      if (!url || busy.value) return;
       if (!/^https?:\/\//i.test(url) && !/^#?\d+$/.test(url)) return ElMessage.warning('请粘贴禅道需求详情页地址');
+      resetChat(true);
       ztLoading.value = true;
       messages.value.push({ role: 'user', text: '🔗 禅道需求：' + url, files: [], cards: [] });
       const bot = reactive({ role: 'bot', text: '', cards: [], steps: ['正在读取禅道需求及需求中的语雀 / 飞书 / Figma 文档'], loading: true });
       messages.value.push(bot); scrollDown();
       try {
         const r = await api('/api/zentao/story', { method: 'POST', json: { url } });
+        jobId.value = r.job_id;
+        inputMode.value = 'question';
+        loadJobs();
         ztUrl.value = '';
         const card = reactive({
           type: 'zentao_story', ...r, taskSources: [],
@@ -439,19 +606,21 @@ createApp({
     }
 
     async function confirmZentaoTasks(card) {
-      if (!card._taskChecked.length || card._phase !== 'confirm') return;
+      if (busy.value || !card._taskChecked.length || card._phase !== 'confirm') return;
+      taskBusy.value = true;
       card._phase = 'reading';
       try {
         const r = await api('/api/zentao/tasks', { method: 'POST', json: {
-          base_url: card.base_url, story_id: card.story.id, task_ids: card._taskChecked } });
+          job_id: card.job_id || jobId.value, base_url: card.base_url, story_id: card.story.id, task_ids: card._taskChecked } });
         card.taskSources = r.sources;
         card.attachment_ids = [...card.attachment_ids, ...r.attachment_ids];
         card.meta = { ...card.meta, ...r.meta };
         await startZentaoAnalysis(card);
       } catch (e) { card._phase = 'confirm'; }
+      finally { taskBusy.value = false; }
     }
     async function skipZentaoTasks(card) {
-      if (card._phase !== 'confirm') return;
+      if (busy.value || card._phase !== 'confirm') return;
       card._taskChecked = [];
       await startZentaoAnalysis(card);
     }
@@ -468,12 +637,27 @@ createApp({
       if (card.meta.prd_doc) lines.push(`Prod文档：${card.meta.prd_doc}`);
       if (card.meta.design_doc) lines.push(`研发设计文档：${card.meta.design_doc}`);
       const extra = pendingFiles.value.splice(0);
+      if (chatInput.value.trim()) lines.push('补充要求：' + chatInput.value.trim());
+      chatInput.value = '';
       await streamChatRequest({
-        message: lines.join('\n'), session_id: sessionId, library_id: libraryId.value, module_id: moduleId.value,
+        job_id: card.job_id || jobId.value, message: lines.join('\n'), session_id: sessionId, library_id: libraryId.value, module_id: moduleId.value,
         attachment_ids: [...card.attachment_ids, ...extra.map(f => f.id)],
       }, { role: 'user', text: `开始分析禅道需求 #${s.id}` + (usedTasks.length ? ` 及 ${usedTasks.length} 个关联任务` : ''), files: extra, cards: [] });
     }
-    function resetChat() { messages.value = []; pendingFiles.value = []; sessionId = 's' + Date.now(); }
+    function resetChat(keepInput = false) {
+      messages.value = [];
+      clearTimeout(pollingTimer);
+      if (keepInput !== true) {
+        pendingFiles.value = [];
+        chatInput.value = '';
+        ztUrl.value = '';
+      }
+      jobId.value = null;
+      inputMode.value = workspace.value === 'analysis' ? 'analysis' : 'question';
+      canRetry.value = false;
+      sessionId = 's' + Date.now();
+      treeOpen.value = false;
+    }
     const scrollDown = () => nextTick(() => { if (msgBox.value) msgBox.value.scrollTop = msgBox.value.scrollHeight; });
     const kindIcon = k => ({ prd: '📄', design: '📐', image: '🖼', attachment: '📎' }[k] || '📎');
     const kindText = k => ({ prd: 'Prod文档', design: '研发设计', image: '图片', attachment: '附件' }[k] || '附件');
@@ -482,14 +666,14 @@ createApp({
       chatUploadKind = kind;
       if (chatFileInput.value) { chatFileInput.value.value = ''; chatFileInput.value.click(); }
     }
-    async function onChatFilesSelected(e) {
+    async function onChatFilesSelected(e, requestedKind = chatUploadKind) {
       const files = Array.from(e.target.files || []);
-      if (!files.length) return;
+      if (busy.value || !files.length) return;
       uploadingChat.value = true;
       try {
         for (const f of files) {
           const ext = (f.name.split('.').pop() || '').toLowerCase();
-          let k = chatUploadKind;
+          let k = requestedKind;
           if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes(ext) && k === 'prd') k = 'image';
           const att = await uploadOneFile(f, k, null);
           pendingFiles.value.push(att);
@@ -497,6 +681,7 @@ createApp({
       } finally { uploadingChat.value = false; }
     }
     async function onAiPaste(e) {
+      if (busy.value) return;
       const items = Array.from(e.clipboardData?.items || []);
       const imgItems = items.filter(it => it.type.startsWith('image/'));
       if (!imgItems.length) return;
@@ -516,23 +701,39 @@ createApp({
     function hydrateCard(rawCard) {
       const c = reactive(rawCard);
       if (c.type === 'decision_card') {
-        c._submitted = false;
-        c._note = '';
+        c._submitted = !!c._submitted;
+        c._note ??= '';
         c.hierarchy = c.hierarchy || { product: '', module_name: '', menu_l1: '', menu_l2: '' };
         c.meta = c.meta || { version: '', requirement_ids: '', prd_doc: '', design_doc: '', case_type: '功能测试', stage: '功能测试阶段' };
-        c._selectedScopes = [...(c.scope_options || [])];
-        c._answers = {};
+        c._selectedScopes ??= [...(c.scope_options || [])];
+        c._answers ??= {};
         (c.questions || []).forEach(q => {
-          c._answers[q.id] = q.multi ? (q.options?.[0] ? [q.options[0]] : []) : (q.options?.[0] || '');
+          if (q.multi && typeof c._answers[q.id] === 'string') {
+            c._answers[q.id] = c._answers[q.id].split('、').filter(Boolean);
+          }
+          c._answers[q.id] ??= q.multi ? (q.options?.[0] ? [q.options[0]] : []) : (q.options?.[0] || '');
         });
+      } else if (c.type === 'coverage' && !c._submitted) {
+        c.items.forEach(p => { if (p.action === '复用' && p.case_id) p.selected = true; });
       } else if (c.type === 'case_drafts') {
-        (c.items || []).forEach(d => { d._checked = true; d._open = false; d._state = ''; });
+        (c.items || []).forEach(d => {
+          d._checked = true;
+          d._open = false;
+          d._state = d.accepted_case_id ? 'accepted' : (d.discarded ? 'discarded' : '');
+        });
+      } else if (c.type === 'zentao_story') {
+        c.taskSources ??= [];
+        c._taskChecked ??= (c.tasks || []).map(t => t.id);
+        c._phase ??= 'confirm';
       }
       return c;
     }
 
     async function streamChatRequest(payload, userBubble) {
       chatting.value = true;
+      canRetry.value = false;
+      let succeeded = false;
+      let failed = false;
       messages.value.push(userBubble);
       const bot = reactive({ role: 'bot', text: '', cards: [], steps: [], loading: true });
       messages.value.push(bot); scrollDown();
@@ -542,7 +743,11 @@ createApp({
           headers: { 'Content-Type': 'application/json', ...authHeader.value },
           body: JSON.stringify(payload),
         });
-        if (!res.ok) throw new Error(res.statusText);
+        if (res.status === 401) logout();
+        if (!res.ok) {
+          const detail = await res.json().catch(() => ({}));
+          throw new Error(typeof detail.detail === 'string' ? detail.detail : res.statusText);
+        }
         const reader = res.body.getReader(); const decoder = new TextDecoder(); let buf = '';
         while (true) {
           const { value, done } = await reader.read(); if (done) break;
@@ -552,25 +757,43 @@ createApp({
             const line = buf.slice(0, idx).trim(); buf = buf.slice(idx + 2);
             if (!line.startsWith('data:')) continue;
             const ev = JSON.parse(line.slice(5));
-            if (ev.type === 'step') bot.steps.push(ev.label);
+            if (ev.type === 'job') jobId.value = ev.job_id;
+            else if (ev.type === 'done') succeeded = true;
+            else if (ev.type === 'step') bot.steps.push(ev.label);
             else if (ev.type === 'token') bot.text += ev.text;
             else if (ev.type === 'card') bot.cards.push(hydrateCard(ev.card));
-            else if (ev.type === 'error') bot.text += '\n[错误] ' + ev.message;
+            else if (ev.type === 'error') { failed = true; bot.text += '\n[错误] ' + ev.message; }
             scrollDown();
           }
         }
+        if (!succeeded && !failed) bot.text += '\n连接中断，请从任务历史检查进度。';
       } catch (e) { bot.text += '\n[请求失败] ' + e.message; }
-      finally { bot.loading = false; chatting.value = false; scrollDown(); }
+      finally {
+        bot.loading = false;
+        chatting.value = false;
+        if (jobId.value) {
+          await loadJobs();
+          watchRunningJob(jobId.value);
+          canRetry.value = !!activeJob.value?.retryable || activeJob.value?.status === 'failed';
+        }
+        scrollDown();
+      }
+      return (succeeded && !failed) || canRetry.value;
     }
 
     async function sendChat() {
       const text = chatInput.value.trim();
       const files = [...pendingFiles.value];
-      if ((!text && !files.length) || chatting.value) return;
+      if ((!text && !files.length) || busy.value || ztUrl.value.trim()) return;
+      const wantsGeneration = /(?:生成|编写|设计|整理|新增|补充|写).{0,20}(?:用例|测试点)|^需求[：:]/.test(text);
+      const startJob = files.length > 0 || wantsGeneration || inputMode.value === 'analysis';
+      if (startJob) resetChat(true);
+      inputMode.value = 'question';
       chatInput.value = '';
       pendingFiles.value = [];
       await streamChatRequest({
         message: text,
+        ...(startJob ? { new_job: true } : { job_id: jobId.value }),
         session_id: sessionId,
         library_id: libraryId.value,
         module_id: moduleId.value,
@@ -579,7 +802,7 @@ createApp({
     }
 
     async function submitDecisionCard(card) {
-      if (chatting.value) return;
+      if (busy.value || card._submitted) return;
       if (card.show_hierarchy && !(card.hierarchy.product || '').trim()) {
         return ElMessage.warning('请选择或输入归属「产品」');
       }
@@ -591,8 +814,9 @@ createApp({
       }));
       const hPath = [card.hierarchy.product, card.hierarchy.module_name, card.hierarchy.menu_l1, card.hierarchy.menu_l2]
         .filter(Boolean).join(' / ');
-      const summary = hPath ? `已确认归属「${hPath}」，开始批量生成用例` : '已确认选项，开始生成';
-      await streamChatRequest({
+      const summary = hPath ? `已确认归属「${hPath}」，开始分析测试点` : '已确认选项，开始生成';
+      const ok = await streamChatRequest({
+        job_id: card.job_id || jobId.value,
         message: card._note || '',
         session_id: sessionId,
         library_id: libraryId.value,
@@ -608,20 +832,45 @@ createApp({
           attachment_ids: card.attachment_ids || [],
         },
       }, { role: 'user', text: summary, cards: [] });
+      if (!ok) card._submitted = false;
     }
 
     async function acceptDrafts(drafts, attIds = []) {
-      if (!drafts.length) return;
-      const r = await api('/api/drafts/accept', {
-        method: 'POST',
-        json: { library_id: libraryId.value, drafts, attachment_ids: attIds || [] },
-      });
-      drafts.forEach(d => { d._state = 'accepted'; });
-      ElMessage.success(`已入库 ${r.created.length} 条用例`); loadTree(); reloadList(); refreshTotalAll();
+      if (busy.value || !drafts.length) return;
+      accepting.value = true;
+      try {
+        const payload = drafts.map(d => Object.fromEntries(Object.entries(d).filter(([k]) => !k.startsWith('_'))));
+        const r = await api('/api/drafts/accept', {
+          method: 'POST',
+          json: { job_id: jobId.value, library_id: libraryId.value, drafts: payload, attachment_ids: attIds || [] },
+        });
+        const acceptedIds = r.accepted_ids || r.created;
+        drafts.forEach((d, i) => {
+          d._state = 'accepted';
+          d.accepted_case_id = acceptedIds[i];
+        });
+        ElMessage.success('已入库 ' + r.created.length + ' 条用例');
+        loadTree(); reloadList(); refreshTotalAll(); loadJobs();
+        return acceptedIds;
+      } finally { accepting.value = false; }
+    }
+    async function discardDraft(draft) {
+      if (busy.value) return;
+      accepting.value = true;
+      try {
+        if (jobId.value) {
+          await api('/api/jobs/' + encodeURIComponent(jobId.value) + '/discard', {
+            method: 'POST', json: { draft_id: draft.draft_id },
+          });
+          loadJobs();
+        }
+        draft.discarded = true;
+        draft._state = 'discarded';
+      } finally { accepting.value = false; }
     }
 
     function editDraft(d, attIds = []) {
-      pendingDraft = d;
+
       const [p0, p1, p2, p3] = d.product ? [d.product, d.module_name, d.menu_l1, d.menu_l2] : splitPath(d.module_path);
       newCase({
         product: p0, module_name: p1, menu_l1: p2, menu_l2: p3,
@@ -632,8 +881,9 @@ createApp({
         prd_doc: d.prd_doc || '', design_doc: d.design_doc || '',
         attachment_ids: [...(attIds || []), ...(d.attachment_ids || [])],
         source: 'ai',
-        steps: (d.steps || []).map(s => ({ step: s.step, expected: s.expected, level: 0 })),
+        steps: (d.steps || []).map(s => ({ step: s.step, expected: s.expected, level: s.level || 0 })),
       });
+      pendingDraft.value = d;
     }
 
     // ---------- 用户管理与排版 ----------
@@ -693,13 +943,21 @@ createApp({
       window.addEventListener('keydown', e => {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
           e.preventDefault();
-          if (user.value) searchInput.value?.focus();
+          if (user.value) {
+            if (workspace.value === 'knowledge') knowledgeInput.value?.focus();
+            else if (workspace.value === 'analysis') ztInput.value?.focus();
+            else searchInput.value?.focus();
+          }
         }
       });
       if (token.value) { try { user.value = await api('/api/auth/me'); await init(); loadIntegrations(); } catch (e) { logout(); } }
     });
 
     return {
+      workspace, switchWorkspace, inputMode, showFilters, treeOpen, jobs, jobId, loadJobs, resumeJob, statusLabels, activeJob,
+      latestCoverage, allDrafts, coveredCount, coverageLabel, selectedCount, confirmCoverage,
+      busy, canRetry, retryJob, accepting, discardDraft, pendingDraft,
+      knowledge, knowledgeInput, filePicker, pickKnowledge, searchKnowledge, searchKinds,
       token, user, loginForm, login, logout, meta, libraryId, tree, treeRef, treeFilter, filterTreeNode, moduleId, totalAll,
       currentModulePath, formatHierarchy, levelOptions, onHierarchyLevelChange, applyCandidatePath,
       selectModule, addModule, renameModule, deleteModule,
@@ -709,9 +967,9 @@ createApp({
       newCase, openCase, checkSimilar, onEditHierarchyChange, stepNo, moveStep, saveCase,
       triggerCaseUpload, onCaseFilesSelected, onEditorPaste, deleteAttachment,
       importOpen, importFile, importPreview, importDone, importForm, importSummary, runImport,
-      aiOpen, openPrdAssistant, messages, chatInput, chatting, pendingFiles, uploadingChat, chatFileInput,
+      aiOpen, messages, chatInput, chatting, pendingFiles, uploadingChat, chatFileInput,
       ztUrl, ztLoading, ztInput, integrations, openZentaoAssistant, readZentaoStory, confirmZentaoTasks, skipZentaoTasks,
-      srcIcon, okCount,
+      srcIcon, okCount, startZentaoAnalysis,
       triggerChatUpload, onChatFilesSelected, onAiPaste, kindIcon, kindText,
       msgBox, tips, resetChat, sendChat, submitDecisionCard, acceptDrafts, editDraft,
       onUserCmd, fmt, statusTag, renderMd, onMdClick,

@@ -355,6 +355,7 @@ def test_zentao_story_tasks_and_references(client, monkeypatch):
     from app.services import external_docs, zentao
 
     monkeypatch.setattr(external_docs, "_transport", _fake_external())
+    monkeypatch.setattr(settings, "ZENTAO_BASE_URL", "https://lengliwh.chandao.net/")
     for k, v in {"ZENTAO_ACCOUNT": "qa", "ZENTAO_PASSWORD": "pwd", "YUQUE_TOKEN": "yq-token",
                  "FEISHU_APP_ID": "cli", "FEISHU_APP_SECRET": "sec", "FIGMA_TOKEN": "bad"}.items():
         monkeypatch.setattr(settings, k, v)

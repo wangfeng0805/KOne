@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import auth, cases, catalog, chat, zentao
+from .api import knowledge, auth, cases, catalog, chat, zentao
 from .config import settings
 from .db import Base, SessionLocal, engine, ensure_schema
 from .models import Library
@@ -17,6 +17,7 @@ from .services.llm import chat_client, embed_info, embedding_enabled
 from .services.search_index import index
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
 STATIC = Path(__file__).resolve().parent.parent.parent / "frontend"
 
 
@@ -26,6 +27,7 @@ async def lifespan(_: FastAPI):
     ensure_schema()
     db = SessionLocal()
     try:
+        chat.recover_interrupted(db)
         ensure_admin(db)
         lib = db.query(Library).filter_by(name="测试组标准产品测试用例库").first()
         if not lib and not db.query(Library).count():
@@ -42,8 +44,8 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="KasiQA · 卡司测试 Agent 平台", version="0.1.0", lifespan=lifespan)
-for r in (auth.router, catalog.router, cases.router, chat.router, zentao.router):
+app = FastAPI(title="KasiQA · 卡司测试 Agent 平台", version="1.1.0", lifespan=lifespan)
+for r in (auth.router, catalog.router, knowledge.router, cases.router, chat.router, zentao.router):
     app.include_router(r)
 
 

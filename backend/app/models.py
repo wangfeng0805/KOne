@@ -121,3 +121,21 @@ class Attachment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     case: Mapped[TestCase | None] = relationship(back_populates="attachments")
+
+
+class GenerationJob(Base):
+    """One owner-scoped, resumable requirement snapshot, including reviewed cards."""
+    __tablename__ = "generation_jobs"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    owner: Mapped[str] = mapped_column(String(64), index=True)
+    title: Mapped[str] = mapped_column(String(256))
+    status: Mapped[str] = mapped_column(String(24))
+    state: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class DraftReceipt(Base):
+    __tablename__ = "draft_receipts"
+    job_id: Mapped[str] = mapped_column(ForeignKey("generation_jobs.id"), primary_key=True)
+    draft_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    case_id: Mapped[int] = mapped_column(ForeignKey("test_cases.id"), unique=True)

@@ -74,6 +74,7 @@ TOOLS = [
     _tool("propose_cases",
           "批量提交生成的结构化测试用例草稿，供测试人员在界面审阅、勾选采纳或编辑。字段需完整覆盖产品-模块-一级菜单-二级菜单、前置条件、步骤与预期、优先级、类型、阶段、关键字等。",
           {"cases": {"type": "array", "items": {"type": "object", "properties": {
+              "point_ids": {"type": "array", "items": {"type": "string"}},
               "title": {"type": "string", "description": "格式：功能点-具体场景，如 '次卡续卡-在续卡期内发起续卡支付成功'"},
               "product": {"type": "string", "description": "产品"},
               "module_name": {"type": "string", "description": "模块"},
@@ -197,10 +198,10 @@ def propose_cases(ctx: TurnContext, cases: list[dict], basis: str = ""):
     for c in cases[:60]:
         steps = [{"step": str(s.get("step", "")), "expected": str(s.get("expected", "")), "level": 0}
                  for s in c.get("steps", []) if isinstance(s, dict) and (s.get("step") or s.get("expected"))]
-        p0 = str(c.get("product") or ch.get("product") or "").strip()
-        p1 = str(c.get("module_name") or ch.get("module_name") or "").strip()
-        p2 = str(c.get("menu_l1") or ch.get("menu_l1") or "").strip()
-        p3 = str(c.get("menu_l2") or ch.get("menu_l2") or "").strip()
+        p0 = str(ch.get("product") or c.get("product") or "").strip()
+        p1 = str(ch.get("module_name") or c.get("module_name") or "").strip()
+        p2 = str(ch.get("menu_l1") or c.get("menu_l1") or "").strip()
+        p3 = str(ch.get("menu_l2") or c.get("menu_l2") or "").strip()
         if not p0 and c.get("module_path"):
             p0, p1, p2, p3 = split_hierarchy(str(c.get("module_path")))
         if not p0 and ctx.module_id:
@@ -211,6 +212,7 @@ def propose_cases(ctx: TurnContext, cases: list[dict], basis: str = ""):
         stage = c.get("stage") or cmeta.get("stage") or "功能测试阶段"
         draft = {
             "draft_id": f"d{len(ctx.drafts) + 1}",
+            "point_ids": c.get("point_ids") or [],
             "title": str(c.get("title", "")).strip()[:512],
             "product": p0,
             "module_name": p1,
@@ -223,10 +225,10 @@ def propose_cases(ctx: TurnContext, cases: list[dict], basis: str = ""):
             "case_type": ctype if ctype in CASE_TYPES else "功能测试",
             "stage": stage if stage in STAGES else "功能测试阶段",
             "keywords": str(c.get("keywords", "")).strip(),
-            "version": str(c.get("version") or cmeta.get("version") or "").strip(),
-            "requirement_ids": str(c.get("requirement_ids") or cmeta.get("requirement_ids") or "").strip(),
-            "prd_doc": str(c.get("prd_doc") or cmeta.get("prd_doc") or "").strip(),
-            "design_doc": str(c.get("design_doc") or cmeta.get("design_doc") or "").strip(),
+            "version": str(cmeta.get("version") or c.get("version") or "").strip(),
+            "requirement_ids": str(cmeta.get("requirement_ids") or c.get("requirement_ids") or "").strip(),
+            "prd_doc": str(cmeta.get("prd_doc") or c.get("prd_doc") or "").strip(),
+            "design_doc": str(cmeta.get("design_doc") or c.get("design_doc") or "").strip(),
             "attachment_ids": list(ctx.attachment_ids),
             "basis": basis,
         }

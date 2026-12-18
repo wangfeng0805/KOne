@@ -142,6 +142,8 @@ class UserIn(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    job_id: str | None = None
+    new_job: bool = False
     message: str = Field(default="", max_length=30000)
     session_id: str = "default"
     library_id: int | None = 1
@@ -151,6 +153,7 @@ class ChatRequest(BaseModel):
 
 
 class DraftAccept(BaseModel):
+    job_id: str | None = None
     library_id: int = 1
     drafts: list[dict]
     attachment_ids: list[int] = []  # 关联到新入库用例的 PRD/设计文档/UI图
