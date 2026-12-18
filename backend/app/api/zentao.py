@@ -3,14 +3,14 @@ import mimetypes
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..models import User
-from ..services import doc_parser, jobs
+from ..models import Attachment, User
+from ..services import doc_parser, jobs, yuque_browser
 from ..services import external_docs as ext
 from ..services.auth import current_user
 from ..services.zentao import ZentaoClient, ZentaoError, parse_story_url
@@ -88,8 +88,38 @@ def _file_sources(db: Session, user: str, zc: ZentaoClient, files: list[dict], k
 
 
 @router.get("/integrations/status")
-def integrations(_: User = Depends(current_user)):
-    return {**ext.integration_status(), "zentao_base_url": settings.ZENTAO_BASE_URL}
+def integrations(user: User = Depends(current_user)):
+    return {**ext.integration_status(), "zentao_base_url": settings.ZENTAO_BASE_URL,
+            "yuque_profile": yuque_browser.enabled(user.username)}
+
+
+@router.post("/integrations/yuque/login")
+def login_yuque(request: Request, user: User = Depends(current_user)):
+    if not request.client or request.client.host not in ("127.0.0.1", "::1"):
+        raise HTTPException(403, "请在运行 KasiQA 的 Mac 本机登录语雀")
+    try:
+        yuque_browser.login(user.username)
+    except ext.SourceError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"opened": True}
+
+
+@router.post("/documents/read")
+def read_document(body: StoryReq, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    url = body.url.strip()
+    parsed = urlparse(url)
+    typ = ext.classify_link(url)
+    if (typ not in ("yuque", "feishu") or parsed.scheme != "https" or parsed.username
+            or (typ == "yuque" and len(parsed.path.strip("/").split("/")) != 3)):
+        raise HTTPException(400, "请使用飞书或语雀 HTTPS 文档详情链接")
+    source = ext.fetch_link(db, user.username, url, "prd")[0]
+    if source["status"] != "ok":
+        raise HTTPException(422, source["message"])
+    att = db.get(Attachment, source["attachment_id"])
+    db.commit()
+    return {"id": att.id, "kind": att.kind, "filename": att.filename, "source_type": typ,
+            "caption": att.caption, "text_length": len(att.extracted_text),
+            "preview": att.extracted_text[:240], "url": url}
 
 
 @router.post("/zentao/story")

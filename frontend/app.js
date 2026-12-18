@@ -574,10 +574,29 @@ createApp({
       feishu: '📘', figma: '🎨', upload: '📄', other: '🔗' }[t] || '📄');
     const okCount = list => (list || []).filter(s => s.status === 'ok').length;
 
+    const yuqueOpening = ref(false);
+    async function loginYuque() {
+      yuqueOpening.value = true;
+      try {
+        await api('/api/integrations/yuque/login', { method: 'POST' });
+        ElMessage.success('请在专用 Chrome 窗口登录语雀，关闭窗口后重新读取。');
+        await loadIntegrations();
+      } finally { yuqueOpening.value = false; }
+    }
     async function readZentaoStory() {
       const url = ztUrl.value.trim();
       if (!url || busy.value) return;
       if (!/^https?:\/\//i.test(url) && !/^#?\d+$/.test(url)) return ElMessage.warning('请粘贴禅道需求详情页地址');
+      if (/^https:\/\/(?:[A-Za-z0-9-]+\.)*(?:yuque\.com|feishu\.cn|feishu\.net|larksuite\.com|larkoffice\.com)\//i.test(url)) {
+        ztLoading.value = true;
+        try {
+          const doc = await api('/api/documents/read', {method:'POST', json:{url}});
+          pendingFiles.value.push(doc);
+          ztUrl.value = '';
+          ElMessage.success('已读取文档，点击发送开始新分析，或与下一条禅道需求一起使用。');
+        } finally { ztLoading.value = false; }
+        return;
+      }
       resetChat(true);
       ztLoading.value = true;
       messages.value.push({ role: 'user', text: '🔗 禅道需求：' + url, files: [], cards: [] });
@@ -968,7 +987,7 @@ createApp({
       triggerCaseUpload, onCaseFilesSelected, onEditorPaste, deleteAttachment,
       importOpen, importFile, importPreview, importDone, importForm, importSummary, runImport,
       aiOpen, messages, chatInput, chatting, pendingFiles, uploadingChat, chatFileInput,
-      ztUrl, ztLoading, ztInput, integrations, openZentaoAssistant, readZentaoStory, confirmZentaoTasks, skipZentaoTasks,
+      ztUrl, ztLoading, ztInput, integrations, loginYuque, yuqueOpening, openZentaoAssistant, readZentaoStory, confirmZentaoTasks, skipZentaoTasks,
       srcIcon, okCount, startZentaoAnalysis,
       triggerChatUpload, onChatFilesSelected, onAiPaste, kindIcon, kindText,
       msgBox, tips, resetChat, sendChat, submitDecisionCard, acceptDrafts, editDraft,

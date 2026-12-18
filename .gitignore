@@ -5,3 +5,4 @@ __pycache__/
 .pytest_cache/
 
 backend/bin/mac_ocr
+backend/node_modules/

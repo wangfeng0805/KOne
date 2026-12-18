@@ -79,7 +79,8 @@ def classify_link(url: str) -> str:
     host = (urlparse(url).hostname or "").lower()
     if host == "yuque.com" or host.endswith(".yuque.com"):
         return "yuque"
-    if host.endswith(("feishu.cn", "larksuite.com", "feishu.net", "larkoffice.com")):
+    if any(host == root or host.endswith("." + root)
+           for root in ("feishu.cn", "larksuite.com", "feishu.net", "larkoffice.com")):
         return "feishu"
     if host == "figma.com" or host.endswith(".figma.com"):
         return "figma"
@@ -144,14 +145,18 @@ def ocr_remote_images(text: str, client: httpx.Client | None = None, limit: int 
 
 
 # ---------------------------------------------------------------- 语雀
-def fetch_yuque(url: str) -> dict:
+def fetch_yuque(url: str, user: str = "") -> dict:
+    from . import yuque_browser
+
     p = urlparse(url)
     parts = [x for x in p.path.split("/") if x]
-    if len(parts) < 3:
+    if len(parts) != 3 or not all(re.fullmatch(r"[a-zA-Z0-9_-]+", seg) for seg in parts):
         raise SourceError("语雀地址格式不正确（应为 https://www.yuque.com/团队/知识库/文档）")
     ns, slug = f"{parts[0]}/{parts[1]}", parts[2]
     if p.scheme != "https" or classify_link(url) != "yuque" or p.username or p.port not in (None, 443):
         raise SourceError("请使用语雀 HTTPS 文档链接")
+    if not settings.YUQUE_TOKEN and user and yuque_browser.enabled(user):
+        return yuque_browser.read(user, url)
     base = f"https://{p.hostname}"
     with http_client() as c:
         if settings.YUQUE_TOKEN:
@@ -174,7 +179,7 @@ def fetch_yuque(url: str) -> dict:
             body = r.text
             m = re.search(r"^#\s+(.+)$", body, re.M)
             return {"title": m.group(1).strip() if m else slug, "text": ocr_remote_images(body, c)}
-    raise SourceError("语雀文档需要登录才能读取：请在 .env 配置 YUQUE_TOKEN")
+    raise SourceError("请点击「登录语雀」，登录后关闭专用窗口，再重新读取文档")
 
 
 # ---------------------------------------------------------------- 飞书
@@ -191,6 +196,8 @@ def fetch_feishu(url: str) -> dict:
     if not m:
         raise SourceError("暂只支持飞书云文档（docx / docs / wiki）链接")
     typ, token = m.group(1), m.group(2)
+    if p.scheme != "https" or classify_link(url) != "feishu" or p.username:
+        raise SourceError("请使用飞书 HTTPS 文档链接")
     api = _feishu_api_base(url)
 
     def ok(resp: httpx.Response) -> dict:
@@ -206,7 +213,7 @@ def fetch_feishu(url: str) -> dict:
         return j.get("data") or j
 
     with http_client() as c:
-        tok = ok(c.post(f"{api}/open-apis/auth/v3/tenant_access_token/internal",
+        tok = ok(c.post(f"{api}/open-apis/auth/v3/tenant_access_token/internal", follow_redirects=False,
                         json={"app_id": settings.FEISHU_APP_ID, "app_secret": settings.FEISHU_APP_SECRET}))
         access = tok.get("tenant_access_token")
         if not access:
@@ -340,7 +347,7 @@ def fetch_link(db: Session, user: str, url: str, kind: str, parent: str = "") ->
     if not fetcher:
         return []
     try:
-        res = fetcher(url)
+        res = fetch_yuque(url, user) if typ == "yuque" else fetcher(url)
     except SourceError as e:
         return [source_brief(None, source_type=typ, title=url, url=url, status="failed", message=str(e), parent=parent)]
     except httpx.HTTPError as e:
