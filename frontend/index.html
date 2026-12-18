@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KasiQA · 卡司测试 Agent 平台</title>
+<link rel="stylesheet" href="/static/vendor/index.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div id="app"></div>
+<script type="text/x-template" id="tpl">
+<div>
+
+  <!-- 登录 -->
+  <div v-if="!user" class="login-wrap">
+    <el-card class="login-card">
+      <h2 class="login-title"><span class="login-badge">KasiQA</span>卡司测试 Agent 平台</h2>
+      <p class="login-sub">智能测试助手 · 小卡</p>
+      <el-form @submit.prevent="login">
+        <el-form-item><el-input v-model="loginForm.username" placeholder="用户名" /></el-form-item>
+        <el-form-item><el-input v-model="loginForm.password" type="password" placeholder="密码" show-password @keyup.enter="login" /></el-form-item>
+        <el-button type="primary" style="width:100%" @click="login">登录</el-button>
+      </el-form>
+    </el-card>
+  </div>
+
+  <el-container v-else class="layout">
+    <!-- 顶栏（已去掉冗余用例库下拉） -->
+    <el-header class="topbar">
+      <div class="brand"><span class="brand-badge">KasiQA</span><span>卡司测试 Agent 平台</span></div>
+      <div class="spacer"></div>
+      <el-button type="primary" plain @click="openZentaoAssistant">🔗 禅道需求生成用例</el-button>
+      <el-button type="primary" plain @click="aiOpen = !aiOpen">✨ 小卡 · 测试助手</el-button>
+      <el-dropdown @command="onUserCmd">
+        <span class="user-name">{{ user.display_name }} ▾</span>
+        <template #dropdown><el-dropdown-menu>
+          <el-dropdown-item v-if="user.role==='admin'" command="newUser">新建用户</el-dropdown-item>
+          <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
+        </el-dropdown-menu></template>
+      </el-dropdown>
+    </el-header>
+
+    <el-container class="body">
+      <!-- 左侧：产品-模块-一级菜单-二级菜单 树 -->
+      <el-aside width="265px" class="aside">
+        <div class="tree-head">
+          <span :class="{active: !moduleId}" class="all-node" @click="selectModule(null)">全部 <b>{{ totalAll }}</b></span>
+          <el-button link type="primary" @click="addModule(null)">+ 产品/模块</el-button>
+        </div>
+        <div style="padding:6px 8px;border-bottom:1px solid #f0f0f0">
+          <el-input v-model="treeFilter" size="small" clearable placeholder="筛选产品 / 模块 / 菜单…" />
+        </div>
+        <el-tree ref="treeRef" :data="tree" node-key="id" :props="{label:'name', children:'children'}"
+                 :filter-node-method="filterTreeNode"
+                 highlight-current :expand-on-click-node="false" @node-click="n => selectModule(n.id)">
+          <template #default="{ data }">
+            <span class="tree-node">
+              <span class="tree-label">{{ data.name }} <i>{{ data.count }}</i></span>
+              <span class="tree-ops" @click.stop>
+                <el-button link size="small" @click="addModule(data)" title="新建下级">＋</el-button>
+                <el-button link size="small" @click="renameModule(data)" title="重命名">✎</el-button>
+                <el-button link size="small" @click="deleteModule(data)" title="删除">✕</el-button>
+              </span>
+            </span>
+          </template>
+        </el-tree>
+      </el-aside>
+
+      <!-- 中间检索 + 列表 -->
+      <el-main class="main">
+        <!-- 统一搜索栏：语义模糊 / 精确匹配 -->
+        <div class="search-bar">
+          <el-radio-group v-model="searchMode" class="mode-switch" @change="onModeChange">
+            <el-radio-button value="fuzzy">语义模糊</el-radio-button>
+            <el-radio-button value="exact">精确匹配</el-radio-button>
+          </el-radio-group>
+          <el-input ref="searchInput" v-model="searchQ" clearable class="search-box"
+                    :placeholder="searchMode==='fuzzy'
+                      ? '输入业务场景、自然语言问题或测试点（如：优惠名额抢完按原价买 / 游客会话快过期 / 多人卡验证码超时）  ⌘K'
+                      : '输入必含词（空格分隔多个词）或 #用例ID，精确匹配标题 / 前置 / 步骤 / 预期 / 关键字 / 需求ID  ⌘K'"
+                    @keyup.enter="runSearch" @clear="clearSearch" />
+          <el-button type="primary" :loading="loading && inSearchMode" @click="runSearch">搜索</el-button>
+          <el-button v-if="inSearchMode" @click="clearSearch">退出搜索</el-button>
+        </div>
+
+        <!-- 搜索结果提示条（不展示底层技术信息） -->
+        <div v-if="inSearchMode" class="search-banner">
+          <span>
+            <b>{{ searchMode==='fuzzy' ? '模糊搜索' : '精确搜索' }}</b>
+            「{{ activeQuery }}」：共找到 <b>{{ total }}</b> 条用例
+            <span v-if="currentModulePath" class="scope-chip">
+              当前范围：{{ currentModulePath }}
+              <a @click="selectModule(null)">搜索全部</a>
+            </span>
+          </span>
+        </div>
+
+        <!-- 操作与筛选栏 -->
+        <div class="toolbar">
+          <el-button type="primary" @click="newCase()">新建用例</el-button>
+          <el-button type="success" plain @click="openZentaoAssistant">✨ 禅道需求 / PRD 生成用例</el-button>
+          <el-button @click="importOpen = true">导入Excel</el-button>
+          <el-button @click="exportCases">
+            {{ selected.length ? `导出已选 (${selected.length})` : (inSearchMode ? `导出搜索结果 (${total})` : '导出Excel') }}
+          </el-button>
+          <el-dropdown :disabled="!selected.length" @command="batch">
+            <el-button :disabled="!selected.length">批量操作 ({{ selected.length }}) ▾</el-button>
+            <template #dropdown><el-dropdown-menu>
+              <el-dropdown-item v-for="p in [1,2,3,4]" :key="p" :command="{priority:p}">优先级 → P{{ p }}</el-dropdown-item>
+              <el-dropdown-item :command="{status:'active'}" divided>状态 → 正常</el-dropdown-item>
+              <el-dropdown-item :command="{status:'deprecated'}">状态 → 废弃</el-dropdown-item>
+              <el-dropdown-item command="version" divided>批量设置版本…</el-dropdown-item>
+              <el-dropdown-item command="req">批量设置研发需求ID…</el-dropdown-item>
+              <el-dropdown-item command="move">移动到菜单路径…</el-dropdown-item>
+            </el-dropdown-menu></template>
+          </el-dropdown>
+          <div class="spacer"></div>
+          <el-select v-model="filters.status" style="width:120px" @change="reloadList">
+            <el-option label="全部未废弃" value="active,draft,investigate" />
+            <el-option label="正常" value="active" />
+            <el-option label="草稿" value="draft" />
+            <el-option label="研究中" value="investigate" />
+            <el-option label="已废弃" value="deprecated" />
+          </el-select>
+          <el-select v-model="filters.priority" clearable placeholder="优先级" style="width:92px" @change="reloadList">
+            <el-option v-for="p in [1,2,3,4]" :key="p" :label="'P'+p" :value="p" />
+          </el-select>
+          <el-select v-model="filters.case_type" clearable placeholder="用例类型" style="width:112px" @change="reloadList">
+            <el-option v-for="t in meta.case_types" :key="t" :label="t" :value="t" />
+          </el-select>
+          <el-select v-model="filters.stage" clearable placeholder="适用阶段" style="width:126px" @change="reloadList">
+            <el-option v-for="s in meta.stages" :key="s" :label="s" :value="s" />
+          </el-select>
+          <el-input v-model="filters.version" clearable placeholder="版本" style="width:88px" @change="reloadList" />
+          <el-input v-model="filters.requirement_ids" clearable placeholder="需求ID" style="width:104px" @change="reloadList" />
+          <el-select v-model="filters.source" clearable placeholder="来源" style="width:104px" @change="reloadList">
+            <el-option v-for="(v,k) in meta.sources" :key="k" :label="v" :value="k" />
+          </el-select>
+        </div>
+
+        <!-- 列表（浏览与搜索结果共用） -->
+        <el-table :data="pagedCases" v-loading="loading" stripe :height="inSearchMode ? 'calc(100vh - 278px)' : 'calc(100vh - 242px)'"
+                  @selection-change="s => selected = s" @row-dblclick="r => openCase(r.id)">
+          <el-table-column type="selection" width="40" />
+          <el-table-column prop="id" label="ID" width="70" />
+          <el-table-column label="P" width="50"><template #default="{row}"><span :class="'pri p'+row.priority">{{ row.priority }}</span></template></el-table-column>
+          <el-table-column label="用例名称" min-width="300">
+            <template #default="{row}">
+              <div class="title-cell">
+                <el-link type="primary" @click="openCase(row.id)">{{ row.title }}</el-link>
+                <span v-if="row.image_count" class="att-pill" title="含图片">🖼 {{ row.image_count }}</span>
+                <span v-if="row.attachment_count > row.image_count" class="att-pill" title="含附件">📎 {{ row.attachment_count - row.image_count }}</span>
+              </div>
+              <div v-if="inSearchMode && row.snippet" class="row-snippet">{{ row.snippet }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column v-if="inSearchMode" label="相关度" width="136">
+            <template #default="{row}">
+              <span v-if="row.similarity" class="sim-badge">{{ Math.round(row.similarity * 100) }}%</span>
+              <span v-for="h in (row.hits||[]).filter(x => x!=='semantic')" :key="h" class="hit">{{ hitLabel(h) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="产品 / 模块 / 菜单" min-width="190" show-overflow-tooltip>
+            <template #default="{row}">{{ formatHierarchy(row) }}</template>
+          </el-table-column>
+          <el-table-column prop="case_type" label="用例类型" width="90" />
+          <el-table-column prop="stage" label="适用阶段" width="115" show-overflow-tooltip />
+          <el-table-column prop="version" label="版本" width="80" show-overflow-tooltip />
+          <el-table-column prop="requirement_ids" label="研发需求ID" width="110" show-overflow-tooltip />
+          <el-table-column prop="keywords" label="关键字" width="120" show-overflow-tooltip />
+          <el-table-column label="状态" width="76"><template #default="{row}"><el-tag size="small" :type="statusTag(row.status)">{{ meta.statuses[row.status] }}</el-tag></template></el-table-column>
+          <el-table-column prop="owner" label="维护人" width="86" />
+          <el-table-column label="更新时间" width="144"><template #default="{row}">{{ fmt(row.updated_at) }}</template></el-table-column>
+        </el-table>
+        <el-pagination class="pager" layout="total, sizes, prev, pager, next" :total="total" :page-size="pageSize"
+                       :page-sizes="[20,50,100]" :current-page="page" @current-change="onPageChange" @size-change="s => {pageSize=s; onPageChange(1)}" />
+      </el-main>
+
+      <!-- 右侧 AI 助手（支持上传 PRD Word / 设计文档 / UI 图 + 交互式决策卡片 + 批量草稿审阅） -->
+      <el-aside v-if="aiOpen" width="560px" class="ai-panel" @paste="onAiPaste">
+        <div class="ai-head">
+          <b>✨ 小卡 · 测试助手</b>
+          <span class="ai-scope">{{ currentModulePath || '全部范围' }}</span>
+          <div class="spacer"></div>
+          <el-button link @click="resetChat">新对话</el-button>
+          <el-button link @click="aiOpen=false">✕</el-button>
+        </div>
+
+        <!-- 最优先入口：禅道需求地址 -->
+        <div class="zt-bar">
+          <div class="zt-title">🔗 从禅道需求生成用例
+            <span class="muted">自动读取需求描述、语雀 / 飞书 / Figma 文档及关联研发任务</span>
+          </div>
+          <div class="zt-row">
+            <el-input ref="ztInput" v-model="ztUrl" clearable :disabled="ztLoading"
+                      placeholder="粘贴禅道需求地址，如 https://xxx.chandao.net/story-view-4853.html"
+                      @keydown.enter.prevent="readZentaoStory" />
+            <el-button type="primary" :loading="ztLoading" :disabled="chatting" @click="readZentaoStory">读取需求</el-button>
+          </div>
+          <div v-if="integrations && !integrations.zentao" class="zt-warn">
+            尚未配置禅道账号，请管理员在服务端 .env 中填写 ZENTAO_ACCOUNT / ZENTAO_PASSWORD 后使用。
+          </div>
+        </div>
+
+        <div class="ai-msgs" ref="msgBox">
+          <div v-if="!messages.length" class="ai-tips">
+            <div class="prd-guide">
+              <div class="prd-guide-title">📎 没有禅道需求？也可以上传 PRD / UI 图生成用例</div>
+              <div class="muted">支持上传 Word(.docx)、PDF、Markdown、Excel 需求文档及多张 UI 设计图（也可在下方直接 ⌘V 粘贴截图）。系统会自动识别文档与表格、提取界面文案，遇到不确定的产品/模块/菜单或业务口径会先弹出卡片供你确认。</div>
+              <div class="upload-btns" style="margin-top:8px">
+                <el-button size="small" type="primary" plain @click="triggerChatUpload('prd')">📄 上传 Prod 文档</el-button>
+                <el-button size="small" plain @click="triggerChatUpload('design')">📐 上传研发设计文档</el-button>
+                <el-button size="small" plain @click="triggerChatUpload('image')">🖼 上传 UI 图 / 截图</el-button>
+              </div>
+            </div>
+            <p class="muted" style="margin:12px 0 6px">或者直接提问：</p>
+            <div class="tip" v-for="t in tips" :key="t" @click="chatInput = t">{{ t }}</div>
+          </div>
+
+          <div v-for="(m, i) in messages" :key="i" :class="['msg', m.role]">
+            <div v-if="m.files && m.files.length" class="msg-files">
+              <span v-for="f in m.files" :key="f.id" class="file-chip">
+                {{ kindIcon(f.kind) }} {{ f.filename }}
+              </span>
+            </div>
+            <div v-if="m.steps && m.steps.length && m.loading" class="steps">{{ m.steps[m.steps.length-1] }}…</div>
+            <div class="bubble" v-if="m.text && m.role==='user'">{{ m.text }}</div>
+            <div class="bubble md" v-if="m.text && m.role!=='user'" v-html="renderMd(m.text)" @click="onMdClick"></div>
+
+            <template v-for="(card, ci) in m.cards" :key="ci">
+              <!-- 交互式决策确认卡片（参考小梦 V2 卡片交互） -->
+              <div v-if="card.type==='decision_card'" class="card decision-card">
+                <div class="card-title">
+                  <span>🧭 {{ card.title || '请确认生成信息' }}</span>
+                  <el-tag v-if="card._submitted" size="small" type="success">已确认</el-tag>
+                </div>
+
+                <!-- 候选路径快捷点选 -->
+                <div v-if="card.candidate_paths && card.candidate_paths.length && !card._submitted" class="cand-row">
+                  <span class="muted">快捷点选已有路径：</span>
+                  <el-tag v-for="cp in card.candidate_paths" :key="cp" size="small" class="cand-tag"
+                          @click="applyCandidatePath(card.hierarchy, cp)">{{ cp }}</el-tag>
+                </div>
+
+                <!-- 产品 - 模块 - 一级菜单 - 二级菜单 + 版本/需求ID/文档 -->
+                <div v-if="card.show_hierarchy" class="dc-section">
+                  <div class="dc-label">1. 归属定位（可选已有项，或直接输入新名称创建）</div>
+                  <el-row :gutter="8">
+                    <el-col :span="12">
+                      <el-select v-model="card.hierarchy.product" size="small" filterable allow-create default-first-option clearable
+                                 :disabled="card._submitted" placeholder="产品（如：会员卡）" style="width:100%"
+                                 @change="onHierarchyLevelChange(card.hierarchy, 0)">
+                        <el-option v-for="o in levelOptions(card.hierarchy, 0)" :key="o" :label="o" :value="o" />
+                      </el-select>
+                    </el-col>
+                    <el-col :span="12">
+                      <el-select v-model="card.hierarchy.module_name" size="small" filterable allow-create default-first-option clearable
+                                 :disabled="card._submitted" placeholder="模块（如：次卡）" style="width:100%"
+                                 @change="onHierarchyLevelChange(card.hierarchy, 1)">
+                        <el-option v-for="o in levelOptions(card.hierarchy, 1)" :key="o" :label="o" :value="o" />
+                      </el-select>
+                    </el-col>
+                    <el-col :span="12" style="margin-top:6px">
+                      <el-select v-model="card.hierarchy.menu_l1" size="small" filterable allow-create default-first-option clearable
+                                 :disabled="card._submitted" placeholder="一级菜单（选填/新建）" style="width:100%"
+                                 @change="onHierarchyLevelChange(card.hierarchy, 2)">
+                        <el-option v-for="o in levelOptions(card.hierarchy, 2)" :key="o" :label="o" :value="o" />
+                      </el-select>
+                    </el-col>
+                    <el-col :span="12" style="margin-top:6px">
+                      <el-select v-model="card.hierarchy.menu_l2" size="small" filterable allow-create default-first-option clearable
+                                 :disabled="card._submitted" placeholder="二级菜单（选填/新建）" style="width:100%">
+                        <el-option v-for="o in levelOptions(card.hierarchy, 3)" :key="o" :label="o" :value="o" />
+                      </el-select>
+                    </el-col>
+                  </el-row>
+
+                  <div class="dc-label" style="margin-top:10px">2. 版本、需求与属性</div>
+                  <el-row :gutter="8">
+                    <el-col :span="12">
+                      <el-input v-model="card.meta.requirement_ids" size="small" :disabled="card._submitted" placeholder="研发需求ID（如 CR-108）" />
+                    </el-col>
+                    <el-col :span="12">
+                      <el-input v-model="card.meta.version" size="small" :disabled="card._submitted" placeholder="版本（如 v2.4）" />
+                    </el-col>
+                    <el-col :span="12" style="margin-top:6px">
+                      <el-select v-model="card.meta.case_type" size="small" :disabled="card._submitted" style="width:100%">
+                        <el-option v-for="t in meta.case_types" :key="t" :label="t" :value="t" />
+                      </el-select>
+                    </el-col>
+                    <el-col :span="12" style="margin-top:6px">
+                      <el-select v-model="card.meta.stage" size="small" :disabled="card._submitted" style="width:100%">
+                        <el-option v-for="s in meta.stages" :key="s" :label="s" :value="s" />
+                      </el-select>
+                    </el-col>
+                    <el-col :span="12" style="margin-top:6px">
+                      <el-input v-model="card.meta.prd_doc" size="small" :disabled="card._submitted" placeholder="Prod文档名称或链接" />
+                    </el-col>
+                    <el-col :span="12" style="margin-top:6px">
+                      <el-input v-model="card.meta.design_doc" size="small" :disabled="card._submitted" placeholder="研发设计文档名称或链接" />
+                    </el-col>
+                  </el-row>
+                </div>
+
+                <!-- 生成功能范围勾选 -->
+                <div v-if="card.scope_options && card.scope_options.length" class="dc-section">
+                  <div class="dc-label">本次批量生成范围（可勾选）</div>
+                  <el-checkbox-group v-model="card._selectedScopes" :disabled="card._submitted" class="scope-group">
+                    <el-checkbox v-for="sc in card.scope_options" :key="sc" :label="sc" :value="sc">{{ sc }}</el-checkbox>
+                  </el-checkbox-group>
+                </div>
+
+                <!-- 待确认问题选项 -->
+                <div v-if="card.questions && card.questions.length" class="dc-section">
+                  <div class="dc-label">待确认业务规则 / 决策项</div>
+                  <div v-for="q in card.questions" :key="q.id" class="dc-q">
+                    <div class="dc-q-title">{{ q.question }}</div>
+                    <el-checkbox-group v-if="q.multi" v-model="card._answers[q.id]" :disabled="card._submitted" size="small">
+                      <el-checkbox v-for="opt in q.options" :key="opt" :label="opt" :value="opt">{{ opt }}</el-checkbox>
+                    </el-checkbox-group>
+                    <el-radio-group v-else v-model="card._answers[q.id]" :disabled="card._submitted" size="small" class="q-radios">
+                      <el-radio-button v-for="opt in q.options" :key="opt" :value="opt">{{ opt }}</el-radio-button>
+                    </el-radio-group>
+                  </div>
+                </div>
+
+                <div v-if="!card._submitted" style="margin-top:8px">
+                  <el-input v-model="card._note" size="small" placeholder="补充说明或其他要求（选填）" />
+                  <div style="margin-top:8px;text-align:right">
+                    <el-button type="primary" size="small" :loading="chatting" @click="submitDecisionCard(card)">
+                      确认并批量生成用例
+                    </el-button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 禅道需求卡：已读取文档 + 关联任务确认 -->
+              <div v-if="card.type==='zentao_story'" class="card zt-card">
+                <div class="card-title">
+                  <span>📌 禅道需求 #{{ card.story.id }} {{ card.story.title }}</span>
+                  <a :href="card.story.url" target="_blank" rel="noopener">打开禅道 ↗</a>
+                </div>
+                <div class="muted">{{ [card.story.product, card.story.module, card.story.status, card.story.pri ? ('优先级 ' + card.story.pri) : ''].filter(x => x && x !== '/').join(' · ') }}</div>
+
+                <div class="dc-section">
+                  <div class="dc-label">需求与关联文档（已读取 {{ okCount(card.sources) }} / {{ card.sources.length }}）</div>
+                  <div v-for="(s, si) in card.sources" :key="'s'+si" :class="['src-row', s.status]">
+                    <span class="src-icon">{{ srcIcon(s.source_type) }}</span>
+                    <span class="src-type">{{ s.type_label }}</span>
+                    <a v-if="s.url" class="src-title" :href="s.url" target="_blank" rel="noopener" :title="s.url">{{ s.title }}</a>
+                    <span v-else class="src-title">{{ s.title }}</span>
+                    <span class="src-state">{{ s.status === 'ok' ? ('✓ ' + s.chars + ' 字') : (s.status === 'skipped' ? '已跳过' : '✗ 未读取') }}</span>
+                    <div v-if="s.message" class="src-msg">{{ s.message }}</div>
+                  </div>
+                </div>
+
+                <div v-if="card.tasks.length" class="dc-section">
+                  <div class="dc-label">关联研发任务（{{ card.tasks.length }}）· 勾选需要继续读取的任务</div>
+                  <el-checkbox-group v-model="card._taskChecked" :disabled="card._phase !== 'confirm'">
+                    <div v-for="t in card.tasks" :key="t.id" class="task-row">
+                      <el-checkbox :label="t.id" :value="t.id">#{{ t.id }} {{ t.name }}</el-checkbox>
+                      <span class="muted">{{ [t.type, t.status, t.assignedTo].filter(Boolean).join(' · ') }}</span>
+                      <a :href="t.url" target="_blank" rel="noopener">↗</a>
+                    </div>
+                  </el-checkbox-group>
+                  <div v-if="card._phase === 'confirm' || card._phase === 'reading'" class="zt-actions">
+                    <el-button size="small" :disabled="card._phase === 'reading'" @click="skipZentaoTasks(card)">跳过，仅用需求分析</el-button>
+                    <el-button size="small" type="primary" :loading="card._phase === 'reading'"
+                               :disabled="!card._taskChecked.length || chatting" @click="confirmZentaoTasks(card)">
+                      ✅ 确认读取关联任务并继续分析（{{ card._taskChecked.length }}）
+                    </el-button>
+                  </div>
+                  <template v-if="card.taskSources.length">
+                    <div class="dc-label" style="margin-top:8px">任务描述与设计文档（已读取 {{ okCount(card.taskSources) }} / {{ card.taskSources.length }}）</div>
+                    <div v-for="(s, si) in card.taskSources" :key="'t'+si" :class="['src-row', s.status]">
+                      <span class="src-icon">{{ srcIcon(s.source_type) }}</span>
+                      <span class="src-type">{{ s.type_label }}</span>
+                      <a v-if="s.url" class="src-title" :href="s.url" target="_blank" rel="noopener" :title="s.url">{{ s.title }}</a>
+                      <span class="src-state">{{ s.status === 'ok' ? ('✓ ' + s.chars + ' 字') : (s.status === 'skipped' ? '已跳过' : '✗ 未读取') }}</span>
+                      <div v-if="s.message" class="src-msg">{{ s.message }}</div>
+                    </div>
+                  </template>
+                </div>
+                <div v-if="card._phase === 'done'" style="margin-top:8px">
+                  <el-tag size="small" type="success">已交给小卡分析</el-tag>
+                </div>
+              </div>
+
+              <!-- 本次引用清单 -->
+              <div v-if="card.type==='references'" class="card ref-card">
+                <div class="card-title"><span>📚 本次生成引用的任务与文档（{{ card.items.length }}）</span></div>
+                <div v-for="r in card.items" :key="r.attachment_id" class="src-row ok">
+                  <span class="src-icon">{{ srcIcon(r.source_type) }}</span>
+                  <span class="src-type">{{ r.type_label }}</span>
+                  <a v-if="r.url" class="src-title" :href="r.url" target="_blank" rel="noopener" :title="r.url">{{ r.title }}</a>
+                  <span v-else class="src-title">{{ r.title }}</span>
+                  <span class="src-state">{{ r.chars }} 字</span>
+                </div>
+              </div>
+
+              <!-- 已有用例卡 -->
+              <div v-if="card.type==='case_list'" class="card">
+                <div class="card-title">相关已有用例 {{ card.items.length }} 条</div>
+                <div class="case-item" v-for="it in card.items" :key="it.id" @click="openCase(it.id)">
+                  <span :class="'pri p'+it.priority">{{ it.priority }}</span>
+                  <span class="cid">#{{ it.id }}</span><span class="ctitle">{{ it.title }}</span>
+                  <div class="cmeta">{{ it.module_path }}</div>
+                </div>
+              </div>
+
+              <!-- 批量用例草稿卡 -->
+              <div v-if="card.type==='case_drafts'" class="card">
+                <div class="card-title">
+                  <span>生成用例草稿 {{ card.items.length }} 条</span>
+                  <span>
+                    <el-button size="small" type="primary" link
+                               @click="acceptDrafts(card.items.filter(d => !d._state && d._checked), card.attachment_ids)"
+                               :disabled="!card.items.some(d => !d._state && d._checked)">
+                      采纳已勾选 ({{ card.items.filter(d => !d._state && d._checked).length }})
+                    </el-button>
+                    <el-button size="small" type="primary" link
+                               @click="acceptDrafts(card.items.filter(d => !d._state), card.attachment_ids)">
+                      全部采纳
+                    </el-button>
+                  </span>
+                </div>
+                <div v-for="d in card.items" :key="d.draft_id" :class="['draft', d._state]">
+                  <div class="draft-head">
+                    <el-checkbox v-if="!d._state" v-model="d._checked" @click.stop style="margin-right:2px" />
+                    <span :class="'pri p'+d.priority" @click="d._open = !d._open">{{ d.priority }}</span>
+                    <span class="ctitle" style="flex:1" @click="d._open = !d._open">{{ d.title }}</span>
+                    <el-tag v-if="d._state==='accepted'" size="small" type="success">已入库</el-tag>
+                    <el-tag v-if="d._state==='discarded'" size="small" type="info">已丢弃</el-tag>
+                  </div>
+                  <div class="cmeta">
+                    {{ formatHierarchy(d) || '未指定菜单' }} · {{ d.case_type }} · {{ d.stage || '功能测试阶段' }}
+                    <span v-if="d.version"> · {{ d.version }}</span>
+                    <span v-if="d.requirement_ids"> · {{ d.requirement_ids }}</span>
+                  </div>
+                  <div v-if="d.similar && d.similar.length" class="dup">⚠ 相似已有用例：
+                    <a v-for="s in d.similar" :key="s.id" @click="openCase(s.id)">#{{ s.id }} {{ s.title }}</a>
+                  </div>
+                  <div v-if="d._open" class="draft-body">
+                    <div v-if="d.precondition"><b>前置条件：</b>{{ d.precondition }}</div>
+                    <div v-if="d.keywords"><b>关键字：</b>{{ d.keywords }}</div>
+                    <ol><li v-for="(s, si) in d.steps" :key="si">{{ s.step }}<div class="exp">预期：{{ s.expected }}</div></li></ol>
+                  </div>
+                  <div v-if="!d._state" class="draft-ops">
+                    <el-button size="small" type="primary" @click="acceptDrafts([d], card.attachment_ids)">采纳</el-button>
+                    <el-button size="small" @click="editDraft(d, card.attachment_ids)">编辑后采纳</el-button>
+                    <el-button size="small" link @click="d._open = !d._open">{{ d._open ? '收起步骤' : '查看步骤' }}</el-button>
+                    <el-button size="small" text @click="d._state='discarded'">丢弃</el-button>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- AI 助手底部上传栏 + 输入框 -->
+        <div class="ai-footer">
+          <input ref="chatFileInput" type="file" multiple style="display:none"
+                 accept=".docx,.pdf,.md,.txt,.xlsx,.csv,.png,.jpg,.jpeg,.webp" @change="onChatFilesSelected" />
+          <div class="ai-upload-bar">
+            <el-button size="small" link type="primary" :loading="uploadingChat" @click="triggerChatUpload('prd')">📄 Prod文档</el-button>
+            <el-button size="small" link :loading="uploadingChat" @click="triggerChatUpload('design')">📐 研发设计</el-button>
+            <el-button size="small" link :loading="uploadingChat" @click="triggerChatUpload('image')">🖼 UI图/截图</el-button>
+            <span class="muted" style="margin-left:auto">支持拖拽或 ⌘V 粘贴图片</span>
+          </div>
+          <div v-if="pendingFiles.length" class="pending-files">
+            <span v-for="(f, fi) in pendingFiles" :key="f.id" class="file-chip" :title="f.preview || f.caption">
+              {{ kindIcon(f.kind) }} {{ f.filename }}
+              <i v-if="f.text_length" class="muted">({{ f.text_length }}字)</i>
+              <b class="rm" @click="pendingFiles.splice(fi, 1)">×</b>
+            </span>
+          </div>
+          <div class="ai-input">
+            <el-input v-model="chatInput" type="textarea" :autosize="{minRows:2,maxRows:6}"
+                      placeholder="上传 PRD/UI图后可直接点发送生成用例，或输入补充要求…（Enter 发送，Shift+Enter 换行）"
+                      @keydown.enter.exact.prevent="sendChat" />
+            <el-button type="primary" :loading="chatting" @click="sendChat">发送</el-button>
+          </div>
+        </div>
+      </el-aside>
+    </el-container>
+
+    <!-- 用例新建/编辑抽屉（完整覆盖 10 项关键信息） -->
+    <el-drawer v-model="editorOpen" :title="editing.id ? ('编辑用例 #' + editing.id) : '创建用例'" size="66%" destroy-on-close>
+      <div @paste="onEditorPaste">
+      <el-tabs v-model="editorTab">
+        <el-tab-pane label="用例信息" name="case">
+          <el-form label-width="102px" class="case-form">
+            <!-- 1. 产品 - 模块 - 一级菜单 - 二级菜单 -->
+            <el-form-item label="归属菜单">
+              <el-row :gutter="8" style="width:100%">
+                <el-col :xs="12" :md="6">
+                  <el-select v-model="editing.product" filterable allow-create default-first-option clearable
+                             placeholder="1. 产品" style="width:100%" @change="onEditHierarchyChange(0)">
+                    <el-option v-for="o in levelOptions(editing, 0)" :key="o" :label="o" :value="o" />
+                  </el-select>
+                </el-col>
+                <el-col :xs="12" :md="6">
+                  <el-select v-model="editing.module_name" filterable allow-create default-first-option clearable
+                             placeholder="2. 模块" style="width:100%" @change="onEditHierarchyChange(1)">
+                    <el-option v-for="o in levelOptions(editing, 1)" :key="o" :label="o" :value="o" />
+                  </el-select>
+                </el-col>
+                <el-col :xs="12" :md="6">
+                  <el-select v-model="editing.menu_l1" filterable allow-create default-first-option clearable
+                             placeholder="3. 一级菜单" style="width:100%" @change="onEditHierarchyChange(2)">
+                    <el-option v-for="o in levelOptions(editing, 2)" :key="o" :label="o" :value="o" />
+                  </el-select>
+                </el-col>
+                <el-col :xs="12" :md="6">
+                  <el-select v-model="editing.menu_l2" filterable allow-create default-first-option clearable
+                             placeholder="4. 二级菜单" style="width:100%">
+                    <el-option v-for="o in levelOptions(editing, 3)" :key="o" :label="o" :value="o" />
+                  </el-select>
+                </el-col>
+              </el-row>
+              <div class="muted" style="margin-top:2px">可直接从下拉选择已有节点，也可直接输入新模块/菜单名称保存时自动建树</div>
+            </el-form-item>
+
+            <!-- 3/4/5/8. 用例类型、适用阶段、优先级、版本、状态 -->
+            <el-row :gutter="14">
+              <el-col :xs="24" :sm="12" :lg="6"><el-form-item label="用例类型" required>
+                <el-select v-model="editing.case_type" style="width:100%"><el-option v-for="t in meta.case_types" :key="t" :label="t" :value="t" /></el-select>
+              </el-form-item></el-col>
+              <el-col :xs="24" :sm="12" :lg="6"><el-form-item label="优先级" required>
+                <el-select v-model="editing.priority" style="width:100%"><el-option v-for="p in [1,2,3,4]" :key="p" :label="'P'+p" :value="p" /></el-select>
+              </el-form-item></el-col>
+              <el-col :xs="24" :sm="12" :lg="6"><el-form-item label="版本">
+                <el-input v-model="editing.version" placeholder="如 v3.2" />
+              </el-form-item></el-col>
+              <el-col :xs="24" :sm="12" :lg="6"><el-form-item label="状态">
+                <el-select v-model="editing.status" style="width:100%"><el-option v-for="(v,k) in meta.statuses" :key="k" :label="v" :value="k" /></el-select>
+              </el-form-item></el-col>
+              <el-col :span="24"><el-form-item label="适用阶段">
+                <el-select v-model="editingStages" multiple placeholder="可多选适用阶段" style="width:100%">
+                  <el-option v-for="s in meta.stages" :key="s" :label="s" :value="s" />
+                </el-select>
+              </el-form-item></el-col>
+            </el-row>
+
+            <el-form-item label="用例名称" required>
+              <el-input v-model="editing.title" placeholder="功能点-场景，如：次卡核销-剩余次数为0时核销" @input="checkSimilar" />
+            </el-form-item>
+            <el-alert v-if="similarCases.length" type="warning" :closable="false" class="similar-alert">
+              <template #title>发现 {{ similarCases.length }} 条相似用例，请确认是否重复：</template>
+              <div v-for="s in similarCases" :key="s.id"><a @click="openCase(s.id)">#{{ s.id }} {{ s.title }}</a> <i>{{ s.module_path }}</i></div>
+            </el-alert>
+
+            <!-- 2. 前置条件 -->
+            <el-form-item label="前置条件"><el-input v-model="editing.precondition" type="textarea" :rows="2" placeholder="账号角色、测试数据状态、后台配置开关等" /></el-form-item>
+
+            <!-- 7. 用例步骤 -->
+            <el-form-item label="用例步骤">
+              <table class="steps-table">
+                <thead><tr><th width="42">#</th><th>步骤</th><th>预期结果</th><th width="120">操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="(s, i) in editing.steps" :key="i">
+                    <td>{{ stepNo(i) }}</td>
+                    <td :style="{paddingLeft: (s.level * 20 + 4) + 'px'}"><el-input v-model="s.step" type="textarea" autosize /></td>
+                    <td><el-input v-model="s.expected" type="textarea" autosize /></td>
+                    <td class="step-ops">
+                      <el-button link @click="editing.steps.splice(i+1, 0, {step:'',expected:'',level:s.level})" title="新增同级步骤">＋</el-button>
+                      <el-button link @click="s.level = (s.level + 1) % 3" title="切换子级(1 / 1.1 / 1.1.1)">⇥</el-button>
+                      <el-button link :disabled="i===0" @click="moveStep(i,-1)">↑</el-button>
+                      <el-button link @click="editing.steps.splice(i,1)">✕</el-button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+              <el-button link type="primary" @click="editing.steps.push({step:'',expected:'',level:0})">+ 添加步骤</el-button>
+            </el-form-item>
+
+            <!-- 6. 关键字 -->
+            <el-form-item label="关键字"><el-input v-model="editing.keywords" placeholder="多个关键字用逗号分隔" /></el-form-item>
+
+            <!-- 9. 研发需求id，prod文档，研发设计文档 -->
+            <el-row :gutter="14">
+              <el-col :xs="24" :md="12"><el-form-item label="研发需求ID">
+                <el-input v-model="editing.requirement_ids" placeholder="如 REQ-2026-108, CR-88" />
+              </el-form-item></el-col>
+              <el-col :xs="24" :md="12"><el-form-item label="关联Bug">
+                <el-input v-model="editing.bug_ids" placeholder="如 BUG-512" />
+              </el-form-item></el-col>
+              <el-col :xs="24" :md="12"><el-form-item label="Prod文档">
+                <div class="doc-input-row">
+                  <el-input v-model="editing.prd_doc" placeholder="在线文档链接或上传文件" />
+                  <el-button @click="triggerCaseUpload('prd')">上传</el-button>
+                </div>
+              </el-form-item></el-col>
+              <el-col :xs="24" :md="12"><el-form-item label="研发设计文档">
+                <div class="doc-input-row">
+                  <el-input v-model="editing.design_doc" placeholder="设计文档链接或上传文件" />
+                  <el-button @click="triggerCaseUpload('design')">上传</el-button>
+                </div>
+              </el-form-item></el-col>
+            </el-row>
+
+            <!-- 10. 附件、图片（新建和编辑均可直接上传或粘贴截图） -->
+            <el-form-item label="图片与附件">
+              <input ref="caseFileInput" type="file" multiple style="display:none" @change="onCaseFilesSelected" />
+              <div style="width:100%">
+                <div class="upload-btns">
+                  <el-button size="small" @click="triggerCaseUpload('image')">🖼 上传图片 / UI截图</el-button>
+                  <el-button size="small" @click="triggerCaseUpload('attachment')">📎 上传附件</el-button>
+                  <span class="muted">支持在本窗口直接 ⌘V 粘贴剪贴板截图（单文件 ≤ 50MB）</span>
+                </div>
+                <!-- 图片缩略图预览 -->
+                <div v-if="caseImages.length" class="img-grid">
+                  <div v-for="img in caseImages" :key="img.id" class="img-card">
+                    <a :href="'/api/attachments/' + img.id + '/file?token=' + token" target="_blank">
+                      <img :src="'/api/attachments/' + img.id + '/file?token=' + token" :alt="img.filename" />
+                    </a>
+                    <div class="img-meta">
+                      <span class="img-name" :title="img.filename">{{ img.filename }}</span>
+                      <el-button link type="danger" size="small" @click="deleteAttachment(img)">✕</el-button>
+                    </div>
+                  </div>
+                </div>
+                <!-- 文档与普通附件列表 -->
+                <div class="att" v-for="a in caseDocs" :key="a.id">
+                  <el-tag size="small" type="info">{{ kindText(a.kind) }}</el-tag>
+                  <a :href="'/api/attachments/' + a.id + '/file?token=' + token" target="_blank">{{ a.filename }}</a>
+                  <span class="muted">{{ (a.size/1024).toFixed(0) }}KB</span>
+                  <el-button link type="danger" @click="deleteAttachment(a)">删除</el-button>
+                </div>
+              </div>
+            </el-form-item>
+
+            <el-form-item v-if="editing.id" label="修改说明"><el-input v-model="editing.note" placeholder="可选，记录到修改历史" /></el-form-item>
+            <el-form-item>
+              <el-button type="primary" @click="saveCase">保存</el-button>
+              <el-button @click="editorOpen=false">返回</el-button>
+              <span v-if="editing.id" class="muted" style="margin-left:12px">来源：{{ meta.sources[editing.source] }} · 维护人：{{ editing.owner }} · 第 {{ editing.revision }} 版</span>
+            </el-form-item>
+          </el-form>
+        </el-tab-pane>
+        <el-tab-pane v-if="editing.id" label="修改历史" name="history">
+          <el-timeline>
+            <el-timeline-item v-for="h in history" :key="h.revision" :timestamp="fmt(h.changed_at)">
+              第 {{ h.revision }} 版 · {{ h.changed_by }} · {{ h.note }}
+            </el-timeline-item>
+          </el-timeline>
+        </el-tab-pane>
+      </el-tabs>
+      </div>
+    </el-drawer>
+
+    <!-- 导入 -->
+    <el-dialog v-model="importOpen" title="导入用例（Excel / CSV）" width="860px" @closed="importPreview=null">
+      <el-form label-width="100px">
+        <el-form-item label="数据来源">
+          <el-radio-group v-model="importForm.source">
+            <el-radio value="zentao">禅道导出（按用例编号去重）</el-radio>
+            <el-radio value="import">个人/线上文档 Excel</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="入库状态">
+          <el-radio-group v-model="importForm.status">
+            <el-radio value="active">正常</el-radio><el-radio value="draft">草稿（需评审）</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="默认路径"><el-input v-model="importForm.default_module" placeholder="文件无模块列时使用，如 /会员卡/次卡" /></el-form-item>
+        <el-form-item label="文件">
+          <input type="file" accept=".xlsx,.csv" @change="e => importFile = e.target.files[0]" />
+          <div class="muted">识别列：用例编号、产品、模块、一级菜单、二级菜单（或所属模块）、用例名称、前置条件、步骤、预期、关键字、优先级、用例类型、适用阶段、版本、研发需求ID、Prod文档、研发设计文档</div>
+        </el-form-item>
+      </el-form>
+      <div v-if="importPreview">
+        <el-alert :type="importPreview.errors.length ? 'warning' : 'success'" :closable="false"
+                  :title="importSummary" />
+        <div v-for="e in importPreview.errors.slice(0,10)" :key="e" class="muted">{{ e }}</div>
+        <el-table :data="importPreview.preview" size="small" max-height="300" style="margin-top:8px">
+          <el-table-column prop="module_path" label="归属菜单" width="180" />
+          <el-table-column prop="title" label="标题" />
+          <el-table-column label="步骤数" width="70"><template #default="{row}">{{ row.steps.length }}</template></el-table-column>
+          <el-table-column prop="priority" label="P" width="50" />
+        </el-table>
+      </div>
+      <template #footer>
+        <el-button @click="runImport(true)" :disabled="!importFile">预览</el-button>
+        <el-button type="primary" @click="runImport(false)" :disabled="!importFile || !importPreview || importDone">确认导入</el-button>
+      </template>
+    </el-dialog>
+  </el-container>
+</div>
+</script>
+
+<script src="/static/vendor/vue.global.prod.js"></script>
+<script src="/static/vendor/index.full.min.js"></script>
+<script src="/static/vendor/zh-cn.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
