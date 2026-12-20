@@ -1,7 +1,85 @@
+// This view only reads the saved grouping. Edits and submission stay in the point review.
+const ScenarioReview = {
+  props:['groups','rows'],
+  emits:['locate'],
+  setup(props) {
+    const {ref,computed,watch,nextTick}=Vue;
+    const system=ref(''), priority=ref(''), decision=ref(''), page=ref(1), top=ref(null);
+    const query=ref('');
+    const points=computed(()=>new Map(props.rows.map(r=>[r.id,r])));
+    const priorities=computed(()=>[...new Set(props.groups.map(g=>g.priority))].sort());
+    const filtered=computed(()=>{
+      const text=query.value.trim().toUpperCase();
+      const byId=/^[ST]\d+$/.test(text);
+      return props.groups.filter(g=>{
+        if (priority.value && g.priority!==priority.value || decision.value && g.decision!==decision.value) return false;
+        if (!text) return true;
+        if (byId) return g.id===text || g.point_ids.includes(text);
+        return g.title.toUpperCase().includes(text) || g.system.toUpperCase().includes(text) ||
+          g.point_ids.some(id=>points.value.get(id)?.point.toUpperCase().includes(text));
+      });
+    });
+    const systems=computed(()=>{
+      const counts=new Map(props.groups.map(g=>[g.system,0]));
+      for(const g of filtered.value) counts.set(g.system,counts.get(g.system)+1);
+      return [['',filtered.value.length],...counts];
+    });
+    const visible=computed(()=>filtered.value.filter(g=>!system.value || g.system===system.value));
+    const pageSize=40;
+    const current=computed(()=>visible.value.slice((page.value-1)*pageSize,page.value*pageSize));
+    watch([system,priority,decision,query,()=>props.groups],()=>{page.value=1;});
+    function reset() {system.value='';priority.value='';decision.value='';query.value='';page.value=1;}
+    async function turnPage(n) {
+      page.value=n;
+      await nextTick();
+      top.value?.scrollIntoView({block:'start'});
+    }
+    return {top,system,priority,decision,query,priorities,points,systems,current,visible,page,pageSize,reset,turnPage};
+  },
+  template:`
+    <section ref="top" aria-label="业务场景列表">
+      <div class="cr-systems" role="group" aria-label="场景系统">
+        <button v-for="[name,count] in systems" :key="name" type="button" @click="system=name" :aria-pressed="name===system">
+          {{name || '全部系统'}} <b>{{count}}</b>
+        </button>
+      </div>
+      <div class="cr-filters">
+        <el-input v-model="query" size="small" clearable aria-label="搜索业务场景"
+          placeholder="搜索场景编号、测试点编号或关键词" style="flex:2 1 230px;min-width:0" />
+        <select v-model="priority" aria-label="场景优先级">
+          <option value="">全部优先级</option>
+          <option v-for="p in priorities" :key="p" :value="p">{{p}}</option>
+        </select>
+        <select v-model="decision" aria-label="场景结论">
+          <option value="">全部结论</option><option>保留</option><option>待确认</option>
+        </select>
+        <el-button size="small" type="primary" link @click="reset">重置筛选</el-button>
+        <span role="status">{{visible.length}} 个场景</span>
+      </div>
+      <p v-if="!visible.length" class="cr-meta">暂无符合条件的场景，请调整筛选。</p>
+      <el-pagination v-if="visible.length>pageSize" class="cr-pages" small layout="prev, pager, next" :pager-count="5"
+        :page-size="pageSize" :current-page="page" :total="visible.length" @update:current-page="turnPage"/>
+      <details v-for="g in current" :key="g.id" class="cr-scenario">
+        <summary>
+          <b>{{g.id}}</b> · {{g.title}}
+          <span class="cr-meta">{{g.system}} · {{g.priority}} · <b :class="{'cr-check':g.decision==='待确认'}">{{g.decision}}</b> · {{g.point_ids.length}} 个检查项</span>
+        </summary>
+        <div v-for="id in g.point_ids" :key="id">
+          <button type="button" :aria-label="'定位 '+id" @click="$emit('locate',{row:{id}})">{{id}} ↗</button>
+          <span>{{points.get(id)?.point}}</span>
+          <small>{{points.get(id)?.refinement?.priority}} · {{points.get(id)?.selected?'已勾选':'未勾选'}}</small>
+        </div>
+      </details>
+      <el-pagination v-if="visible.length>pageSize" class="cr-pages" small layout="prev, pager, next" :pager-count="5"
+        :page-size="pageSize" :current-page="page" :total="visible.length" @update:current-page="turnPage"/>
+    </section>`
+};
+
 // A row stays local until its server-owned sources and candidates have been rechecked.
 window.CoverageReview = {
+  components:{ScenarioReview},
   props: ['card', 'busy', 'label', 'historical'],
-  emits: ['refresh', 'refine', 'pause', 'submit', 'open'],
+  emits: ['refresh', 'refine', 'scenarios', 'pause', 'submit', 'open'],
   setup(props, {emit}) {
     const {computed, ref, watch, nextTick} = Vue;
     const assessment = computed(()=>props.card.refinement);
@@ -27,7 +105,10 @@ window.CoverageReview = {
     const selection = computed(() => rows.value.filter(r=>r.selected && !r.exclusion));
     const retained = computed(()=>rows.value.filter(r=>!r.exclusion).length);
     const unsaved = computed(()=>rows.value.some(r=>r._dirty || r.id.startsWith('new-')));
-    const stale = computed(()=>assessment.value?.stale || rows.value.some(r=>r._reviewChanged || r.refinement?.stale));
+    const stale = computed(()=>assessment.value?.stale || rows.value.some(r=>r._reviewChanged || !r.refinement || r.refinement.stale));
+    const scenes = computed(()=>assessment.value && !unsaved.value && !stale.value ? props.card.scenarios : null);
+    const byScene = ref(true);
+    const showingScenes = computed(()=>!!scenes.value && byScene.value && !batching.value);
     function markChanged(r) {
       if (assessment.value) r._reviewChanged=true;
     }
@@ -151,6 +232,7 @@ window.CoverageReview = {
     });
     async function locate(issue) {
       explanation.value?.hide();
+      byScene.value=false;
       resetFilters('全部');
       const index=issue.row ? rows.value.findIndex(r=>r.id===issue.row.id) : 0;
       page.value=1+Math.floor(Math.max(0,index)/pageSize);
@@ -187,6 +269,7 @@ window.CoverageReview = {
     watch(active,()=>{page.value=1;marked.value=[];},{flush:'sync'});
     watch(pageCount,n=>{if(page.value>n) page.value=n;});
     watch([()=>props.card,()=>props.card.cursor,()=>props.card.items],()=>{
+      byScene.value=true;
       resetFilters();toggleBatch(false);expanded.value.clear();
     });
     function applyBatch(op) {
@@ -240,6 +323,7 @@ window.CoverageReview = {
       emit('refresh',props.card,more);
     }
     return {helpTrigger,active,actions,fields,rows,rules,gaps,selection,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
+      scenes,byScene,showingScenes,
       assessment,canRefine,retained,stale,unsaved,markChanged,filters,options,systems,system,filterBy,resetFilters,editingExclusion,
       pageSize,page,pageCount,pageRows,turnPage,expanded,toggleDetail,mergeOptions,markedIds,
       locked,analysis,status,running,progressLabel,startLabel,percent,number,hasUsage,hasTokens,
@@ -252,7 +336,7 @@ window.CoverageReview = {
       <span v-if="card.project">{{card.project==='*'?'标准通用':card.project}}</span>
       <el-tag v-if="card.example" size="small">只读样例</el-tag>
       <el-tag v-else-if="card._submitted" type="success" size="small">已确认</el-tag>
-      <el-button v-else-if="!batching && !running" size="small" :disabled="busy" @click="add()">补录测试点</el-button>
+      <el-button v-else-if="!batching && !running && !showingScenes" size="small" :disabled="busy" @click="add()">补录测试点</el-button>
     </div>
     <section v-if="!card.example && (card.total_parts || analysis)" class="cr-analysis" aria-label="资料分析" :data-status="status">
       <div class="cr-analysis-head">
@@ -313,7 +397,7 @@ window.CoverageReview = {
             @click="$emit('refine',card,true)">{{card._refining==='undo'?'正在撤销…':'撤销精简'}}</el-button>
         </div>
       </div>
-      <template v-if="assessment">
+      <template v-if="assessment && !showingScenes">
         <div class="cr-counts">
           <span>保留 <b>{{assessment.ready}}</b></span>
           <span>待确认 <b>{{assessment.pending}}</b></span>
@@ -326,8 +410,30 @@ window.CoverageReview = {
       </template>
       <div v-if="unsaved && !locked" class="cr-warning">测试点有改动，请先保存并重新匹配，再评估或撤销。</div>
       <div v-else-if="assessment && stale" class="cr-warning">审核内容已更改，以上分类和结论来自上次评估。{{locked?'':'建议重新评估。'}}</div>
+      <div v-if="assessment && !batching && (scenes || canRefine)" class="cr-scene-summary">
+        <div class="cr-bar">
+          <strong v-if="scenes" role="status">{{scenes.original}} 个检查项 → {{scenes.total}} 个业务场景</strong>
+          <span v-else>将同一业务流程的字段校验归入一个场景。</span>
+          <el-button v-if="canRefine" size="small" :type="scenes?'default':'primary'"
+            :loading="['group','ungroup'].includes(card._refining)" :disabled="readonly || stale || unsaved || !retained"
+            @click="$emit('scenarios',card,!!scenes)">
+            {{card._refining==='group'?'正在聚合…':card._refining==='ungroup'?'正在撤销…':scenes?'撤销聚合':'聚合业务场景'}}
+          </el-button>
+        </div>
+        <div v-if="scenes" class="cr-counts">
+          <span>保留 <b>{{scenes.ready}}</b></span><span>待确认 <b>{{scenes.pending}}</b></span>
+          <span>多项场景 <b>{{scenes.grouped}}</b></span><span>单项场景 <b>{{scenes.singles}}</b></span>
+        </div>
+        <div class="cr-meta">保留全部检查项和原勾选状态，不提交或生成用例。</div>
+      </div>
       <div v-if="card._refineError" class="cr-warning" role="alert">{{card._refineError}}</div>
     </section>
+    <div v-if="scenes && !batching" class="cr-tabs" role="group" aria-label="审核视图">
+      <button type="button" :aria-pressed="showingScenes" @click="byScene=true">业务场景</button>
+      <button type="button" :aria-pressed="!showingScenes" @click="byScene=false">原测试点</button>
+    </div>
+    <scenario-review v-if="showingScenes" :groups="scenes.groups" :rows="rows" @locate="locate"/>
+    <template v-else>
     <template v-if="assessment">
       <div class="cr-systems" role="group" aria-label="系统">
         <button v-for="[name,count] in systems" :key="name" type="button" @click="filterBy('system',name)"
@@ -488,6 +594,7 @@ window.CoverageReview = {
         </div>
       </template>
     </div>
+    </template>
     </template>
   </section>`
 };

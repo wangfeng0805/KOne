@@ -810,7 +810,10 @@ const workbenchApp = createApp({
         if (job.status==='queued' && matrixRunning(latestCoverage.value)) latestCoverage.value.queued=true;
         watchRunningJob(job.id,job.status);
         treeOpen.value = false;
-        if(matrixMode.value){ matrixFilter.value='全部'; matrixSearch.value=''; } else scrollDown();
+        if(matrixMode.value){ matrixFilter.value='全部'; matrixSearch.value=''; }
+        else if (job.status==='coverage' && latestCoverage.value?.refinement && !latestCoverage.value._submitted) {
+          nextTick(()=>Array.from(msgBox.value?.querySelectorAll('.cr-refine')||[]).at(-1)?.scrollIntoView({block:'start'}));
+        } else scrollDown();
         if (job.status === 'tasks') {
           const card = messages.value.flatMap(m=>m.cards).find(c=>c.type==='zentao_story');
           if (card && [...card.sources,...card.taskSources].some(s=>s.source_type==='yuque' &&
@@ -1629,6 +1632,7 @@ const workbenchApp = createApp({
       if (result.items) {
         delete card._refineError;
         if (!result.refinement) delete card.refinement;
+        if (!result.scenarios) delete card.scenarios;
       }
       Object.assign(card, result.items ? hydrateCard(result) : result);
       card.queued = !!result.queued;
@@ -1683,15 +1687,19 @@ const workbenchApp = createApp({
       } finally {taskBusy.value=false;}
     }
 
-    async function refineMatrix(card, undo=false) {
+    async function refineMatrix(card, undo=false, scenarios=false) {
       if (busy.value || card!==latestCoverage.value || card.job_id!==jobId.value ||
           card._submitted || card.example || matrixRunning(card) || (card.cursor||0)<(card.total_parts||0)) return;
+      // Scenario grouping is a view of the saved assessment. Never overwrite unsaved choices.
+      if (scenarios && (!card.refinement || card.refinement.stale ||
+          card.items.some(r=>r._dirty || r._reviewChanged || !r.refinement || r.refinement.stale || r.id.startsWith('new-')))) return;
       taskBusy.value=true;
-      card._refining=undo?'undo':'refine';
+      card._refining=scenarios ? (undo?'ungroup':'group') : (undo?'undo':'refine');
       card._refineError='';
       try {
-        const result=await api(matrixUrl(card)+'/refine',{method:'POST',quiet:true,json:{
-          items:matrixPayload(card),revision:card.revision||1,undo}});
+        const json={revision:card.revision||1,undo};
+        if (!scenarios) json.items=matrixPayload(card);
+        const result=await api(matrixUrl(card)+(scenarios?'/scenarios':'/refine'),{method:'POST',quiet:true,json});
         updateMatrix(card,result);
       } catch (error) {
         card._refineError=error.status ? error.message : '请求结果未确认，请重新打开任务查看测试范围。';

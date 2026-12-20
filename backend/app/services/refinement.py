@@ -36,6 +36,7 @@ def mark_edits(card: dict, rows: list[dict]) -> None:
         if not edited and not _different(old, row, _CHOICES):
             continue
         card["refinement"]["stale"] = True
+        card.pop("scenarios", None)
         if "refinement" not in old:
             continue
         note = row["refinement"] = dict(old["refinement"], stale=True)
@@ -134,7 +135,8 @@ def refine(owner: str, job_id: str, revision: int, items: list[dict] | None = No
         with matrix_batches.edit(job_id):
             job = matrix_batches._locked(db, owner, job_id)
             card = _editable(job, revision)
-            if card["items"] != rows or card.get("refinement") != summary:
+            if card["items"] != rows or card.get("refinement") != summary or "scenarios" in card:
+                card.pop("scenarios", None)
                 card.update(items=rows, refinement=summary, revision=revision + 1)
                 jobs.save(job)
                 record(db, owner, "撤销精简" if undo else "精简测试点", job_id, f"修订 {card['revision']}")
@@ -142,3 +144,45 @@ def refine(owner: str, job_id: str, revision: int, items: list[dict] | None = No
         view = matrix.display(db, job, card)
         view.setdefault("refinement", None)
         return view
+
+
+def _refined(job: GenerationJob, revision: int) -> dict:
+    card = _editable(job, revision)
+    if (not card.get("refinement") or card["refinement"].get("stale")
+            or any(not r.get("refinement") or r["refinement"].get("stale") for r in card["items"])):
+        raise HTTPException(409, "请先完成测试点精简或重新评估，再聚合业务场景")
+    return card
+
+
+def scenarios(owner: str, job_id: str, revision: int, undo: bool = False) -> dict:
+    """Only persist the grouping. Point decisions and coverage counts stay authoritative."""
+    with SessionLocal() as db:
+        job = jobs.load(db, owner, job_id)
+        card = _refined(job, revision)
+        grouped = card.get("scenarios") is not None
+        if (grouped and not undo) or (undo and not grouped):
+            return matrix.display(db, job, card)
+        rows = card["items"]
+
+    if not undo:
+        from . import business_scenarios
+
+        expected = {p["id"] for p in rows if not p.get("exclusion")}
+        result = business_scenarios.aggregate(rows)
+        assigned = [key for group in result["groups"] for key in group["point_ids"]]
+        if len(assigned) != len(expected) or set(assigned) != expected:
+            raise HTTPException(409, "场景与精简后的测试点不一致，未保存聚合结果")
+
+    with SessionLocal() as db:
+        with matrix_batches.edit(job_id):
+            job = matrix_batches._locked(db, owner, job_id)
+            card = _refined(job, revision)
+            if undo:
+                card.pop("scenarios", None)
+            else:
+                card["scenarios"] = result
+            card["revision"] = revision + 1
+            jobs.save(job)
+            record(db, owner, "撤销场景聚合" if undo else "聚合业务场景", job_id, f"修订 {card['revision']}")
+            db.commit()
+        return matrix.display(db, job, card)

@@ -959,7 +959,8 @@
               </div>
 
               <coverage-review v-if="card.type==='coverage'" :card="card" :busy="busy" :label="coverageLabel" :historical="card!==latestCoverage"
-                @refresh="refreshMatrix" @refine="refineMatrix" @pause="pauseMatrix" @submit="confirmCoverage" @open="openCase"><auto-decisions :card="card"></auto-decisions></coverage-review>
+                @refresh="refreshMatrix" @refine="refineMatrix" @scenarios="(target,undo)=>refineMatrix(target,undo,true)"
+                @pause="pauseMatrix" @submit="confirmCoverage" @open="openCase"><auto-decisions :card="card"></auto-decisions></coverage-review>
               <!-- 批量用例草稿卡 -->
               <div v-if="card.type==='case_drafts'" class="card">
                 <draft-review v-if="card.self_review" :card="card" :busy="busy" @ack="acknowledgeReview"></draft-review>

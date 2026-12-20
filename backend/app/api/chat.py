@@ -166,6 +166,16 @@ def refine_matrix(job_id: str, body: RefineMatrix, user: User = Depends(require_
     return refinement.refine(user.username, job_id, body.revision, body.items, body.undo)
 
 
+class ScenarioRequest(BaseModel, extra="forbid"):
+    revision: int = Field(ge=1, strict=True)
+    undo: bool = Field(default=False, strict=True)
+
+
+@router.post("/jobs/{job_id}/matrix/scenarios")
+def group_scenarios(job_id: str, body: ScenarioRequest, user: User = Depends(require_qa)) -> dict:
+    return refinement.scenarios(user.username, job_id, body.revision, body.undo)
+
+
 @router.post("/jobs/{job_id}/matrix/analysis", status_code=202)
 def start_matrix_analysis(job_id: str, body: Review, user: User = Depends(require_qa), auth_db=Depends(get_db)):
     owner = user.username
