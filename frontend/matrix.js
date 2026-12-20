@@ -1,0 +1,582 @@
+// A row stays local until its server-owned sources and candidates have been rechecked.
+window.CoverageReview = {
+  props: ['card', 'busy', 'label', 'historical'],
+  emits: ['refresh', 'refine', 'pause', 'submit', 'open'],
+  setup(props, {emit}) {
+    const {computed, ref, watch, nextTick} = Vue;
+    const assessment = computed(()=>props.card.refinement);
+    const defaultTab = ()=>assessment.value ? '范围内' : '全部';
+    const active = ref(defaultTab());
+    const helpTrigger = ref(['hover','focus']);
+    const actions = ['复用','补充','新增','待确认'];
+    const root = ref(null), explanation = ref(null);
+    const batching = ref(false), marked = ref([]);
+    const beforeIgnore = new WeakMap();
+    const fields = { business_object:'业务对象', precondition:'前置条件', operation:'操作步骤', expected:'可观察预期', clarification:'澄清结果及依据' };
+    const rows = computed(() => props.card.items);
+    const rules = computed(()=>{
+      const groups=new Map();
+      for(const r of rows.value){
+        if(r.exclusion || !r.rule_id) continue;
+        if(!groups.has(r.rule_id)) groups.set(r.rule_id,{id:r.rule_id,source:r.source,points:[]});
+        groups.get(r.rule_id).points.push(r.id);
+      }
+      return [...groups.values()];
+    });
+    const gaps = computed(()=>(props.card.parts||[]).filter(p=>['未提取测试点','资料缺失'].includes(p.status)));
+    const selection = computed(() => rows.value.filter(r=>r.selected && !r.exclusion));
+    const retained = computed(()=>rows.value.filter(r=>!r.exclusion).length);
+    const unsaved = computed(()=>rows.value.some(r=>r._dirty || r.id.startsWith('new-')));
+    const stale = computed(()=>assessment.value?.stale || rows.value.some(r=>r._reviewChanged || r.refinement?.stale));
+    function markChanged(r) {
+      if (assessment.value) r._reviewChanged=true;
+    }
+    const filters = ref({}), system = ref('');
+    const filterLabels = {priority:'优先级',necessity:'必要性',kind:'类型',decision:'评估结论'};
+    const options = computed(()=>Object.keys(filterLabels).map(key=>{
+      const choices = [...new Set(rows.value.map(r=>r.refinement?.[key]).filter(Boolean))];
+      if(key==='priority') choices.sort();
+      return {key,label:filterLabels[key],choices};
+    }));
+    const filtered = computed(()=>{
+      const entries = Object.entries(filters.value).filter(([,value])=>value);
+      return entries.length ? rows.value.filter(r=>entries.every(([key,value])=>r.refinement?.[key]===value)) : rows.value;
+    });
+    const editingExclusion = ref(null);
+    function inTab(r,name) {
+      // Finish entering an exclusion reason before hiding the row from this tab.
+      const excluded = editingExclusion.value?.row===r ? editingExclusion.value.excluded : !!r.exclusion;
+      return name==='全部' || (name==='已排除' ? excluded : !excluded && (name==='范围内' || r.action===name));
+    }
+    const systemOf = r=>r.refinement?.system || '未分类';
+    const systems = computed(()=>{
+      const counts=new Map(rows.value.map(r=>[systemOf(r),0]));
+      let total=0;
+      for(const r of filtered.value) {
+        if (!inTab(r,active.value)) continue;
+        const key=systemOf(r);
+        counts.set(key,counts.get(key)+1);
+        total++;
+      }
+      return [['',total],...counts];
+    });
+    const tabs = computed(()=>{
+      const names=assessment.value ? ['范围内',...actions,'已排除','全部'] : ['全部',...actions,'已排除'];
+      const list=system.value ? filtered.value.filter(r=>systemOf(r)===system.value) : filtered.value;
+      return names.map(name=>({name,items:list.filter(r=>inTab(r,name))}));
+    });
+    const visible = computed(()=>tabs.value.find(t=>t.name===active.value)?.items || []);
+    // Only rendering is paged. Review, submission and batch actions use the full group.
+    const pageSize = 40, page = ref(1);
+    const pageCount = computed(()=>Math.max(1,Math.ceil(visible.value.length/pageSize)));
+    const pageRows = computed(()=>visible.value.slice((page.value-1)*pageSize,page.value*pageSize));
+    function resetFilters(tab=defaultTab()) {
+      filters.value={}; system.value=''; active.value=tab;
+      page.value=1; marked.value=[];
+    }
+    function filterBy(key,value) {
+      if (key==='system') system.value=value;
+      else {
+        filters.value[key]=value;
+        // A decision such as “合并” must be findable from the default scope.
+        if (key!=='system') active.value=Object.values(filters.value).some(Boolean) ? '全部' : defaultTab();
+      }
+      page.value=1; marked.value=[];
+    }
+    const expanded = ref(new Set());
+    function toggleDetail(id,open) {
+      if (open) expanded.value.add(id);
+      else expanded.value.delete(id);
+    }
+    const mergeOptions = computed(()=>rows.value
+      .filter(t=>!t.exclusion && !t.id.startsWith('new-'))
+      .map(t=>({value:t.id,label:t.id+' '+t.point.slice(0,35)})));
+    async function turnPage(n) {
+      page.value=n;
+      await nextTick();
+      root.value?.querySelector('.cr-tabs')?.scrollIntoView({block:'start'});
+    }
+    const locked = computed(() => props.card._submitted || props.card.example);
+    const analysis = computed(() => props.card.analysis);
+    const status = computed(() => analysis.value?.status || 'idle');
+    const running = computed(() => !locked.value && ['running','pausing'].includes(status.value));
+    const readonly = computed(() => props.busy || locked.value || running.value);
+    const pending = computed(() => Math.max(0, (props.card.total_parts||0) - (props.card.cursor||0)));
+    const canRefine = computed(()=>!props.historical && !locked.value && rows.value.length && props.card.total_parts>0 &&
+      props.card.cursor===props.card.total_parts && (!analysis.value || status.value==='completed'));
+    const percent = computed(() => props.card.total_parts
+      ? Math.min(100, Math.floor((props.card.cursor||0)*100/props.card.total_parts)) : 0);
+    const progressLabel = computed(() => {
+      if (locked.value) return pending.value ? '已跳过剩余资料' : '分析完成';
+      if (props.card.queued && status.value==='running') return '分批分析排队中';
+      return ({running:'正在分批分析',pausing:'本批完成后暂停',paused:'已暂停',failed:'分析中断'})[status.value]
+        || (pending.value ? (props.card.cursor ? '待继续分析' : '待分析') : '分析完成');
+    });
+    const startLabel = computed(() => ({paused:'继续分析',failed:'重试分析'})[status.value] || '自动分批分析');
+    const number = n => n.toLocaleString('zh-CN');
+    const hasUsage = computed(() => analysis.value && (!analysis.value.partial_history || analysis.value.calls>0));
+    const hasTokens = computed(() => hasUsage.value && (!analysis.value.unknown_usage ||
+      analysis.value.unknown_usage<analysis.value.calls || analysis.value.input_tokens>0 || analysis.value.output_tokens>0));
+    const markedIds = computed(()=>new Set(marked.value));
+    const targets = computed(()=>visible.value.filter(r=>markedIds.value.has(r.id)));
+    const allMarked = computed(()=>visible.value.length>0 && targets.value.length===visible.value.length);
+    const rowName = r=>r.id.startsWith('new-') ? '补录项 '+(rows.value.indexOf(r)+1) : r.id;
+    // Match the server's distinction between a mandatory recheck and a point left out of this run.
+    function needsWork(r, action=r.action) {
+      if (!r.point?.trim()) return r.id.startsWith('new-') ? '填写测试点，或取消空白补录' : '测试点不能为空，请填写并重新匹配';
+      if (r._dirty) return '内容有修改，请保存并重新匹配';
+      if (r.exclusion) return '';
+      if (r.stale_evidence || (r.stale_case && ['复用','补充'].includes(action)))
+        return '引用已变化，请重新匹配并核对';
+      if (action!=='新增' && r.unclear && !r.clarification?.trim()) return '待确认，请补充依据后重新匹配或忽略';
+      if (action==='待确认') return '请确定处理方式，或选择忽略';
+      if (action==='复用' && !r.case_ids?.length) return '请先关联历史用例';
+      if (['复用','补充'].includes(action) && r.candidates?.some(c=>c.action==='新增' && r.case_ids?.includes(c.id)))
+        return '所选历史用例仅供参考，请重新匹配';
+      return '';
+    }
+    const canSelect = r => !readonly.value && !r.exclusion && !needsWork(r);
+    const review = computed(()=>{
+      const blockers=[], skipped=[];
+      if (props.busy) blockers.push({text:'任务处理中，请稍候'});
+      if (pending.value>0 && !props.card.skipped_reason?.trim())
+        blockers.push({text:pending.value+' 段资料未分析，请继续分析或填跳过理由',pending:true});
+      for (const row of rows.value) {
+        const text=needsWork(row);
+        if (text && (row.selected || row._dirty || !row.point?.trim())) blockers.push({row,text});
+        else if (!row.exclusion && !row.selected) skipped.push({row,text:text||row.action+' · 未勾选'});
+      }
+      if (!selection.value.length) blockers.push({text:'请至少勾选一个可生成或复用的测试点'});
+      return {blockers,skipped};
+    });
+    async function locate(issue) {
+      explanation.value?.hide();
+      resetFilters('全部');
+      const index=issue.row ? rows.value.findIndex(r=>r.id===issue.row.id) : 0;
+      page.value=1+Math.floor(Math.max(0,index)/pageSize);
+      await nextTick();
+      const el=issue.pending ? root.value?.querySelector('.cr-pending input')
+        : Array.from(root.value?.querySelectorAll('.cr-row')||[]).find(el=>el.dataset.point===issue.row.id);
+      el?.focus({preventScroll:true});
+      el?.scrollIntoView({block:'center'});
+    }
+    // Use the existing exclusion field so old tasks retain reasons, including merge targets.
+    function changeAction(r,action) {
+      markChanged(r);
+      if (action==='忽略') {
+        if (!r.exclusion) beforeIgnore.set(r,!!r.selected);
+        r.exclusion ||= '本轮忽略';
+        r.selected=false;
+      } else {
+        beforeIgnore.delete(r);
+        r.exclusion='';
+        r.action=action;
+        r.selected=canSelect(r);
+      }
+    }
+    function restore(r) {
+      markChanged(r);
+      r.exclusion='';
+      r.selected=(beforeIgnore.get(r) ?? ['补充','新增'].includes(r.action)) && canSelect(r);
+      beforeIgnore.delete(r);
+    }
+    function toggleBatch(on) {
+      marked.value=[];
+      batching.value=on;
+    }
+    watch(active,()=>{page.value=1;marked.value=[];},{flush:'sync'});
+    watch(pageCount,n=>{if(page.value>n) page.value=n;});
+    watch([()=>props.card,()=>props.card.cursor,()=>props.card.items],()=>{
+      resetFilters();toggleBatch(false);expanded.value.clear();
+    });
+    function applyBatch(op) {
+      if (readonly.value || !targets.value.length) return;
+      const picked=targets.value, skipped=[];
+      for (const r of picked) {
+        let reason='';
+        if (op==='恢复') reason=r.exclusion?'':'未排除';
+        else if (r.exclusion) reason='已排除';
+        else if (!['忽略','取消勾选','待确认'].includes(op)) reason=needsWork(r,op==='勾选'?r.action:op);
+        if (reason) skipped.push(rowName(r)+' '+reason);
+        else if (op==='恢复') restore(r);
+        else if (op==='取消勾选' || op==='勾选') {
+          if(r.selected!==(op==='勾选')) markChanged(r);
+          r.selected=op==='勾选';
+        }
+        else changeAction(r,op);
+      }
+      toggleBatch(false);
+      const count='已'+(['忽略','恢复','勾选','取消勾选'].includes(op)?op:'设为「'+op+'」')+' '+(picked.length-skipped.length)+' 项';
+      if (skipped.length) {
+        ElementPlus.ElMessage.warning(count+'，跳过 '+skipped.length+' 项。'+skipped[0]);
+      } else ElementPlus.ElMessage.success(count);
+    }
+    function edit(r) {
+      markChanged(r);
+      r._dirty = true;
+      r.selected = false;
+    }
+    function add(base) {
+      const row = {id:'new-'+Date.now()+'-'+rows.value.length,point:base?.point||'',dimension:'人工补录',
+        source:base?.source || '人工补录',split_from:base?.id,rule_id:base?.rule_id,_dirty:true,selected:false,action:'新增',candidates:[],case_ids:[],evidence_ids:[]};
+      const i = base ? rows.value.indexOf(base)+1 : 0;
+      rows.value.splice(i,0,row);
+      locate({row});
+    }
+    function merge(row, targetId) {
+      const target = rows.value.find(r=>r.id===targetId);
+      if(!target || target===row) return;
+      target.point += '，'+row.point;
+      edit(target);
+      markChanged(row);
+      row.exclusion='并入 '+target.id;
+      row.selected=false;
+      locate({row:target});
+    }
+    function refresh(more) {
+      if (readonly.value) return;
+      toggleBatch(false);
+      resetFilters();
+      emit('refresh',props.card,more);
+    }
+    return {helpTrigger,active,actions,fields,rows,rules,gaps,selection,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
+      assessment,canRefine,retained,stale,unsaved,markChanged,filters,options,systems,system,filterBy,resetFilters,editingExclusion,
+      pageSize,page,pageCount,pageRows,turnPage,expanded,toggleDetail,mergeOptions,markedIds,
+      locked,analysis,status,running,progressLabel,startLabel,percent,number,hasUsage,hasTokens,
+      root,explanation,rowName,review,locate,changeAction,restore,batching,marked,targets,allMarked,toggleBatch,applyBatch};
+  },
+  template:`
+  <section class="card cr-review" ref="root">
+    <div class="cr-bar">
+      <strong>生成前测试范围审核<template v-if="!running"> · {{rows.length}} 项</template></strong>
+      <span v-if="card.project">{{card.project==='*'?'标准通用':card.project}}</span>
+      <el-tag v-if="card.example" size="small">只读样例</el-tag>
+      <el-tag v-else-if="card._submitted" type="success" size="small">已确认</el-tag>
+      <el-button v-else-if="!batching && !running" size="small" :disabled="busy" @click="add()">补录测试点</el-button>
+    </div>
+    <section v-if="!card.example && (card.total_parts || analysis)" class="cr-analysis" aria-label="资料分析" :data-status="status">
+      <div class="cr-analysis-head">
+        <div class="cr-progress" role="status">
+          <strong>{{progressLabel}}</strong>
+          <span v-if="card.total_parts">已处理 {{card.cursor || 0}} / {{card.total_parts}} 段</span>
+          <b v-if="card.total_parts">{{percent}}%</b>
+        </div>
+        <el-button v-if="running" type="primary" plain size="small" :disabled="busy || status==='pausing'"
+          @click="$emit('pause',card)">{{status==='pausing'?'正在暂停':'暂停分析'}}</el-button>
+        <el-button v-else-if="pending && !locked" type="primary" size="small" :disabled="busy" @click="refresh(true)">{{startLabel}}</el-button>
+      </div>
+      <progress v-if="card.total_parts" aria-label="分析进度" :value="card.cursor || 0" :max="card.total_parts"></progress>
+      <div v-if="hasUsage || (running && card.point_count!=null)" class="cr-usage">
+        <span v-if="running && card.point_count!=null">已有 <b>{{number(card.point_count)}}</b> 个测试点</span>
+        <template v-if="hasUsage">
+          <span v-if="!analysis.partial_history">已完成 <b>{{number(analysis.batches)}}</b> 批</span>
+          <span>模型调用 <b>{{number(analysis.calls)}}</b> 次</span>
+          <span>Token <b>{{hasTokens ? number(analysis.input_tokens + analysis.output_tokens) : '—'}}</b></span>
+          <span v-if="hasTokens">输入 {{number(analysis.input_tokens)}} / 输出 {{number(analysis.output_tokens)}}</span>
+        </template>
+      </div>
+      <div v-if="analysis?.partial_history || (!analysis && card.cursor)" class="cr-meta">部分历史批次缺少记录，仅统计已记录的调用和用量。</div>
+      <div v-if="analysis?.unknown_usage" class="cr-meta">有 {{analysis.unknown_usage}} 次调用未返回 Token 用量，统计仅含已知用量。</div>
+      <div v-if="running" class="cr-meta">{{card.queued?'当前批次正在排队，接单后自动继续。':'每批完成后自动保存。暂停将在当前批次结束后生效。'}}</div>
+      <div v-else-if="pending && !locked" class="cr-meta">启动后会逐批分析剩余 {{pending}} 段，调用模型会消耗 Token。完成后由你确认生成范围。</div>
+      <div v-if="!locked && (status==='failed' || (status==='paused' && analysis.error))"
+        class="cr-warning" role="alert">{{analysis.error || '分析未完成，请重试。'}}</div>
+    </section>
+    <template v-if="!running">
+    <slot></slot>
+    <div class="cr-bar cr-source" v-if="card.parts?.length">
+      <details>
+        <summary>资料范围 · 查看分段明细</summary>
+        <div v-for="(p,i) in card.parts" :key="i">{{p.title}} · {{p.range}} · {{p.status}}</div>
+      </details>
+    </div>
+    <div v-if="gaps.length" class="cr-warning">
+      <b>有 {{gaps.length}} 段资料缺少依据或未提取测试点，请核对范围。</b>
+      <div v-for="p in gaps">{{p.title}} · {{p.range}} · {{p.status}}</div>
+    </div>
+    <details v-if="rules.length" class="cr-detail">
+      <summary>范围内规则与风险 {{rules.length}} 项 · 查看对应测试点</summary>
+      <div class="cr-meta" v-for="r in rules" :key="r.id">{{r.id}} → {{r.points.join('、')}} · {{r.source}}</div>
+    </details>
+    <div v-if="pending" class="cr-warning cr-pending">还有 {{pending}} 段资料未分析。
+      <span v-if="locked">本轮跳过原因 · {{card.skipped_reason}}</span>
+      <el-input v-else v-model.trim="card.skipped_reason" @keydown.enter="$enter($event, () => !batching && !review.blockers.length && $emit('submit', card))" size="small" placeholder="如仅处理当前范围，请填写理由" :disabled="busy"/>
+    </div>
+    <section v-if="assessment || (canRefine && !batching)" class="cr-refine" aria-label="测试点评估">
+      <div class="cr-bar">
+        <strong v-if="assessment" role="status">原始 {{assessment.original}} 项 → 目前剩余 {{retained}} 项</strong>
+        <span v-else class="cr-meta">合并重复场景，区分业务场景与技术说明，评估测试优先级。仅调整范围，不生成用例。</span>
+        <div v-if="canRefine && !batching" class="cr-tools">
+          <el-button type="primary" plain size="small" :loading="card._refining==='refine'" :disabled="readonly || unsaved"
+            @click="$emit('refine',card,false)">{{card._refining==='refine'?'正在精简…':assessment?'重新评估':'精简测试点'}}</el-button>
+          <el-button v-if="assessment" size="small" :loading="card._refining==='undo'" :disabled="readonly || unsaved"
+            @click="$emit('refine',card,true)">{{card._refining==='undo'?'正在撤销…':'撤销精简'}}</el-button>
+        </div>
+      </div>
+      <template v-if="assessment">
+        <div class="cr-counts">
+          <span>保留 <b>{{assessment.ready}}</b></span>
+          <span>待确认 <b>{{assessment.pending}}</b></span>
+          <span>合并 <b>{{assessment.merged}}</b></span>
+          <span>仅参考 <b>{{assessment.technical}}</b></span>
+          <span>范围外 <b>{{assessment.out_of_scope}}</b></span>
+          <span>原已排除 <b>{{assessment.excluded}}</b></span>
+        </div>
+        <div class="cr-meta">{{assessment.method}}<template v-if="stale || unsaved"> · 上次评估剩余 {{assessment.retained}} 项</template></div>
+      </template>
+      <div v-if="unsaved && !locked" class="cr-warning">测试点有改动，请先保存并重新匹配，再评估或撤销。</div>
+      <div v-else-if="assessment && stale" class="cr-warning">审核内容已更改，以上分类和结论来自上次评估。{{locked?'':'建议重新评估。'}}</div>
+      <div v-if="card._refineError" class="cr-warning" role="alert">{{card._refineError}}</div>
+    </section>
+    <template v-if="assessment">
+      <div class="cr-systems" role="group" aria-label="系统">
+        <button v-for="[name,count] in systems" :key="name" type="button" @click="filterBy('system',name)"
+          :aria-pressed="name===system">{{name || '全部系统'}} <b>{{count}}</b></button>
+      </div>
+      <div class="cr-filters">
+        <select v-for="f in options" :key="f.key" :aria-label="f.label" :value="filters[f.key] || ''" @change="filterBy(f.key,$event.target.value)">
+          <option value="">全部{{f.label}}</option>
+          <option v-for="value in f.choices" :key="value" :value="value">{{value}}</option>
+        </select>
+        <el-button size="small" type="primary" link @click="resetFilters()">重置筛选</el-button>
+      </div>
+    </template>
+    <div class="cr-tabs">
+      <button v-for="t in tabs" :key="t.name" type="button" @click="active=t.name" :aria-pressed="active===t.name">{{t.name}} {{t.items.length}}</button>
+    </div>
+    <p class="muted" v-if="!visible.length">本组暂无测试点</p>
+    <el-pagination v-if="pageCount>1" class="cr-pages" small layout="prev, pager, next" :pager-count="5"
+      :page-size="pageSize" :current-page="page" :total="visible.length" @update:current-page="turnPage"/>
+    <article v-for="r in pageRows" :key="r.id" :data-point="r.id" tabindex="-1" class="cr-row"
+        :class="{excluded:r.exclusion,marked:batching && markedIds.has(r.id)}">
+      <div class="cr-bar">
+        <label>
+          <input v-if="batching" type="checkbox" v-model="marked" :value="r.id" :disabled="readonly" :aria-label="'批量选择 '+rowName(r)">
+          <input v-else type="checkbox" v-model="r.selected" :disabled="readonly || (!r.selected && !canSelect(r))" :aria-label="r.point" @change="markChanged(r)">
+          <b>{{r.id.startsWith('new-')?'新':r.id}}</b> · {{r.dimension}} <small v-if="!locked && card.pending_ids?.includes(r.id) && !r.exclusion && !r.selected" class="decision-needed">待你核对</small> <span v-if="r.rule_id" class="cr-meta"> / {{r.rule_id}}</span></label>
+        <span v-if="locked || batching">{{r.exclusion?'已排除':r.action}}<span v-if="!r.exclusion && locked && r.action!==label(r)"> · {{label(r)}}</span></span>
+        <el-select v-else size="small" style="width:104px" :aria-label="rowName(r)+' 处理方式'"
+          :model-value="r.exclusion?'忽略':r.action" :disabled="busy" @change="v=>changeAction(r,v)">
+          <el-option v-for="a in actions" :key="a" :value="a" :disabled="r._dirty || (a==='复用'&&!r.case_ids?.length)"/>
+          <el-option value="忽略"/>
+        </el-select>
+      </div>
+      <strong v-if="locked || batching">{{r.point}}</strong>
+      <el-input v-else v-model="r.point" type="textarea" autosize :disabled="busy" @input="edit(r)" placeholder="输入操作、条件和可观察的结果" />
+      <div v-if="r.refinement" class="cr-assessment">
+        <strong :data-priority="r.refinement.priority">{{r.refinement.priority}} · {{r.refinement.necessity}}</strong>
+        <span>{{r.refinement.kind}} · {{r.refinement.system}}<template v-if="r.refinement.basis">（{{r.refinement.basis}}）</template></span>
+        <span>{{r.refinement.decision}}</span>
+        <el-button v-if="r.refinement.duplicate_of" type="primary" link size="small"
+          @click="locate({row:{id:r.refinement.duplicate_of}})">并入 {{r.refinement.duplicate_of}}</el-button>
+        <details v-if="r.refinement.merged_ids?.length>4">
+          <summary>合并来源 {{r.refinement.merged_ids.length}} 项</summary>
+          {{r.refinement.merged_ids.join('、')}}
+        </details>
+        <span v-else-if="r.refinement.merged_ids?.length">合并来源 {{r.refinement.merged_ids.join('、')}}</span>
+        <span v-if="r.refinement.stale || r._reviewChanged" class="cr-stale">待复核</span>
+        <div v-if="!r.exclusion?.includes(r.refinement.reason)">{{r.refinement.reason}}</div>
+      </div>
+      <div class="cr-meta">{{r.source}}</div>
+      <div v-if="r.exclusion" class="cr-bar cr-meta">
+        <span>已排除 · {{r.exclusion}}</span>
+        <el-button v-if="!locked && !batching" link type="primary" size="small" :disabled="busy" @click="restore(r)">恢复</el-button>
+      </div>
+      <div v-else-if="r._dirty || r.stale_case || r.stale_evidence" class="cr-warning">内容或引用有变化，请重新匹配并核对</div>
+      <div v-else-if="r.unclear && !r.clarification && r.action!=='待确认' && !locked" class="cr-warning">{{r.action==='新增' ? '按当前描述新增，请在提交前核对测试点和依据。' : '填写澄清结果并重新匹配后才能勾选，或选择忽略。'}}</div>
+      <div v-else-if="!locked" class="cr-hint">{{r.reason}}</div>
+      <template v-if="!batching && !r.exclusion">
+      <div v-if="r.gap && locked">补充内容 · {{r.gap}}</div>
+      <div v-if="r.candidates?.some(c=>c.bug_ids)" class="cr-warning">候选包含历史缺陷，请展开核对回归风险</div>
+      <details v-if="r.candidates?.length" class="cr-detail">
+        <summary>历史用例 {{r.candidates.length}} 条 · {{r.case_ids?.length ? '已选 #'+r.case_ids.join('、#') : '查看差异与漏测风险'}}</summary>
+        <div v-for="c in r.candidates" :key="c.id" class="cr-option">
+          <label><input type="checkbox" v-model="r.case_ids" :value="c.id"
+             :disabled="readonly || r._dirty || c.action==='新增'" @change="r.selected=!!canSelect(r);markChanged(r)">#{{c.id}} {{c.title}} · R{{c.revision}}</label>
+          <div>{{c.action}} · {{c.reason}} <a v-if="!card.example" @click="$emit('open',c.id)">查看原例</a></div>
+          <div class="cr-meta">{{c.module_path}} {{c.version}} {{c.projects?.join('、')}}</div>
+          <div v-if="c.bug_ids" class="cr-warning">历史缺陷 {{c.bug_ids}} · 请核对是否需要回归</div>
+          <div v-if="c.precondition">前置条件 · {{c.precondition}}</div>
+          <ol><li v-for="(s,i) in c.steps" :key="i">{{s.step}} → {{s.expected || '缺预期'}}</li></ol>
+        </div>
+      </details>
+      <details v-if="r.sources?.length" class="cr-detail">
+        <summary>产品规则 {{r.sources.length}} 条 · 已引用 {{r.evidence_ids.length}}</summary>
+        <div class="cr-option" v-for="s in r.sources" :key="s.id">
+          <label><input type="checkbox" v-model="r.evidence_ids" :value="s.id" :disabled="readonly || r._dirty" @change="markChanged(r)">{{s.title}}</label>
+          <div class="cr-meta">{{s.project || '通用'}} · {{s.version || '不限版本'}} · {{s.location}} · R{{s.revision}} <a :href="s.url" target="_blank" rel="noopener noreferrer">原文 ↗</a></div>
+          <div class="cr-excerpt">{{s.text}}</div>
+          <div class="cr-warning" v-if="r.conflicts?.includes(s.id) && !r.clarification">与本次需求或其他推荐规则可能冲突，请核对适用条件，在下方填写澄清结果。</div>
+        </div>
+      </details>
+      <el-input v-if="r.action==='补充' && !locked" v-model="r.gap" @input="markChanged(r)" @keydown.enter="$enter($event, () => !batching && refresh(false))" :disabled="busy" size="small" placeholder="需补充的条件或断言" />
+      </template>
+      <details v-if="!batching" class="cr-detail" :open="r.unclear && !locked && !r.exclusion"
+        @toggle="toggleDetail(r.id,$event.target.open)">
+        <summary>{{r.unclear?'澄清规则':'对象、条件、操作与预期'}}{{locked?'':' · 拆分或排除'}}</summary>
+        <template v-if="expanded.has(r.id)">
+        <template v-for="(name,k) in fields" :key="k">
+          <p v-if="locked && r[k]">{{name}} · {{r[k]}}</p>
+          <el-input v-if="!locked" v-model="r[k]" @keydown.enter="$enter($event, () => !batching && refresh(false))" :disabled="busy" size="small" :placeholder="name" @input="edit(r)" />
+        </template>
+        <div v-if="!locked">
+          <el-input v-model.trim="r.exclusion" @keydown.enter="$enter($event, () => !batching && refresh(false))" clearable :disabled="busy" size="small" placeholder="排除本项时填写理由"
+            @focus="editingExclusion={row:r,excluded:!!r.exclusion}" @blur="editingExclusion=null" @input="r.selected=false;markChanged(r)"/>
+          <div class="cr-bar">
+            <el-button v-if="r.id.startsWith('new-')" size="small" @click="rows.splice(rows.indexOf(r),1)" :disabled="busy">取消补录</el-button>
+            <el-button v-else size="small" @click="add(r)" :disabled="busy">拆分出一项</el-button>
+            <el-select-v2 placeholder="合并至其他测试点" aria-label="合并至其他测试点" filterable :model-value="null"
+              :disabled="busy" size="small" style="width:180px" :options="mergeOptions.filter(t=>t.value!==r.id)"
+              @change="v=>merge(r,v)"/>
+          </div>
+        </div>
+        </template>
+      </details>
+    </article>
+    <el-pagination v-if="pageCount>1" class="cr-pages" small layout="prev, pager, next" :pager-count="5"
+      :page-size="pageSize" :current-page="page" :total="visible.length" @update:current-page="turnPage"/>
+    <div class="cr-end" v-if="!locked">
+      <template v-if="batching">
+        <div class="cr-bar">
+          <label><input type="checkbox" aria-label="全选本组" :checked="allMarked" :indeterminate="targets.length>0 && !allMarked"
+            :disabled="busy || !visible.length" @change="marked=$event.target.checked?visible.map(r=>r.id):[]">全选本组 · {{active}}（{{pageCount>1?'全部页 · ':''}}{{targets.length}}/{{visible.length}}）</label>
+          <el-button link type="primary" size="small" @click="toggleBatch(false)">退出批量</el-button>
+        </div>
+        <div class="cr-tools">
+          <el-button size="small" type="primary" :disabled="busy || !targets.length" @click="applyBatch('勾选')">批量勾选</el-button>
+          <el-button size="small" :disabled="busy || !targets.length" @click="applyBatch('取消勾选')">取消勾选</el-button>
+          <el-dropdown trigger="click" :disabled="busy || !targets.length" @command="applyBatch">
+            <el-button size="small" :disabled="busy || !targets.length">批量设置 ▾</el-button>
+            <template #dropdown><el-dropdown-menu>
+              <el-dropdown-item v-for="a in actions" :key="a" :command="a">设为{{a}}</el-dropdown-item>
+            </el-dropdown-menu></template>
+          </el-dropdown>
+          <el-button size="small" :disabled="busy || !targets.some(r=>!r.exclusion)" @click="applyBatch('忽略')">批量忽略</el-button>
+          <el-button v-if="targets.some(r=>r.exclusion)" size="small" :disabled="busy" @click="applyBatch('恢复')">批量恢复</el-button>
+        </div>
+      </template>
+      <template v-else>
+        <small v-if="review.blockers.length" class="cr-reason">{{review.blockers[0].row?rowName(review.blockers[0].row)+' · ':''}}{{review.blockers[0].text}}</small>
+        <small v-else-if="assessment">当前范围 {{retained}} 项，已勾选 {{selection.length}} 项。提交包括筛选外的已勾选项。</small>
+        <small v-else>已勾选 {{selection.length}} / {{rows.length}} 个测试点，只提交已勾选项。忽略项归入「已排除」，提交前可恢复。</small>
+        <div class="cr-bar">
+          <div class="cr-tools">
+            <el-button size="small" :disabled="busy" @click="toggleBatch(true)">批量操作</el-button>
+            <el-button size="small" @click="refresh(false)" :disabled="busy">保存并重新匹配</el-button>
+          </div>
+          <el-popover ref="explanation" :trigger="helpTrigger" placement="top-end" :show-after="100" :hide-after="220" :persistent="false"
+            :disabled="!review.blockers.length" width="min(360px, 90vw)" popper-class="cr-popover">
+            <template #reference>
+              <span class="cr-submit" @pointerdown="helpTrigger=$event.pointerType==='touch'?'click':['hover','focus']" :tabindex="review.blockers.length?0:null" @click="review.blockers.length && $event.currentTarget.focus()">
+                <el-button type="primary" size="small" :disabled="!!review.blockers.length" @click="$emit('submit',card)">确认测试范围并生成用例（{{selection.length}}）</el-button>
+              </span>
+            </template>
+            <div class="cr-explanation">
+              <strong>暂时无法确认测试点</strong>
+              <template v-for="(group,i) in [review.blockers,review.skipped]" :key="i">
+                <div v-if="i && group.length" class="cr-other">另有 {{group.length}} 项未勾选，不影响其他测试点提交</div>
+                <template v-for="issue in group" :key="issue.row?.id || issue.text">
+                  <button type="button" v-if="issue.row || issue.pending" @click="locate(issue)">
+                    <template v-if="issue.row"><b>{{rowName(issue.row)}}</b> {{issue.row.point?.slice(0,36)}}<br></template>
+                    {{issue.text}} <span>定位 →</span>
+                  </button>
+                  <p v-else>{{issue.text}}</p>
+                </template>
+              </template>
+            </div>
+          </el-popover>
+        </div>
+      </template>
+    </div>
+    </template>
+  </section>`
+};
+
+
+// A rule pinned here is a candidate. The tester still chooses which point cites it.
+window.ScopeRules = {
+  props: ['card','api','libraryId','project'],
+  setup(props) {
+    const {ref,computed,watch} = Vue;
+    const query=ref(''), hits=ref([]), error=ref(''), loading=ref(false), searched=ref(false);
+    const scope=computed(()=>({library_id:props.libraryId, project:props.project,
+      product:props.card.hierarchy?.product||'', version:props.card.meta?.version||''}));
+    const pinned=ref([]);
+    let request=0;
+    watch(scope,()=>{
+      request++;
+      pinned.value=[]; hits.value=[]; props.card._shortlist=[];
+      error.value=''; searched.value=false; loading.value=false;
+    });
+    function toggle(item) {
+      if (pinned.value.some(s=>s.id===item.id)) pinned.value=pinned.value.filter(s=>s.id!==item.id);
+      else if (item.allow_ai && pinned.value.length<3) pinned.value.push(item);
+      props.card._shortlist=pinned.value.map(s=>s.id);
+    }
+    async function search(){
+      if(!query.value.trim() || loading.value) return;
+      const id=++request;
+      loading.value=true; hits.value=[]; error.value=''; searched.value=false;
+      try {
+        const data=await props.api('/api/enterprise/search',{method:'POST',json:{...scope.value, query:query.value.trim(),limit:6}});
+        if(id===request) { hits.value=data.items; searched.value=true; }
+      } catch(e) {
+        if(id===request) error.value=e.message || '查找失败，请重试';
+      } finally { if(id===request) loading.value=false; }
+    }
+    return {query,hits,error,loading,searched,pinned,scope,search,toggle};
+  },
+  template:`
+    <details class="cr-detail cr-rule-search">
+      <summary>查找产品规则 · 已选 {{pinned.length}} / 3</summary>
+      <div class="cr-meta">{{[scope.product,scope.project==='*'?'标准通用':scope.project,scope.version].filter(Boolean).join(' / ') || '通用资料'}} · 先加入候选，再在矩阵中按测试点引用。修改范围后请重新选择。</div>
+      <el-input size="small" v-model="query" maxlength="500" placeholder="输入业务词或规则编号" @keydown.enter="$enter($event, search)">
+        <template #append><el-button :loading="loading" @click="search">查规则</el-button></template>
+      </el-input>
+      <div v-for="s in pinned" :key="s.id" class="cr-meta">{{s.title}} · {{s.location}}
+        <el-button size="small" type="primary" link @click="toggle(s)">移除</el-button>
+      </div>
+      <div class="cr-warning" v-if="error">{{error}}</div>
+      <div v-if="searched && !hits.length" class="cr-meta">当前范围暂无相关产品规则</div>
+      <div v-for="s in hits" :key="s.id" class="cr-option">
+        <a :href="s.url" target="_blank" rel="noopener noreferrer">{{s.title}} ↗</a>
+        <div class="cr-meta">{{s.location}} · {{s.project || '通用'}} · {{s.version || '不限版本'}} · R{{s.revision}}</div>
+        <div class="cr-excerpt">{{s.text}}</div>
+        <span class="cr-meta" v-if="!s.allow_ai">仅供人工参考</span>
+        <span class="cr-hint" v-else-if="pinned.some(p=>p.id===s.id)">已加入候选</span>
+        <el-button v-else size="small" type="primary" link :disabled="pinned.length>=3" @click="toggle(s)">加入候选</el-button>
+      </div>
+    </details>`
+};
+
+// Standalone fixture: never insert sample IDs into a conversation or job.
+window.matrixExample = (() => {
+  const rules = {
+    R1:'次卡须在有效期内且剩余次数大于零，才可转赠好友。',
+    R2:'转赠成功后，原持有人失去核销权限，好友继承剩余次数和到期日。',
+    R3:'每张次卡只能成功转赠一次。',
+    R4:'需求未说明接收方账号被冻结时如何处理。'
+  };
+  function point(id,rule_id,dimension,action,precondition,operation,expected,extra={}) {
+    const candidate=extra.title && {
+      id:'DEMO-'+id, title:extra.title, revision:1, module_path:'会员卡 / 次卡转赠',
+      action, reason:extra.gap || '操作条件和预期一致', precondition,
+      steps:[{step:operation,expected:extra.previous || expected}]
+    };
+    return {id,rule_id,dimension,action,source:rules[rule_id] || '本期仅涉及次卡',
+      business_object:'次卡',precondition,operation,expected,point:operation+'，'+expected,
+      selected:action!=='待确认' && !extra.exclusion,unclear:action==='待确认',
+      candidates:candidate?[candidate]:[],case_ids:candidate?[candidate.id]:[],
+      gap:extra.gap,exclusion:extra.exclusion};
+  }
+  return {example:true,_submitted:true,items:[
+    point('T01','R1','正常流程','复用','甲持有有效次卡，剩余 3 次，尚未转赠','甲将次卡转赠给好友乙','乙的卡包中出现该卡',{title:'好友接收有效次卡'}),
+    point('T02','R2','核销权限','复用','乙已收到甲转赠的次卡','甲出示转赠前保存的核销码','系统拒绝核销，乙的剩余次数不变',{title:'转赠后旧核销码失效'}),
+    point('T03','R2','权益继承','补充','转赠前剩余 3 次，到期日为 2027-06-30','乙打开收到的次卡详情','剩余 3 次，到期日仍为 2027-06-30',{title:'接收后核对次数',previous:'剩余 3 次',gap:'原用例只校验次数，需增加到期日不变的断言。'}),
+    point('T04','R1','次数边界','新增','卡未过期且尚未转赠','甲尝试转赠剩余 0 次的卡','系统拒绝转赠，卡仍归甲所有'),
+    point('T05','R3','重复转赠','新增','乙已收到甲转赠的卡','乙尝试将同一张卡转赠给丙','转赠被拒绝，卡仍归乙所有'),
+    point('T06','R3','并发请求','新增','同一张卡符合转赠条件','甲同时向乙和丙提交转赠','只成功一次，只有一人获得该卡'),
+    point('T07','R4','异常处理','待确认','乙的账号已冻结','甲向被冻结的乙转赠次卡','需确认是立即拒绝还是等待解冻后领取'),
+    point('T08',null,'范围外','已排除','甲持有储值卡','甲尝试转赠储值卡','按储值卡独立规则验证',{exclusion:'储值卡不属于本次次卡需求，不计入覆盖率。'})
+  ]};
+})();

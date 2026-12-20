@@ -1,0 +1,249 @@
+// Use the real UI with deterministic fixtures. Nothing is sent to ZenTao or an AI provider.
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {chromium}=require('playwright');
+const root=path.resolve(__dirname,'../../frontend');
+(async()=>{
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE});
+  try {
+    const page=await browser.newPage({viewport:{width:1440,height:900}});
+    page.setDefaultTimeout(6000);
+    const errors=[],questions=[],chats=[],delegations=[],reads=[];
+    page.on('pageerror',err=>errors.push(err.message));
+    const agents={product:{name:'产品 Agent'},kasiqa:{name:'测试 Agent'},development:{name:'研发 Agent',planned:true}};
+    const job={id:'sample',worker_id:'w0',worker_name:'小卡 01',title:'核对退票规则',status:'decision',reviews:0,conflicts:0,clarifications:2,reason:'核对业务口径'};
+    const second={...job,id:'second',worker_id:'w1',worker_name:'小卡 02',title:'确认联票购票数量',reason:'请确认业务问题，确认后小卡将继续分析测试范围。'};
+    const workers=Array.from({length:5},(_,i)=>({
+      id:'w'+i, number:i+1, name:'小卡 0'+(i+1), assigned:i<3?1:0, running:[], queued:[],
+      tasks:i===0?[job]:i===1?[second]:[], completed:i===2?[{id:'done',title:'已核对发票',status:'completed'}]:[]
+    }));
+    const personal={id:'mine',title:'手动分析的需求',status:'tasks'};
+    const running=[];
+    let release;
+    const allowResponse=new Promise(resolve=>{release=resolve;});
+    let visible=agents, failed=false;
+    await page.route('**/*',async route=>{
+      const request=route.request(),url=new URL(request.url()).pathname;
+      if(url==='/' || url.startsWith('/static/'))
+        return route.fulfill({path:path.join(root,url==='/'?'index.html':url.slice(8))});
+      if(url==='/api/platform/work-report'){
+        if(failed)return route.fulfill({status:503,json:{detail:'测试服务不可用'}});
+        const report={date:'2026-12-20'};
+        if(visible.kasiqa && !visible.kasiqa.planned){
+          report.kasiqa={analyses:1,generated:5,reused:0,conflicts:0,clarifications:0,reviews:0,tasks:[personal]};
+          report.delegated={analyses:3,generated:36,reused:12,conflicts:0,clarifications:4,reviews:0,tasks:[job,second],running,assigned:3,workers,
+            completed:[{id:'done',title:'已核对发票',status:'completed'}]};
+        }
+        if(visible.product)report.product={model:questions.length,extract:0,empty:0};
+        return route.fulfill({json:report});
+      }
+      if(url==='/api/platform/product'){
+        questions.push(request.postDataJSON().question);
+        return route.fulfill({json:{answer:'查询到退票规则',sources:[]}});
+      }
+      if(url==='/api/chat/stream'){
+        chats.push(request.postDataJSON().message);
+        return route.fulfill({contentType:'text/event-stream',body:'data: {"type":"done"}\n\n'});
+      }
+      if(url==='/api/zentao/delegate'){
+        const body=request.postDataJSON();
+        delegations.push(body);
+        if(delegations.length===1)await allowResponse;
+        const id='delegated-'+delegations.length;
+        running.push({id,status:'reading',title:'委派需求 #'+body.url});
+        return route.fulfill({json:{job_id:id,status:'reading'}});
+      }
+      if(url==='/api/zentao/story'){
+        const body=request.postDataJSON();
+        reads.push(body);
+        return route.fulfill({json:{job_id:personal.id,story:{id:4482,title:personal.title,url:'https://test.chandao.net/story-view-4482.html'},
+          tasks:[],sources:[{title:personal.title,source_type:'zentao_story',status:'ok',chars:54,files:[]}],
+          attachment_ids:[1],meta:{requirement_ids:'#4482'}}});
+      }
+      const data={
+        '/api/auth/me':{id:1,username:'qa',agents:visible},
+        '/api/libraries':[{id:1}], '/api/libraries/1/modules':[],
+        '/api/libraries/1/scope':{projects:[],customers:[],tags:[]},
+        '/api/meta':{case_types:[],stages:[],statuses:{active:'正常'},sources:{}},
+        '/api/cases':{items:[],total:0}, '/api/jobs':[job,personal,...running],
+        '/api/jobs/sample':{...job,messages:[{role:'bot',text:'正在核对范围',cards:[]}]}
+      };
+      return route.fulfill({json:data[url]||{}});
+    });
+    await page.addInitScript(()=>{
+      localStorage.setItem('tc_token','fixture');
+      localStorage.setItem('kasi.uiStyle','ai');
+      // Old choices must not hide a valid task or trigger delegation.
+      localStorage.setItem('kasi.aiHome.dispatch.v1.1','["product"]');
+    });
+    await page.goto('http://fixture.test/');
+    const home=page.locator('.ai-native-home'), report=home.locator('.work-report'), form=home.locator('form');
+    const input=form.locator('textarea'), submit=form.locator('button[type=submit]');
+    const button=name=>page.getByRole('button',{name,exact:true});
+    const option=name=>page.getByRole('checkbox',{name});
+    const task='禅道需求 #4482 创建用例，重点检查退款';
+    const start=async text=>{await input.fill(text);await submit.click();};
+    const shot=async name=>{if(process.env.SHOTS){
+      await page.evaluate(async()=>{await new Promise(r=>requestAnimationFrame(r));await Promise.allSettled(document.getAnimations().filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished));});
+      await page.screenshot({path:'/tmp/kasi-delegation-'+name+'.png'});
+    }};
+    await report.getByText('生成用例草稿').waitFor();
+    assert.doesNotMatch(await form.innerText(),/我的下属数字员工|智能分配|请选择数字员工|当前为您服务的数字员工/);
+    assert.equal(await form.locator('.el-select').count(),0);
+    assert.match(await report.innerText(),/36/);
+    assert.match(await report.innerText(),/我的待办/);
+    assert.doesNotMatch(await report.innerText(),/手动分析的需求/);
+    await report.getByText(job.title).waitFor();
+    assert.equal(await report.locator('.wr-members button').count(),6);
+    assert.equal(await page.locator('.topbar').getByText('返回 AI 对话').count(),0);
+    assert.equal(await home.getByRole('button',{name:'继续对话'}).count(),1);
+    assert.match(await home.locator('.ai-native-identity').innerText(),/KASI ONE · AI NATIVE WORKSPACE/);
+    // A laptop should show both pending actions without scrolling on entry.
+    for (const [width,height] of [[1366,768],[1280,720]]) {
+      await page.setViewportSize({width,height});
+      const title=await home.locator('h1').boundingBox();
+      const hint=await home.getByText(/直接描述目标/).boundingBox();
+      const card=await report.boundingBox();
+      assert.ok(hint.x>=title.x+title.width && Math.abs((hint.y+hint.height/2)-(title.y+title.height/2))<4,
+        'The heading and hint should be on one line');
+      assert.equal(await report.locator('.wr-task-row .wr-open:visible').count(),2);
+      assert.equal(await report.locator('.wr-task-row .wr-assign:visible').count(),2);
+      assert.ok(card.y+card.height<=height, 'Work overview extends below '+height+'px');
+    }
+    assert.equal(await report.getAttribute('aria-label'),'今日工作概览');
+    assert.equal(await report.locator('.wr-heading strong').innerText(),'今日工作概览');
+    await shot('home');
+    await page.setViewportSize({width:390,height:844});
+    assert.ok(await report.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert.ok(await home.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await shot('mobile');
+    await page.setViewportSize({width:1440,height:900});
+    await page.getByText('传统风格',{exact:true}).click();
+    const traditional=page.locator('.kw .work-report');
+    await traditional.getByText('生成用例草稿').waitFor();
+    assert.equal(await traditional.locator('.wr-assign').count(),2);
+    await traditional.getByText('我自己测试').click();
+    await traditional.getByText(personal.title).waitFor();
+    assert.equal(await traditional.locator('.wr-assign').count(),0);
+    await page.getByText('AI Native 风格',{exact:true}).click();
+
+    // The textarea must submit once, and only on a plain Enter after composition.
+    await input.fill('  ');
+    await input.press('Enter');
+    assert.equal(await input.inputValue(),'  ');
+    await input.fill('退票规则');
+    await input.press('Shift+Enter');
+    assert.equal(await input.inputValue(),'退票规则\n');
+    await input.fill('退票规则是什么？');
+    for (const extra of [{isComposing:true},{keyCode:229},{repeat:true},{ctrlKey:true},{metaKey:true},{altKey:true}]) {
+      await input.dispatchEvent('keydown',{key:'Enter',code:'Enter',...extra});
+    }
+    assert.ok(await input.isEnabled());
+    assert.equal(await input.inputValue(),'退票规则是什么？');
+    assert.equal(questions.length,0);
+    await input.press('Enter');
+    await home.getByText('查询到退票规则').waitFor();
+    await report.getByRole('button',{name:'产品数字员工'}).click();
+    await report.locator('dd').first().getByText('1').waitFor();
+    assert.deepEqual(questions,['退票规则是什么？']);
+    const link='https://test.chandao.net/story-view-5739.html，分析测试';
+    await input.fill(link);
+    await input.press('Enter');
+    await button('自己测试').waitFor();
+    assert.equal(await page.locator('.assign-goal').innerText(),link);
+    assert.equal(reads.length+delegations.length,0);
+    await button('返回修改').click();
+    await start(task);
+    await button('自己测试').waitFor();
+    assert.match(await page.getByRole('dialog').innerText(),/测试身份|测试角色/);
+    await shot('choose');
+    await button('交给数字员工').click();
+    await button('上一步').click();
+    await button('返回修改').click();
+    assert.equal(await input.inputValue(),task);
+    assert.equal(reads.length+delegations.length,0);
+
+    await submit.click();
+    await button('交给数字员工').click();
+    for(const label of [/历史用例库/,/公司知识库/])await option(label).setChecked(true,{force:true});
+    assert.equal(reads.length+delegations.length,0);
+    await shot('options');
+    const confirm=button('确认委派');
+    // Fire a second click before the first response, including on a slow connection.
+    const sent=page.waitForRequest('**/api/zentao/delegate');
+    await confirm.evaluate(el=>{el.click();el.click();});
+    await sent;
+    release();
+    await report.getByText('委派需求 #4482').waitFor();
+    assert.equal(delegations.length,1);
+    const first=delegations[0];
+    assert.deepEqual([...first.sources].sort(),['database','knowledge']);
+    assert.equal(first.url,'4482');
+    assert.equal(first.library_id,1);
+    assert.equal(typeof first.include_tasks,'boolean');
+    assert.match(first.note,/重点检查退款/);
+    assert.match(first.request_id,/^[0-9a-f]{32}$/i);
+    assert.equal(await input.inputValue(),'');
+    assert.ok(await home.isVisible());
+    await start('禅道需求 #4483 创建用例');
+    await button('交给数字员工').click();
+    for(const label of [/历史用例库/,/公司知识库/])await option(label).setChecked(false,{force:true});
+    await confirm.click();
+    await report.getByText('委派需求 #4483').waitFor();
+    assert.equal(delegations.length,2);
+    assert.match(delegations[1].request_id,/^[0-9a-f]{32}$/i);
+    assert.notEqual(delegations[1].request_id,first.request_id);
+    assert.deepEqual(delegations[1].sources,[]);
+    await report.getByText('委派需求 #4482').waitFor();
+    assert.doesNotMatch(await report.locator('.wr-tasks').first().innerText(),/委派需求/);
+    assert.equal(reads.length,0);
+    await shot('running');
+    await report.getByText(job.title).click();
+    await page.getByText('正在核对范围').first().waitFor();
+    assert.equal(questions.length,1);
+    assert.equal(chats.length,0);
+
+    visible={kasiqa:agents.kasiqa};
+    await page.reload();
+    await report.getByText(/测试数字员工 · 小卡/).waitFor();
+    assert.doesNotMatch(await report.innerText(),/产品数字员工/);
+    await report.getByRole('button',{name:'我自己测试'}).click();
+    await report.getByText(personal.title).waitFor();
+    assert.doesNotMatch(await report.innerText(),/委派需求|核对退票规则/);
+    await start(task);
+    await button('自己测试').click();
+    await page.locator('.zt-card').filter({hasText:personal.title}).waitFor();
+    assert.equal(reads.length,1);
+    assert.equal(reads[0].url,'4482');
+    assert.equal(delegations.length,2);
+    await page.reload();
+    await start('退款场景怎么测？');
+    await page.locator('.job-row:visible').first().waitFor();
+    assert.deepEqual(chats,['退款场景怎么测？']);
+
+    visible={product:agents.product,kasiqa:{...agents.kasiqa,planned:true}};
+    await page.reload();
+    await report.getByText('今日产品问答').waitFor();
+    await start(task);
+    await home.locator('.el-alert').waitFor();
+    assert.equal(await button('交给数字员工').count(),0);
+    assert.equal(questions.length,1);
+    assert.equal(chats.length,1);
+    assert.equal(delegations.length,2);
+    assert.equal(reads.length,1);
+    failed=true;
+    await report.getByText('刷新').click();
+    await report.getByText(/暂时无法获取/).waitFor();
+    visible={development:agents.development};
+    await page.reload();
+    await home.getByText(/当前角色尚无/).waitFor();
+    await input.fill(task);
+    assert.ok(await submit.isDisabled());
+    await input.press('Enter');
+    assert.equal(await input.inputValue(),task);
+    assert.equal(await home.locator('.el-alert').count(),0);
+    assert.equal(await page.locator('.assign-story:visible').count(),0);
+    assert.deepEqual(errors,[]);
+    console.log('PASS: employee reporting, manual work, delegation, task isolation, role checks, ordinary questions and error handling');
+  } finally {await browser.close();}
+})().catch(e=>{console.error(e);process.exit(1)});

@@ -1,0 +1,487 @@
+"""Server-owned coverage decisions and revision-pinned product citations."""
+
+from copy import deepcopy
+from decimal import Decimal
+import re
+
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from ..ai_platform import gateway
+from ..ai_platform.records import Run
+from ..models import GenerationJob, TestCase
+from . import advice, coverage, decision_scope, enterprise
+
+FIELDS = ("point", "business_object", "precondition", "operation", "expected", "clarification")
+ACTIONS = {"新增", "补充", "复用", "待确认"}
+
+
+def context(state):
+    args = state.get("confirmed") or {}
+    return dict(
+        project=state.get("project", ""),
+        product=(args.get("hierarchy") or {}).get("product", ""),
+        version=(args.get("meta") or {}).get("version", ""),
+    )
+
+
+def source_allowed(job, key):
+    """Only a server-created assignment restricts optional sources for the whole job."""
+    delegation = job.state.get("delegation")
+    return delegation is None or key in delegation.get("sources", [])
+
+
+def _scope(job):
+    return job.owner, job.state["library_id"]
+
+
+def _suggest(db, job, row):
+    if not source_allowed(job, "knowledge") or row.get("dimension") in ("资料缺失", "范围确认"):
+        return []
+    query = " ".join(row.get(k, "") for k in FIELDS).strip()
+    shortlist = (job.state.get("confirmed") or {}).get("shortlist", [])
+    hits = enterprise.retrieve(db, *_scope(job), query, **context(job.state), limit=3)
+    return list(dict.fromkeys([*shortlist, *(h["id"] for h in hits)]))
+
+
+def evidence(db, job, ids, strict=True):
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        return {}
+    if not source_allowed(job, "knowledge"):
+        if strict:
+            raise HTTPException(403, "本次委派未授权使用公司知识库")
+        return {}
+    available = {
+        h["id"]: h
+        for n in range(0, len(ids), 200)
+        for h in enterprise.resolve(db, *_scope(job), ids[n : n + 200], **context(job.state))
+    }
+    if strict and set(ids) != set(available):
+        raise HTTPException(409, "引用的产品规则已更新或不可用，请重新匹配并核对原文")
+    return available
+
+
+_VALUE = re.compile(r"(\d+(?:\.\d+)?)\s*(%|元|天|小时|分钟|秒|MB|GB|次|张|人)(?![A-Za-z])", re.I)
+
+
+def _amounts(text):
+    values = {}
+    for number, unit in _VALUE.findall(text.replace("％", "%")):
+        values.setdefault(unit.lower(), set()).add(Decimal(number))
+    for fee in re.finditer(
+        r"(免收?|不收取?|无需(?:收取|支付)?|扣除|扣收|收取|支付)\s*(?:\d+(?:\.\d+)?[%％元]\s*)?手续费", text
+    ):
+        free = fee[1].startswith(("免", "不", "无"))
+        values.setdefault("手续费政策", set()).add("免收" if free else "收取")
+    return values
+
+
+def _conflicts(row, rules):
+    """Flag explicit opposing fee rules and disjoint values in like units for human review."""
+    previous = [(None, _amounts(" ".join(row.get(k, "") for k in FIELDS if k != "clarification")))]
+    conflict = set()
+    for rule in rules:
+        current = _amounts(rule["text"])
+        for key, amounts in previous:
+            if any(current[u].isdisjoint(amounts[u]) for u in current.keys() & amounts.keys()):
+                conflict.add(rule["id"])
+                if key:
+                    conflict.add(key)
+        previous.append((rule["id"], current))
+    return sorted(conflict)
+
+
+def suggested_sources(db, job, points):
+    ids = [key for p in points for key in p.get("suggestions", [])]
+    return evidence(db, job, ids, strict=False) if ids else {}
+
+
+def point_conflicts(point, visible):
+    return _conflicts(point, [visible[k] for k in point.get("suggestions", []) if k in visible])
+
+
+def new_analysis():
+    return dict(status="idle", batches=0, calls=0, input_tokens=0, output_tokens=0,
+                unknown_usage=0, partial_history=False, error="")
+
+
+def count_usage(stats, records):
+    for run in records:
+        if run.agent != "kasiqa" or run.task != "coverage":
+            continue
+        stats["calls"] += 1
+        stats["input_tokens"] += run.input_tokens or 0
+        stats["output_tokens"] += run.output_tokens or 0
+        if run.input_tokens is None or run.output_tokens is None:
+            stats["unknown_usage"] += 1
+
+
+def analysis_of(db, job, card):
+    if "analysis" in card:
+        return card["analysis"]
+    # Before automatic batching, manual extensions did not create Run records.
+    # Recover only attributable calls. Never estimate usage from a segment count.
+    stats = new_analysis()
+    stats["partial_history"] = True
+    if card.get("cursor", 0) >= card.get("total_parts", 0):
+        stats["status"] = "completed"
+    count_usage(stats, db.query(Run).filter_by(actor=job.owner, trace=job.id, agent="kasiqa", task="coverage"))
+    return stats
+
+
+def display(db, job, card):
+    """Hydrate text only after checking access. Never keep passage bodies in job snapshots."""
+    view = deepcopy(card)
+    if "analysis" not in view and view.get("total_parts"):
+        view["analysis"] = analysis_of(db, job, card)
+    visible = suggested_sources(db, job, view["items"])
+    for p in view["items"]:
+        p.pop("_before_refine", None)
+        p["sources"] = [visible[key] for key in p.get("suggestions", []) if key in visible]
+        p["conflicts"] = point_conflicts(p, visible)
+        p["stale_evidence"] = any(key not in visible for key in p.get("evidence_ids", []))
+        p["stale_case"] = False
+        if "revision" not in card and not card.get("_submitted"):
+            p.update(stale_case=True, selected=False)
+        if p.get("references"):
+            pinned = {r["id"]: r["revision"] for r in p["references"]}
+            for hit in p.get("candidates", []):
+                if hit["id"] in pinned:
+                    hit["revision"] = pinned[hit["id"]]
+        for ref in p.get("references", []):
+            case = db.get(TestCase, ref["id"])
+            if not case or case.status != "active" or case.revision != ref["revision"]:
+                p["stale_case"] = True
+    return view
+
+
+def _windows(job, db):
+    state = job.state
+    docs = coverage._sources(db, job.owner, state["attachment_ids"], state["confirmed"], state["message"])
+    slices = []
+    for sid, (name, body) in docs.items():
+        start = 0
+        # Use paragraph boundaries where possible. Never silently skip the remaining text.
+        while True:
+            stop = min(start + 12000, len(body))
+            segments = list(re.finditer(r"[\n。；！]+", body[start:stop]))
+            if len(segments) > 24:
+                stop = start + segments[23].end()
+            elif stop < len(body) and segments:
+                stop = start + segments[-1].end()
+            slices.append((sid, name, start, stop, body[start:stop]))
+            if stop >= len(body):
+                break
+            start = stop
+    return slices
+
+
+def _rule_key(row):
+    source = row["source"]
+    return source if " · " in source and not source.startswith("风险提示") else (source, row["point"])
+
+
+def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=False):
+    stats = analysis_of(db, job, card)
+    offset = len(gateway.pending_runs())
+    windows = _windows(job, db)
+    n = card.get("cursor", 0)
+    if automatic and (len(windows) != card["total_parts"] or n >= len(windows)):
+        raise HTTPException(409, "资料范围已变化，请重新核对")
+    state = job.state
+    args = (
+        db,
+        job.owner,
+        state["library_id"],
+        state["attachment_ids"],
+        state["confirmed"],
+        state["message"],
+    )
+    # Keep the sample hints separate from user-supplied confirmations and source documents.
+    options = {"design_references": state["design_references"]} if state.get("design_references") else {}
+    if not source_allowed(job, "database"):
+        options["database"] = False
+    if automatic:
+        options["stop_on_error"] = True
+    if len(windows) <= 1:
+        rows = builder(*args, **options)
+        n = len(windows)
+    else:
+        parts = {}
+        while n < len(windows):
+            sid, title, start, stop, body = windows[n]
+            lengths = [len(v[1]) for v in parts.values()] + [len(body)]
+            if sid in parts or max(lengths) * len(lengths) > coverage._SOURCE_BUDGET:
+                break
+            if (
+                parts
+                and sum(len(list(coverage._lines(t))) for _, t in [*parts.values(), (title, body)]) > 24
+            ):
+                break
+            parts[sid] = (f"{title} · 字符 {start + 1}–{stop}", body)
+            n += 1
+        rows = builder(*args, documents=parts, **options)
+    card.update(
+        cursor=n,
+        total_parts=len(windows),
+        parts=[
+            {
+                "title": t,
+                "range": f"{a + 1}–{b}" if b else "无正文",
+                "status": "资料缺失" if not b else "已分析" if i < n else "待分析",
+            }
+            for i, (_, t, a, b, _) in enumerate(windows)
+        ],
+    )
+    seen = {(r["source"], r["point"]) for r in card["items"]}
+    rules = {_rule_key(p): p.get("rule_id", "R" + p["id"][1:]) for p in card["items"]}
+    for row in rows:
+        row.setdefault("source", "本次需求")
+        if (row["source"], row["point"]) in seen:
+            continue
+        row["id"] = f"T{len(card['items']) + 1:02}"
+        row["rule_id"] = rules.setdefault(_rule_key(row), "R" + row["id"][1:])
+        row["suggestions"] = _suggest(db, job, row)
+        row["evidence_ids"] = []
+        row["case_ids"] = [row["case_id"]] if row.get("case_id") else []
+        card["items"].append(row)
+
+    # Avoid scanning the complete, growing matrix once per processed window.
+    sources = {row["source"] for row in card["items"]}
+    prefixes = {source[:m.start()] for source in sources for m in re.finditer(" · ", source)}
+    for part in card["parts"][:n]:
+        name = part["title"]
+        if len(windows) > 1:
+            name += " · 字符 " + part["range"]
+        if part["status"] == "已分析" and name not in sources and name not in prefixes:
+            part["status"] = "未提取测试点"
+
+    count_usage(stats, gateway.pending_runs()[offset:])
+    stats["batches"] += 1
+    stats["error"] = ""
+    if n >= len(windows):
+        stats["status"] = "completed"
+    elif not automatic:
+        stats["status"] = "idle"
+    card["analysis"] = stats
+
+
+def draft_card(db, job, builder):
+    card = dict(
+        type="coverage",
+        analysis=new_analysis(),
+        job_id=job.id,
+        project=job.state.get("project", ""),
+        revision=1,
+        items=[],
+        attachment_ids=job.state["attachment_ids"],
+    )
+    extend(db, job, card, builder)
+    return card
+
+
+def _text(row, field):
+    value = row.get(field) or ""
+    if not isinstance(value, str) or len(value) > 2000:
+        raise HTTPException(422, "测试点字段必须为 2000 字以内的文字")
+    return value.strip()
+
+
+def check_reference(db, job, ref):
+    if not source_allowed(job, "database"):
+        raise HTTPException(403, "本次委派未授权使用历史用例库")
+    case = db.get(TestCase, ref["id"], populate_existing=True)
+    if (
+        not case
+        or case.library_id != job.state["library_id"]
+        or case.status != "active"
+        or not advice.allowed(case.projects, job.state.get("project", ""))
+        or case.revision != ref["revision"]
+    ):
+        raise HTTPException(409, f"用例 #{ref['id']} 已变更，请重新核对候选")
+    return case
+
+
+def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=False, decisions_only=False):
+    submitting = not refresh and not decisions_only
+    if (1 if revision is None else revision) != card.get("revision", 1):
+        raise HTTPException(409, "矩阵已更新，请重新打开任务")
+    if not isinstance(rows, list) or not rows or len(rows) > len(card["items"]) + 40:
+        raise HTTPException(422, "请提交完整矩阵，每次最多补录 40 条")
+    if refresh and job.state["confirmed"].get("shortlist"):
+        # A revoked pin must not prevent the tester from refreshing this task.
+        confirmed = job.state["confirmed"]
+        confirmed["shortlist"] = list(evidence(db, job, confirmed["shortlist"], strict=False))
+    ignored = decision_scope.terms(job.state.get("confirmed") or {})
+    saved = {p["id"]: p for p in card["items"]}
+    result = []
+    seq = len(saved)
+    for raw in rows:
+        if not isinstance(raw, dict) or not isinstance(raw.get("id"), str):
+            raise HTTPException(422, "测试点格式不正确")
+        old = saved.pop(raw["id"], None)
+        if not old:
+            if not refresh or not raw["id"].startswith("new-"):
+                raise HTTPException(409, "请重新加载当前任务的覆盖矩阵")
+            seq += 1
+            old = dict(
+                id=f"T{seq:02}", rule_id=f"R{seq:02}", source="人工补录", dimension="人工补录", point=""
+            )
+            if raw.get("split_from"):
+                parent = next((p for p in card["items"] if p["id"] == raw["split_from"]), None)
+                if not parent:
+                    raise HTTPException(422, "找不到拆分前的测试点，请先保存矩阵")
+                old.update(
+                    source=parent["source"],
+                    rule_id=parent.get("rule_id", "R" + parent["id"][1:]),
+                    split_from=parent["id"],
+                    unclear=parent.get("unclear", False),
+                )
+        if decisions_only:
+            raw = {**old, **raw}  # Omitted choices do not revoke existing human decisions.
+        fields = {key: _text(raw, key) for key in FIELDS}
+        changed = any(fields[k] != (old.get(k) or "").strip() for k in FIELDS)
+        outdated = False
+        if changed and not refresh:
+            raise HTTPException(409, "测试点已修改，请重新匹配候选后确认")
+        if not fields["point"]:
+            raise HTTPException(422, "测试点不能为空")
+        row = dict(old, **fields, gap=_text(raw, "gap"), exclusion=_text(raw, "exclusion"))
+        if refresh and (changed or not changed_only):
+            if changed:
+                row["edits"] = old.get("edits", []) + [
+                    {k: old.get(k) for k in (*FIELDS, "action", "case_ids", "gap")}
+                ]
+                row["requires_clarification"] = old.get(
+                    "requires_clarification", old.get("unclear", False)
+                ) or fields["point"].endswith(("?", "？"))
+                row["unclear"] = row["requires_clarification"] and not fields["clarification"]
+            coverage.match_point(db, job.state["library_id"], row, job.state["confirmed"],
+                                 database=source_allowed(job, "database"))
+            row["suggestions"] = _suggest(db, job, row)
+            row["case_ids"] = [row["case_id"]] if row.get("case_id") else []
+            if changed:
+                row.update(evidence_ids=[], references=[])
+        options = {c["id"]: c for c in row.get("candidates", [])}
+        choices = raw.get("case_ids", []) if not changed else row["case_ids"]
+        if refresh and not changed and isinstance(choices, list):
+            revisions = {c["id"]: c["revision"] for c in old.get("candidates", [])}
+            outdated = any(
+                type(k) != int or k not in options or revisions.get(k) != options[k]["revision"]
+                for k in choices
+            )
+        if not isinstance(choices, list) or any(type(k) != int or k not in options for k in choices):
+            if refresh:
+                choices = row["case_ids"]
+                changed = True
+            else:
+                raise HTTPException(409, "历史用例不在候选中，请重新匹配")
+        action = row["action"] if changed else raw.get("action")
+        selected = bool(row.get("selected") if changed else raw.get("selected"))
+        if not isinstance(action, str) or action not in ACTIONS:
+            raise HTTPException(422, "无效的处理方式")
+        keys = [] if changed else raw.get("evidence_ids", [])
+        if not isinstance(keys, list) or any(k not in row.get("suggestions", []) for k in keys):
+            if refresh:
+                keys = []
+                outdated = True
+            else:
+                raise HTTPException(409, "请仅引用当前测试点推荐的产品规则")
+        # A machine clarification depends on its exact rule and point revision.
+        if old.get("auto_rule_id") and old["auto_rule_id"] not in keys:
+            row.pop("auto_rule_id", None)
+            if fields["clarification"] == old.get("clarification"):
+                if selected and not refresh and not row["exclusion"]:
+                    raise HTTPException(409, f"{row['id']} 请保留小卡引用的规则，或自行澄清后重新匹配")
+                fields["clarification"] = ""
+                row.update(clarification="", unclear=True, requires_clarification=True,
+                           action="待确认", reason="自动澄清的依据已变化，请重新核对")
+                action, selected = "待确认", False
+        if outdated:
+            selected = False
+            row["reason"] = "历史用例或产品原文已变化，请核对后重新勾选"
+        if row["exclusion"]:
+            selected = False
+        if selected and submitting and decision_scope.excluded(fields["point"], ignored):
+            raise HTTPException(422, f"{row['id']} 涉及本次需求已忽略的范围，请取消勾选或修改测试点后重新匹配")
+        # Explicit acceptance applies only to unchanged new drafts. Keep the
+        # original uncertainty so it cannot waive conflicts or authorize reuse.
+        unresolved = bool(row.get("unclear") and not fields["clarification"])
+        row["confirm_new"] = (
+            selected and action == "新增" and unresolved and not changed
+            and raw.get("confirm_new") is True
+        )
+        if selected and (action == "待确认" or (unresolved and not row["confirm_new"])):
+            raise HTTPException(422, f"{row['id']} 请先填写澄清结果或保留待确认")
+        refs = []
+        if action in ("复用", "补充"):
+            for key in dict.fromkeys(choices):
+                candidate = options[key]
+                if selected and candidate["action"] == "新增":
+                    raise HTTPException(422, "业务范围不匹配的用例仅供参考")
+                ref = {k: candidate[k] for k in ("id", "title", "revision")}
+                if selected:
+                    check_reference(db, job, ref)
+                refs.append(ref)
+        if selected and action == "复用" and not refs:
+            raise HTTPException(422, "复用需要关联历史用例")
+        if selected:
+            rules = evidence(db, job, keys)
+            if submitting and not fields["clarification"] and _conflicts(row, rules.values()):
+                raise HTTPException(
+                    422, f"{row['id']} 引用规则与需求或其他依据可能冲突，请填写澄清结果并重新匹配"
+                )
+        row.update(
+            action=action,
+            selected=selected,
+            case_ids=list(dict.fromkeys(choices)),
+            references=refs,
+            case_id=refs[0]["id"] if refs else None,
+            case_title=refs[0]["title"] if refs else "",
+            evidence_ids=list(dict.fromkeys(keys)),
+        )
+        result.append(row)
+    if saved:
+        raise HTTPException(422, "请保留全部原测试点，排除时请说明理由")
+    if submitting and not any(p["selected"] for p in result):
+        raise HTTPException(422, "请先选择要生成或复用的测试点")
+    if card.get("refinement"):
+        from . import refinement
+        refinement.mark_edits(card, result)
+    return result
+
+
+def attach_context(db, job, batch):
+    """Resolve the selected subset again just before calling the model."""
+    available = evidence(db, job, [key for p in batch for key in p.get("evidence_ids", [])])
+    enriched = []
+    for p in batch:
+        item = dict(p, evidence=[available[k] for k in p.get("evidence_ids", [])])
+        item["references"] = []
+        for ref in p.get("references", []):
+            case = check_reference(db, job, ref)
+            item["references"].append(dict(ref, precondition=case.precondition, steps=case.steps))
+        enriched.append(item)
+    return enriched
+
+
+def validate_acceptance(db, job, draft, data):
+    from .jobs import card_of
+
+    card = card_of(job, "coverage")
+    if not card:
+        return
+    project = job.state.get("project", "")
+    points = [p for p in card["items"] if p["id"] in draft["point_ids"]]
+    ids = [i for p in points for i in p.get("evidence_ids", [])]
+    if project and data["projects"] != [project]:
+        raise HTTPException(409, "请保留本轮生成任务的项目范围")
+    if ids:
+        for key in ("version", "product"):
+            if context(job.state)[key] and context(job.state)[key] != data.get(key):
+                raise HTTPException(409, "引用规则的产品或版本已变化，请重新分析")
+        evidence(db, job, ids)
+    for p in points:
+        for ref in p.get("references", []):
+            check_reference(db, job, ref)

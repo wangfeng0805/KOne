@@ -1,0 +1,1500 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="kasiqa-workbench" content="1">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KASI ONE · AI NATIVE WORKSPACE</title>
+<link rel="stylesheet" href="/static/vendor/index.css">
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/bugs.css">
+<link rel="stylesheet" href="/static/enterprise.css">
+<link rel="stylesheet" href="/static/matrix.css">
+<link rel="stylesheet" href="/static/client-excel.css">
+</head>
+<body>
+<div id="app"></div>
+<script type="text/x-template" id="tpl">
+<div>
+
+  <!-- 登录 -->
+  <div v-if="!user" class="login-wrap">
+    <el-card class="login-card">
+      <h2 class="login-title"><span class="login-badge">K</span>KASI ONE · AI NATIVE WORKSPACE</h2>
+      <p class="login-sub">项目 · 产品 · 研发 · 测试 · 运维</p>
+      <el-form @submit.prevent="login">
+        <el-form-item><el-input v-model="loginForm.username" placeholder="用户名" /></el-form-item>
+        <el-form-item><el-input v-model="loginForm.password" type="password" placeholder="密码" show-password /></el-form-item>
+        <el-button type="primary" style="width:100%" native-type="submit" :loading="loggingIn">登录</el-button>
+      </el-form>
+    </el-card>
+  </div>
+
+  <el-container v-else class="layout">
+    <el-header class="topbar">
+      <div class="brand"><span class="brand-badge">K</span><span>KASI ONE · <strong>AI NATIVE</strong> WORKSPACE</span></div>
+      <nav class="workspace-nav" aria-label="工作区">
+        <button v-for="(label,id) in {work:'工作台',links:'需求中心',knowledge:'企业知识中心',manage:'平台管理'}"
+          :class="{current:area===id}" :aria-current="area===id?'page':null" @click="navigate(id)">{{label}}</button>
+      </nav>
+      <el-button v-if="uiStyle==='ai' && canQA && !(area==='work' && (inHub || (workspace==='analysis' && !matrixMode)))" link type="primary" @click="enterQA('analysis')">返回 AI 对话</el-button>
+      <div class="spacer"></div>
+      <el-radio-group :model-value="uiStyle" @change="setUiStyle" size="small" aria-label="界面风格" style="margin-right:16px"><el-radio-button value="traditional">传统风格</el-radio-button><el-radio-button value="ai" class="ai-native-style-toggle"><span class="ai-native-style-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 20.2 7v10L12 21.5 3.8 17V7Z" fill="none" stroke="currentColor" stroke-width="1.4"/><ellipse cx="12" cy="12" rx="9.5" ry="3.6" transform="rotate(-35 12 12)" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".75"/><path d="m12 6 1.7 4.3L18 12l-4.3 1.7L12 18l-1.7-4.3L6 12l4.3-1.7Z" fill="currentColor"/><circle cx="19.6" cy="6.7" r="1.6" fill="currentColor"/></svg>AI Native 风格</span></el-radio-button></el-radio-group>
+      <button v-if="canQA" class="global-ai-entry" @click="enterQA('analysis')" aria-label="打开 AI 助手">
+        <img src="/static/xiaoka-ai.svg" alt="" draggable="false"/>
+        <span><strong>AI 助手</strong><small>直接描述你要完成的事</small></span>
+        <span class="global-ai-arrow" aria-hidden="true">↗</span>
+      </button>
+      <el-dropdown @command="onUserCmd">
+        <span class="user-name"><span>{{ user.display_name || user.username }}</span> ▾</span>
+        <template #dropdown><el-dropdown-menu>
+          <el-dropdown-item v-if="user.role==='admin'" command="systemParameters">系统参数配置</el-dropdown-item>
+          <el-dropdown-item v-if="user.role==='admin'" command="newUser">新建用户</el-dropdown-item>
+          <el-dropdown-item v-if="user.role==='admin'" command="staff">角色管理</el-dropdown-item>
+          <el-dropdown-item command="suggest">提意见</el-dropdown-item>
+          <el-dropdown-item v-if="user.role==='admin'" command="support">意见管理</el-dropdown-item>
+          <el-dropdown-item command="metrics">AI 调用与反馈</el-dropdown-item>
+          <el-dropdown-item v-if="canQA" command="logs">操作日志</el-dropdown-item>
+          <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
+        </el-dropdown-menu></template>
+      </el-dropdown>
+    </el-header>
+    <support-center v-if="supportSection" :key="user.id" :api="api" :initial="supportSection"
+        :admin="user.role==='admin'" @close="supportSection=''"></support-center>
+
+    <xiaoka-launcher v-if="canQA" :key="user.id ?? user.username" :account="user.id ?? user.username"
+        v-show="area!=='work' || inHub || workspace!=='analysis' || matrixMode"
+        :class="{'above-pager':area==='work' && !inHub && workspace==='cases',
+                 'above-composer':area==='work' && !inHub && matrixMode}"
+        @open="enterQA('analysis')"></xiaoka-launcher>
+
+    <main v-if="uiStyle==='ai' && area==='work' && inHub" class="ai-native-home">
+      <div class="ai-native-identity">
+        <span class="ai-native-wordmark">KASI ONE · <strong>AI NATIVE</strong> WORKSPACE</span>
+        <img src="/static/xiaoka-ai.svg" alt="AI 助手"/>
+        <h1>今天，你想完成什么？</h1>
+        <p class="muted">直接描述目标，我会在你的权限范围内协助处理。</p>
+      </div>
+      <div class="ai-native-conversation" aria-live="polite"><article v-for="(turn,i) in aiHome.turns" :key="i" :class="turn.role"><strong>{{turn.role==='user'?'你':'产品数字员工'}}</strong><p style="white-space:pre-wrap">{{turn.text}}</p><small v-for="source in turn.sources" :key="source.id">{{source.title}} </small></article></div>
+      <form @submit.prevent="submitAiHome" class="ai-native-composer">
+        <el-input v-model="aiHome.input" @keydown.enter="$enter($event, submitAiHome)" enterkeyhint="send" @input="aiHome.error=''" type="textarea" :autosize="{minRows:2,maxRows:8}" placeholder="例如：分析禅道需求 #4482，生成测试用例；或查询产品业务规则" :disabled="aiHome.busy"/>
+        <div class="ai-start-row">
+          <span class="muted"><template v-if="canQA">输入禅道需求编号或链接，选择自己测试或委派给小卡。</template>Enter 开始处理，Shift + Enter 换行。</span>
+          <el-button native-type="submit" type="primary" :loading="aiHome.busy" :disabled="!aiHome.input.trim() || !aiCapabilities.length">开始处理 ↗</el-button>
+        </div>
+      </form>
+      <el-alert v-if="aiHome.error && !aiHome.optionsOpen" :title="aiHome.error" type="error"/>
+      <p v-if="!aiCapabilities.length">当前角色尚无已开放的对话能力，请联系管理员。</p>
+      <div class="ai-native-shortcuts"><el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button><el-button @click="navigate('links')">需求池</el-button><el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button><el-button v-if="canQA" @click="enterQA('matrix')">测试点覆盖矩阵</el-button><el-button @click="navigate('knowledge')">知识库</el-button></div>
+      <work-report v-if="aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
+    </main>
+    <el-dialog v-model="aiHome.optionsOpen" class="assign-story" width="min(94vw,580px)" append-to-body
+      :title="aiHome.step==='assign'?'确认委派给小卡':aiHome.step==='bug'?'确认缺陷来源':'这次测试由谁来做？'"
+      :close-on-click-modal="false" :show-close="!aiHome.busy" :close-on-press-escape="!aiHome.busy">
+      <div class="assign-goal">{{aiHome.pendingText}}</div>
+      <template v-if="aiHome.step==='choose'">
+        <p>已识别到你具有测试身份。你想自己测试，还是交给测试数字员工小卡？</p>
+        <div class="assign-path"><strong>自己测试</strong><span>进入测试工作台，先读取禅道需求，再由你确认资料和测试范围。</span></div>
+        <div class="assign-path"><strong>交给小卡</strong><span>小卡会根据资料分析需求、生成并自检草稿。需要你决策或审核时，任务会出现在「我的待办」。</span></div>
+      </template>
+      <template v-else-if="aiHome.step==='assign'">
+        <div class="assign-options">
+          <label class="assign-worker">委派给
+            <select v-model="aiHome.workerId" :disabled="aiHome.busy" aria-label="委派给">
+              <option value="">自动分配</option>
+              <option v-for="worker in aiHome.workers" :key="worker.id" :value="worker.id">{{worker.name}}{{worker.status?' · '+worker.status:''}}</option>
+            </select>
+          </label>
+          <label class="assign-worker">任务优先级
+            <select v-model="aiHome.priority" :disabled="aiHome.busy" aria-label="任务优先级">
+              <option :value="1">P1 · 常规</option>
+              <option :value="2">P2 · 批量可延后</option>
+              <option :value="3">P3 · 后台</option>
+            </select>
+          </label>
+        </div>
+        <small>{{aiHome.workerId?'指定员工忙碌时，任务会排队等候。':'优先分给空闲最久的员工。'}}系统先按账号公平分配，再按优先级接单。续办任务优先（P0），等待过久会自动提升优先级。</small>
+        <p>小卡将读取禅道需求正文及关联文档。请选择本次任务可使用的其他资料。</p>
+        <label class="assign-source">
+          <input type="checkbox" v-model="aiHome.includeTasks" :disabled="aiHome.busy">
+          <span><strong>关联研发任务</strong><small>读取本需求关联的研发任务和设计文档。</small></span>
+        </label>
+        <label class="assign-source">
+          <input type="checkbox" v-model="aiHome.sources" value="database" :disabled="aiHome.busy">
+          <span><strong>历史用例库</strong><small>在当前用例数据库中查找可复用或需补充的用例。</small></span>
+        </label>
+        <label class="assign-source">
+          <input type="checkbox" v-model="aiHome.sources" value="knowledge" :disabled="aiHome.busy">
+          <span><strong>公司知识库</strong><small>匹配已授权的业务规则，提示可能存在的冲突。</small></span>
+        </label>
+        <p class="muted">小卡会依据本次授权自动判断和修正。附件由你确认，用例须经你审核后才能入库。</p>
+      </template>
+      <p v-else>已识别到禅道缺陷，请进入测试工作台核对缺陷事实和回归范围。</p>
+      <el-alert v-if="aiHome.error" :title="aiHome.error" type="error" :closable="false"/>
+      <template #footer>
+        <div class="assign-actions" v-if="aiHome.step==='assign'">
+          <el-button @click="aiHome.step='choose';aiHome.error=''" :disabled="aiHome.busy">上一步</el-button>
+          <el-button type="primary" :loading="aiHome.busy" @click="delegateStory()">确认委派</el-button>
+        </div>
+        <div class="assign-actions" v-else>
+          <el-button text @click="aiHome.optionsOpen=false">返回修改</el-button>
+          <el-button @click="selfTest" :disabled="busy" :type="aiHome.step==='bug'?'primary':'default'">{{aiHome.step==='bug'?'核对缺陷':'自己测试'}}</el-button>
+          <el-button type="primary" v-if="aiHome.step==='choose'" @click="chooseWorker">交给数字员工</el-button>
+        </div>
+      </template>
+    </el-dialog>
+    <agent-hub :jobs="jobs" :labels="statusLabels" :busy="busy" @refresh="loadJobs" @resume="goJob" ref="hub" v-show="area==='work' && inHub && uiStyle==='traditional'" v-if="user.agents" :key="user.id" :api="api" :user="user"
+      @workspace="enterQA" @navigate="navigate">
+      <work-report v-if="uiStyle==='traditional' && area==='work' && inHub && aiCapabilities.length" :api="api" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
+    </agent-hub>
+    <platform-panel ref="control" v-if="user.agents && area==='manage'" :api="api" :user="user" :key="'manage'+user.id" @logs="openLogs"></platform-panel>
+    <platform-panel v-if="user.agents && area==='links'" :requirements="true" :job-busy="busy || employeeLocked" @resume="goJob" :api="api" :user="user" :cases="cases" :library-id="libraryId" :key="'links'+user.id" @home="goHome" @view-case="openCase"></platform-panel>
+    <section v-if="area==='knowledge' && !canQA" class="ks-layout">
+      <split-pane name="knowledge">
+        <nav class="ks-menu" aria-label="知识分类">
+          <button class="ks-back" aria-label="返回工作台" @click="goHome">返回工作台</button>
+          <strong>企业知识中心</strong>
+          <button class="current" v-if="user.agents?.product" @click="area='work';inHub=true;hub.pick('product')">产品知识问答</button>
+        </nav>
+      </split-pane>
+      <main class="ka-page">
+      <div><h1>企业知识中心</h1>
+      <template v-if="user.agents?.product"><p>当前角色可以通过产品 Agent 查询已授权资料。</p>
+      <el-button type="primary" @click="area='work';inHub=true;hub.pick('product')">打开产品知识问答</el-button></template>
+      <p v-else>当前角色没有知识检索权限。请联系管理员确认角色。</p></div></main>
+    </section>
+    <div class="ks-layout" v-if="canQA" v-show="!inHub && (area==='work'||area==='knowledge')">
+      <split-pane :name="area==='work'?'qa':'knowledge'">
+        <test-rail v-if="area==='work'" :native="uiStyle==='ai'" :page="matrixMode?'matrix':workspace" @go="enterQA"></test-rail>
+        <nav v-else class="ks-menu" aria-label="知识分类">
+          <button aria-label="返回工作台" class="ks-back" @click="goHome">返回工作台</button>
+          <strong>企业知识中心</strong><small>检索范围</small>
+          <button v-for="(title,k) in {all:'全部知识',case:'测试用例',document:'文档资料',image:'图片附件'}" :class="{current:knowledge.kind===k}" @click="chooseKind(k)">{{title}}</button>
+          <small>测试 Agent</small>
+          <button @click="enterQA('cases')">用例管理</button>
+          <button @click="enterQA('analysis')">小卡助手</button>
+        </nav>
+      </split-pane>
+      <el-container class="body">
+      <!-- 左侧：产品-模块-一级菜单-二级菜单 树 -->
+      <split-pane name="catalog" label="产品目录" v-show="workspace==='cases'">
+        <el-aside class="aside" :class="{drawer:treeOpen}">
+          <div class="side-title">产品目录 <el-button link class="mobile-only" @click="treeOpen=false">收起</el-button></div>
+          <div class="tree-head">
+            <span :class="{active: !moduleId}" class="all-node" @click="selectModule(null)">全部 <b>{{ totalAll }}</b></span>
+            <el-button link type="primary" @click="addModule(null)">+ 产品/模块</el-button>
+          </div>
+          <div style="padding:6px 8px;border-bottom:1px solid #f0f0f0">
+            <el-input v-model="treeFilter" size="small" clearable placeholder="筛选产品 / 模块 / 菜单…" />
+          </div>
+          <el-tree ref="treeRef" :data="tree" node-key="id" :props="{label:'name', children:'children'}"
+                   :filter-node-method="filterTreeNode"
+                   highlight-current :expand-on-click-node="false" @node-click="n => selectModule(n.id)">
+            <template #default="{ data }">
+              <span class="tree-node">
+                <span class="tree-label" :title="pathFor(data.id)">{{ data.name }} <i>{{ data.count }}</i></span>
+                <span class="tree-ops" @click.stop>
+                  <el-button link size="small" @click="addModule(data)" title="新建下级">＋</el-button>
+                  <el-button link size="small" @click="renameModule(data)" title="重命名">✎</el-button>
+                  <el-button link size="small" @click="openMove(data)" title="移动目录" aria-label="移动目录">↪</el-button>
+                  <el-button link size="small" @click="deleteModule(data)" title="删除">✕</el-button>
+                </span>
+              </span>
+            </template>
+          </el-tree>
+        </el-aside>
+      </split-pane>
+
+      <!-- 中间检索 + 列表 -->
+      <div v-if="treeOpen" class="side-mask" @click="treeOpen=false"></div>
+      <el-main class="main" v-show="workspace==='cases'">
+        <header class="section-head">
+          <el-button class="mobile-only" @click="treeOpen=true">目录</el-button>
+          <h1>{{ currentModulePath ? currentModulePath.split('/').filter(Boolean).join(' / ') : '全部用例' }}</h1>
+          <div class="spacer"></div>
+          <el-button type="primary" @click="enterQA('analysis')">小卡助手</el-button>
+          <el-button @click="newCase()">＋ 手动创建用例</el-button>
+        </header>
+        <!-- 统一搜索栏：智能语义搜索 / 关键词搜索 / 高级搜索 -->
+        <div class="search-bar">
+          <el-radio-group v-model="searchMode" class="mode-switch" @change="onModeChange">
+            <el-radio-button v-for="(label,key) in modes" :key="key" :value="key">{{ label }}</el-radio-button>
+          </el-radio-group>
+          <div v-if="searchMode==='advanced'" class="rule-editor">
+            <div v-for="(rule,i) in rules" :key="i" class="rule-row">
+              <el-select v-model="rule.field" aria-label="搜索字段" @change="changeField(rule)">
+                <el-option v-for="(label,key) in fields" :key="key" :value="key" :label="label" />
+              </el-select>
+              <el-select v-model="rule.op" aria-label="匹配方式">
+                <el-option v-for="(label,key) in operators" :key="key" :label="label" :value="key"
+                           :disabled="rule.field==='priority' && !['eq','ne'].includes(key)" />
+              </el-select>
+              <el-select v-if="rule.field==='priority'" v-model="rule.value" placeholder="选择优先级">
+                <el-option v-for="n in 4" :key="n" :value="String(n)" :label="'P'+n" />
+              </el-select>
+              <el-input v-else v-model="rule.value" :placeholder="'输入'+fields[rule.field]" clearable
+                        maxlength="512" @keydown.enter="$enter($event, () => !loading && runSearch())" />
+              <el-button v-if="rules.length>1" link @click="rules.splice(i,1)">移除</el-button>
+            </div>
+            <div class="rule-actions">
+              <el-button link type="primary" :disabled="rules.length>=10" @click="rules.push(newRule())">＋ 添加条件</el-button>
+              <el-button link @click="resetRules">重置</el-button>
+              <span>同时满足所有条件，最多 10 项</span>
+            </div>
+          </div>
+          <div v-else class="search-box">
+            <el-input ref="searchInput" v-model="searchQ" clearable
+                      :aria-describedby="searchMode==='fuzzy' ? 'semantic-search-hint' : 'keyword-search-hint'"
+                      :placeholder="searchMode==='fuzzy' ? '描述测试场景，如次卡转赠后核销   ⌘K' : '输入关键词或 #用例编号   ⌘K'"
+                      @keydown.enter="$enter($event, () => !loading && runSearch())" @clear="clearSearch" />
+            <p v-if="searchMode==='fuzzy'" id="semantic-search-hint">
+              系统会理解你描述的场景，结合模块路径（产品、模块、一级菜单、二级菜单）、用例标题、关键词、版本、关联需求 ID、前置条件、操作步骤、预期结果、用例类型和附件截图的文字描述，查找语义相近的用例。
+            </p>
+            <p v-else id="keyword-search-hint">按原文查找标题、关键词、目录、前置条件、步骤、预期结果、附件描述及关联编号等。用空格分隔多个词，每个词都要出现，可分布在不同字段。输入 #编号 可直接查找用例。</p>
+          </div>
+          <el-button type="primary" :loading="loading" @click="runSearch">搜索</el-button>
+          <el-button v-if="inSearchMode" @click="clearSearch">退出搜索</el-button>
+        </div>
+
+        <!-- 搜索结果提示条（不展示底层技术信息） -->
+        <div v-if="inSearchMode" class="search-banner">
+          <span>
+            <b>{{ modes[searchMode] }}</b>
+            「{{ activeQuery }}」：共找到 <b>{{ total }}</b> 条用例
+            <span v-if="currentModulePath" class="scope-chip">
+              当前范围：{{ currentModulePath }}
+              <a @click="selectModule(null)">搜索全部</a>
+            </span>
+          </span>
+        </div>
+
+        <!-- 操作与筛选栏 -->
+        <div class="toolbar">
+          <el-button :type="showFilters ? 'primary' : 'default'" plain @click="showFilters=!showFilters">{{ showFilters ? '收起筛选' : '筛选条件' }}</el-button>
+          <el-button @click="importOpen = true">导入Excel</el-button>
+          <el-button :disabled="loading" @click="exportCases()">
+            {{ selected.length ? `导出已选 (${selected.length})` : (inSearchMode ? `导出搜索结果 (${total})` : '导出Excel') }}
+          </el-button>
+          <client-excel :api="api" :export-cases="exportCases" :loading="loading"
+             :count="selected.length || total" :classification="activeClassifications"
+             :scope="selected.length ? '已选用例' : (inSearchMode ? '搜索结果' : '当前筛选')"></client-excel>
+          <el-dropdown :disabled="!selected.length" @command="batch($event)">
+            <el-button :disabled="!selected.length">批量操作 ({{ selected.length }}) ▾</el-button>
+            <template #dropdown><el-dropdown-menu>
+              <el-dropdown-item v-for="p in [1,2,3,4]" :key="p" :command="{priority:p}">优先级 → P{{ p }}</el-dropdown-item>
+              <el-dropdown-item :command="{status:'active'}" divided>状态 → 正常</el-dropdown-item>
+              <el-dropdown-item :command="{status:'deprecated'}">状态 → 废弃</el-dropdown-item>
+              <el-dropdown-item v-for="(label,key) in scopeCommands" :key="key" :command="key">{{ label }}…</el-dropdown-item>
+              <el-dropdown-item command="version" divided>批量设置版本…</el-dropdown-item>
+              <el-dropdown-item command="req">批量设置研发需求ID…</el-dropdown-item>
+              <el-dropdown-item command="move">移动到菜单路径…</el-dropdown-item>
+              <el-dropdown-item disabled divided>
+                <span :title="meta.automation?.reason || '当前不会操作业务系统'">自动执行（规划中）</span>
+              </el-dropdown-item>
+              <el-dropdown-item command="remove" divided style="color:var(--el-color-danger)">删除所选用例…</el-dropdown-item>
+            </el-dropdown-menu></template>
+          </el-dropdown>
+          <div class="spacer"></div>
+          <span v-if="!showFilters && activeClassifications" :title="activeClassifications" class="muted"
+                style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ activeClassifications }}</span>
+          <span class="muted">{{ total }} 条用例</span>
+          <el-select v-model="filters.status" style="width:120px" @change="reloadList">
+            <el-option label="全部未废弃" value="active,draft,investigate" />
+            <el-option label="正常" value="active" />
+            <el-option label="草稿" value="draft" />
+            <el-option label="研究中" value="investigate" />
+            <el-option label="已废弃" value="deprecated" />
+          </el-select>
+        </div>
+        <div v-show="showFilters" class="toolbar advanced-filters">
+          <div class="scope-filters">
+            <el-select v-for="(label, i) in scopeLabels" :key="label"
+                       :model-value="scopeValue(i)" :placeholder="label" :aria-label="'筛选'+label"
+                       filterable clearable :no-data-text="'当前范围暂无'+label"
+                       @change="id => changeScope(i, id)">
+              <el-option v-for="node in scopeOptions[i]" :key="node.id" :value="node.id" :label="node.name">
+                <span>{{ node.name }}</span>
+                <small v-if="node.parent" class="scope-parent">{{ node.parent }}</small>
+              </el-option>
+            </el-select>
+          </div>
+          <el-select v-model="filters.customer" filterable clearable placeholder="客户" aria-label="筛选客户"
+                     style="width:136px" @change="changeCustomer">
+            <el-option v-for="name in scopeCatalog.customers" :key="name" :value="name" :label="name" />
+          </el-select>
+          <el-select v-model="filters.project" filterable clearable placeholder="项目（含通用）" aria-label="筛选适用项目"
+                     style="width:190px" @change="reloadList">
+            <el-option value="*" label="标准通用" />
+            <el-option v-if="!filters.customer" value="?" label="待归类" />
+            <el-option v-for="name in scopedProjects" :key="name" :value="name" :label="name" />
+          </el-select>
+          <el-select v-model="filters.tags" multiple filterable clearable collapse-tags collapse-tags-tooltip
+                     placeholder="标签（全部匹配）" aria-label="筛选标签" style="width:194px" @change="reloadList">
+            <el-option v-for="name in scopeCatalog.tags" :key="name" :value="name" :label="name" />
+          </el-select>
+          <el-select v-model="filters.priority" clearable placeholder="优先级" style="width:92px" @change="reloadList">
+            <el-option v-for="p in [1,2,3,4]" :key="p" :label="'P'+p" :value="p" />
+          </el-select>
+          <el-select v-model="filters.case_type" clearable placeholder="用例类型" style="width:112px" @change="reloadList">
+            <el-option v-for="t in meta.case_types" :key="t" :label="t" :value="t" />
+          </el-select>
+          <el-select v-model="filters.stage" clearable placeholder="适用阶段" style="width:126px" @change="reloadList">
+            <el-option v-for="s in meta.stages" :key="s" :label="s" :value="s" />
+          </el-select>
+          <el-input v-model="filters.version" @keydown.enter="$enter($event, () => $event.target.blur())" clearable placeholder="版本" style="width:88px" @change="reloadList" />
+          <el-input v-model="filters.requirement_ids" @keydown.enter="$enter($event, () => $event.target.blur())" clearable placeholder="需求ID" style="width:104px" @change="reloadList" />
+          <el-select v-model="filters.source" clearable placeholder="来源" style="width:104px" @change="reloadList">
+            <el-option v-for="(v,k) in meta.sources" :key="k" :label="v" :value="k" />
+          </el-select>
+          <el-select v-model="filters.step_gap" clearable placeholder="步骤完整性" aria-label="筛选步骤完整性"
+                     style="width:174px" @change="reloadList">
+            <el-option v-for="(label,key) in stepGapOptions" :key="key" :label="label" :value="key" />
+          </el-select>
+          <div class="case-activity-filters">
+            <div v-for="(label, key) in {created:'创建', updated:'更新'}" :key="key" class="case-activity-group">
+              <div class="activity-range" role="group" :aria-label="label + '日期'">
+                <span>{{ label }}日期</span>
+                <el-date-picker v-model="filters[key + '_range']" type="daterange" clearable
+                                value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期"
+                                range-separator="至" @change="reloadList" />
+              </div>
+              <el-select v-model="filters[key + '_by']" filterable clearable :placeholder="label + '人'"
+                         :aria-label="'筛选' + label + '人'" @change="reloadList">
+                <template v-if="filters[key + '_by']" #prefix><span class="activity-who">{{ label }}人</span></template>
+                <el-option v-for="person in (key === 'created' ? scopeCatalog.creators : scopeCatalog.updaters)"
+                           :key="person" :label="person" :value="person" />
+              </el-select>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;gap:12px;margin-bottom:8px">
+          <el-button v-show="showFilters" link type="primary" @click="resetFilters">重置筛选</el-button>
+          <el-popover placement="bottom-end" :width="520" trigger="click">
+            <template #reference><el-button>自定义列</el-button></template>
+            <p>勾选显示字段，左右拖动调整顺序（仅保存在当前浏览器）。</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <div v-for="column in caseColumns" :key="column.key" draggable="true"
+                   @dragstart="dragCaseColumn=column.key" @dragover.prevent @drop.prevent="moveCaseColumn(column.key)"
+                   style="padding:6px 10px;border:1px solid #dce3ef;border-radius:6px;cursor:grab">
+                <el-checkbox :model-value="column.visible" @change="setCaseColumnVisible(column,$event)">{{ column.label }}</el-checkbox>
+                <el-button size="small" @click="freezeCaseColumns(column.key,!isFreezeBoundary(caseColumns,column.key))">{{ isFreezeBoundary(caseColumns,column.key) ? '解冻' : '冻结至此列' }}</el-button>
+              </div>
+            </div>
+            <el-button link @click="freezeCaseColumns('',false)">取消冻结</el-button><el-button link type="primary" @click="resetCaseColumns" style="margin-top:12px">恢复默认</el-button>
+          </el-popover>
+        </div>
+        <!-- 列表（浏览与搜索结果共用） -->
+        <el-table border @header-dragend="(width,old,column)=>saveColumnWidth('cases',width,column)" :data="pagedCases" v-loading="loading" height="100%" class="case-grid"
+                  @selection-change="s => selected = s" @row-dblclick="r => openCase(r.id)">
+          <el-table-column type="selection" width="40" :fixed="caseColumns.some(c=>c.fixed==='left') ? 'left' : false" />
+          <template v-for="column in visibleCaseColumns" :key="column.key">
+<el-table-column v-if="column.key==='id'" :key="column.key" sortable :sort-method="(a,b)=>compareCaseColumn(a,b,'id')" prop="id" label="ID" :fixed="column.fixed || false" :width="column.width || 70" :column-key="column.key" :resizable="true"><template #header><case-column-header :column="column" @drag="dragCaseColumn=$event" @move="moveCaseColumn" @hide="setCaseColumnVisible(column,false)"/></template></el-table-column>
+<el-table-column v-if="column.key==='priority'" :key="column.key" sortable :sort-method="(a,b)=>compareCaseColumn(a,b,'priority')" label="优先级" :fixed="column.fixed || false" :width="column.width || 74" :column-key="column.key" :resizable="true"><template #header><case-column-header :column="column" @drag="dragCaseColumn=$event" @move="moveCaseColumn" @hide="setCaseColumnVisible(column,false)"/></template><template #default="{row}"><span :class="'pri p'+row.priority">P{{ row.priority }}</span></template></el-table-column>
+<el-table-column v-if="column.key==='title'" :key="column.key" sortable :sort-method="(a,b)=>compareCaseColumn(a,b,'title')" label="用例名称" :fixed="column.fixed || false" :width="column.width || 300" :column-key="column.key" :resizable="true"><template #header><case-column-header :column="column" @drag="dragCaseColumn=$event" @move="moveCaseColumn" @hide="setCaseColumnVisible(column,false)"/></template>
+            <template #default="{row}">
+              <div class="title-cell">
+                <el-link type="primary" @click="openCase(row.id)">{{ row.title }}</el-link>
+                <span v-if="row.image_count" class="att-pill" title="含图片">{{ row.image_count }}</span>
+                <span v-if="row.attachment_count > row.image_count" class="att-pill" title="含附件">📎 {{ row.attachment_count - row.image_count }}</span>
+              </div>
+              <div v-if="row.projects?.length || row.tags?.length" class="muted"
+                   style="margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+                   :title="[...(row.projects||[]).map(projectLabel), ...(row.tags||[])].join(' · ')">
+                {{ (row.projects||[]).map(projectLabel).join('、') || '待归类' }}
+                <span class="hit" style="margin-left:5px" v-for="tag in row.tags" :key="tag">{{ tag }}</span>
+              </div>
+              <div v-if="inSearchMode && row.snippet" class="row-snippet">{{ row.snippet }}</div>
+            </template>
+          </el-table-column>
+<el-table-column :key="column.key" sortable :sort-method="(a,b)=>compareCaseColumn(a,b,'similarity')" v-if="column.key==='similarity' && inSearchMode" :label="searchMode==='fuzzy' ? '相关度' : '匹配字段'" :fixed="column.fixed || false" :width="column.width || 136" :column-key="column.key" :resizable="true"><template #header><case-column-header :column="column" @drag="dragCaseColumn=$event" @move="moveCaseColumn" @hide="setCaseColumnVisible(column,false)"/></template>
+            <template #default="{row}">
+              <span v-if="row.similarity" class="sim-badge" title="查询与整条用例的语义相似度">{{ Math.round(row.similarity * 100) }}%</span>
+              <span v-for="h in (row.hits||[]).filter(x => x!=='semantic')" :key="h" class="hit"
+                    :title="h === 'keyword' ? (searchMode === 'fuzzy' ? '分词匹配范围包括标题、目录、关键字、前置条件、步骤、预期和附件说明' : '匹配了目录或关键字') : ''">{{ hitLabel(h) }}</span>
+            </template>
+          </el-table-column>
+<el-table-column v-if="column.key==='module_path'" :key="column.key" sortable :sort-method="(a,b)=>compareCaseColumn(a,b,'module_path')" label="产品 / 模块 / 菜单" show-overflow-tooltip :fixed="column.fixed || false" :width="column.width || 190" :column-key="column.key" :resizable="true"><template #header><case-column-header :column="column" @drag="dragCaseColumn=$event" @move="moveCaseColumn" @hide="setCaseColumnVisible(column,false)"/></template>
+            <template #default="{row}">{{ formatHierarchy(row) }}</template>
+          </el-table-column>
+<el-table-column v-if="column.key==='case_type'" :key="column.key" sortable :sort-method="(a,b)=>compareCaseColumn(a,b,'case_type')" prop="case_type" label="用例类型" :fixed="column.fixed || false" :width="column.width || 90" :column-key="column.key" :resizable="true"><template #header><case-column-header :column="column" @drag="dragCaseColumn=$event" @move="moveCaseColumn" @hide="setCaseColumnVisible(column,false)"/></template></el-table-column>
+<el-table-column v-if="column.key==='stage'" :key="column.key" sortable :sort-method="(a,b)=>compareCaseColumn(a,b,'stage')" prop="stage" label="适用阶段" show-overflow-tooltip :fixed="column.fixed || false" :width="column.width || 115" :column-key="column.key" :resizable="true"><template #header><case-column-header :column="column" @drag="dragCaseColumn=$event" @move="moveCaseColumn" @hide="setCaseColumnVisible(column,false)"/></template></el-table-column>
+<el-table-column v-if="column.key==='version'" :key="column.key" sortable :sort-method="(a,b)=>compareCaseColumn(a,b,'version')" prop="version" label="版本" show-overflow-tooltip :fixed="column.fixed || false" :width="column.width || 80" :column-key="column.key" :resizable="true"><template #header><case-column-header :column="column" @drag="dragCaseColumn=$event" @move="moveCaseColumn" @hide="setCaseColumnVisible(column,false)"/></template></el-table-column>
+<el-table-column v-if="column.key==='requirement_ids'" :key="column.key" sortable :sort-method="(a,b)=>compareCaseColumn(a,b,'requirement_ids')" prop="requirement_ids" label="研发需求ID" show-overflow-tooltip :fixed="column.fixed || false" :width="column.width || 110" :column-key="column.key" :resizable="true"><template #header><case-column-header :column="column" @drag="dragCaseColumn=$event" @move="moveCaseColumn" @hide="setCaseColumnVisible(column,false)"/></template></el-table-column>
+<el-table-column v-if="column.key==='keywords'" :key="column.key" sortable :sort-method="(a,b)=>compareCaseColumn(a,b,'keywords')" prop="keywords" label="关键字" show-overflow-tooltip :fixed="column.fixed || false" :width="column.width || 120" :column-key="column.key" :resizable="true"><template #header><case-column-header :column="column" @drag="dragCaseColumn=$event" @move="moveCaseColumn" @hide="setCaseColumnVisible(column,false)"/></template></el-table-column>
+<el-table-column v-if="column.key==='status'" :key="column.key" sortable :sort-method="(a,b)=>compareCaseColumn(a,b,'status')" label="状态" :fixed="column.fixed || false" :width="column.width || 76" :column-key="column.key" :resizable="true"><template #header><case-column-header :column="column" @drag="dragCaseColumn=$event" @move="moveCaseColumn" @hide="setCaseColumnVisible(column,false)"/></template><template #default="{row}"><el-tag size="small" :type="statusTag(row.status)">{{ meta.statuses[row.status] }}</el-tag></template></el-table-column>
+          <el-table-column v-if="['created_by','created_at','updated_by','updated_at'].includes(column.key)"
+                           :key="column.key" sortable :sort-method="(a,b)=>compareCaseColumn(a,b,column.key)"
+                           :prop="column.key" :label="column.label" :fixed="column.fixed || false"
+                           :width="column.width || (column.key.endsWith('_at') ? 152 : 100)"
+                           :column-key="column.key" :resizable="true" show-overflow-tooltip>
+            <template #header>
+              <case-column-header :column="column" @drag="dragCaseColumn=$event" @move="moveCaseColumn" @hide="setCaseColumnVisible(column,false)"/>
+            </template>
+            <template #default="{row}">
+              {{ (column.key.endsWith('_at') ? fmt(row[column.key]) : row[column.key]) || '—' }}
+            </template>
+          </el-table-column>
+          </template>
+          <el-table-column fixed="right" label="操作" width="76" align="center">
+            <template #default="{row}"><el-button link type="danger" @click.stop="removeCases([row])" @dblclick.stop>删除</el-button></template>
+          </el-table-column>
+        </el-table>
+        <el-pagination class="pager" layout="total, sizes, prev, pager, next" :total="total" :page-size="pageSize"
+                       :page-sizes="[20,50,100]" :current-page="page" @current-change="onPageChange" @size-change="s => {pageSize=s; onPageChange(1)}" />
+      </el-main>
+
+      <el-main v-if="workspace==='knowledge'" class="knowledge" @paste="pickKnowledge($event.clipboardData?.files[0])"
+               @dragover.prevent @drop.prevent="pickKnowledge($event.dataTransfer.files[0])">
+        <div class="knowledge-inner">
+          <h1>企业知识中心</h1><p class="ka-intro">搜索产品资料、测试用例和附件。语雀与飞书文档的导入和授权沿用原有权限。</p>
+          <div class="knowledge-form">
+            <div class="zt-row">
+              <el-input size="large" ref="knowledgeInput" v-model="knowledge.q" clearable :disabled="knowledge.busy"
+                        placeholder="输入业务场景、文档内容，或粘贴截图" @keydown.enter="$enter($event, searchKnowledge)" />
+              <el-button size="large" type="primary" :loading="knowledge.busy" @click="searchKnowledge">检索</el-button>
+            </div>
+            <div class="knowledge-filters">
+              <el-radio-group v-model="knowledge.kind" :disabled="knowledge.busy" @change="knowledge.searched && searchKnowledge()">
+                <el-radio-button v-for="(label,key) in searchKinds" :key="key" :value="key">{{ label }}</el-radio-button>
+              </el-radio-group>
+              <input ref="filePicker" type="file" hidden accept=".docx,.pdf,.xlsx,.csv,.md,.txt,.png,.jpg,.jpeg,.webp,.bmp"
+                @change="pickKnowledge($event.target.files[0]);$event.target.value=''" />
+              <el-button :disabled="knowledge.busy" @click="filePicker.click()">上传图片或文档</el-button>
+              <el-tag v-if="knowledge.file" :closable="!knowledge.busy" @close="knowledge.file=null;knowledge.searched=false">{{ knowledge.file.name }}</el-tag>
+            </div>
+          </div>
+          <enterprise-knowledge :api="api" :library-id="libraryId" :query="knowledge.q"
+              :searching="knowledge.busy" :kind="knowledge.kind" :project="filters.project || ''"></enterprise-knowledge>
+          <el-alert v-for="warning in knowledge.warnings" :key="warning" type="warning" :title="warning" :closable="false"/>
+          <section v-if="knowledge.busy" aria-live="polite" class="quiet">正在比对用例与附件…</section>
+          <section v-else-if="knowledge.searched" class="search-results">
+            <h2>{{ knowledge.items.length ? '找到 ' + knowledge.items.length + ' 条相关结果' : '未找到匹配内容，请更换关键词或文件' }}</h2>
+            <article v-for="(item,index) in knowledge.items" :key="index" class="knowledge-hit">
+              <a v-if="item.kind==='image' && item.attachment_id" :href="'/api/attachments/'+item.attachment_id+'/file?token='+token" target="_blank" rel="noreferrer">
+                <img :src="'/api/attachments/'+item.attachment_id+'/file?token='+token" :alt="item.title" />
+              </a>
+              <div class="hit-content">
+                <div class="hit-top"><el-tag size="small">{{ searchKinds[item.kind] }}</el-tag>
+                  <b>{{ item.title }}</b><span class="spacer"></span>
+                  <span class="muted">相关度 {{ Math.round(item.score * 100) }}%</span>
+                </div>
+                <p>{{ item.snippet }}</p>
+                <div class="hit-links">
+                  <span v-if="item.location" class="muted">{{ item.location }}</span>
+                  <a v-if="item.case_id" @click="openCase(item.case_id)">查看用例 #{{ item.case_id }}</a>
+                  <a v-if="item.attachment_id" :href="'/api/attachments/'+item.attachment_id+'/file?token='+token" target="_blank" rel="noreferrer">打开原件 ↗</a>
+                </div>
+              </div>
+            </article>
+          </section>
+          <div v-else class="quiet">拖入 Word、Excel、PDF 或截图，查找相似用例和关联资料。</div>
+        </div>
+      </el-main>
+      <el-dialog v-if="matrixMode" v-model="exampleOpen" class="matrix-example" title="覆盖矩阵样例 · 次卡转赠" width="min(94vw, 820px)" top="5vh" append-to-body destroy-on-close>
+        <div class="cr-option">
+          <strong>示例需求</strong>　有效且有余次的次卡可转赠好友一次。转赠后原持有人不能再核销，好友继承余次和到期日。
+          <p>范围内 7 项，已有用例覆盖 2 项（29%）。另有 1 项需补充、3 项需新增、1 项待确认。已排除的 1 项不计入覆盖率。</p>
+          <small>以下均为模拟数据，不会写入用例库。关闭后可选择分析任务或在小卡助手中生成测试点。</small>
+        </div>
+        <coverage-review :card="matrixExample" :busy="false" :label="r => ['补充','新增'].includes(r.action) ? '待覆盖' : r.action"></coverage-review>
+      </el-dialog>
+      <split-pane name="jobs" label="对话列表" v-if="workspace==='analysis'">
+        <el-aside class="aside job-list" :class="{drawer:treeOpen}">
+          <div class="side-title">对话列表</div>
+          <p class="muted" style="margin:0 0 16px">与 AI 助手的聊天记录</p>
+          <div class="job-controls">
+            <el-input v-model="jobNameQuery" clearable size="small" placeholder="搜索需求名称" aria-label="搜索需求名称" />
+            <el-input v-model="jobZentaoQuery" clearable size="small" placeholder="禅道 ID，如 4482 或 #4482" aria-label="搜索禅道ID" />
+            <select v-if="jobWorkers.length || jobWorkerId" v-model="jobWorkerId" class="job-worker" aria-label="按数字员工筛选">
+              <option value="">全部负责人</option>
+              <option value="self">我自己测试</option>
+              <option v-if="jobWorkerId==='pending' || jobs.some(j=>j.status==='queued' && !j.worker_id)" value="pending">等待自动分配</option>
+              <option v-if="jobWorkerId==='legacy' || jobs.some(j=>j.delegated && !j.worker_id && j.status!=='queued')" value="legacy">历史未分配</option>
+              <option v-for="w in jobWorkers" :key="w.id" :value="w.id">{{w.name}}</option>
+            </select>
+            <el-select v-model="jobSort" size="small" aria-label="任务排序">
+              <el-option label="更新日期：最新优先" value="date-desc" />
+              <el-option label="更新日期：最早优先" value="date-asc" />
+              <el-option label="禅道号：从小到大" value="id-asc" />
+              <el-option label="禅道号：从大到小" value="id-desc" />
+            </el-select>
+            <small class="muted">显示 {{filteredJobs.length}} / {{jobs.length}} 条</small>
+          </div>
+          <p v-if="!jobs.length" class="muted">还没有分析任务</p>
+          <p v-else-if="!filteredJobs.length" class="muted">没有匹配的分析任务，请调整搜索条件</p>
+          <div v-for="job in filteredJobs" :key="job.id" class="job-entry">
+          <button class="job-row" :class="{current:jobId===job.id}" :disabled="busy" @click="resumeJob(job.id)">
+            <strong>{{ job.title }}</strong>
+            <span>{{ job.delegated ? (job.worker_name || (job.status==='queued'?'待分配':'小卡'))+' · ' : '' }}{{ statusLabels[job.status] || job.status }}</span><time>{{ fmt(job.updated_at) }}</time>
+          </button>
+          <el-button link type="danger" size="small" class="job-remove" :aria-label="'删除分析任务 '+job.title"
+                     :disabled="busy || inProgress(job.status)" @click="removeJob(job)">删除</el-button>
+          </div>
+        </el-aside>
+      </split-pane>
+
+      <section v-if="workspace==='analysis' && matrixMode" class="cm-board">
+        <div class="cm-top">
+          <el-button class="mobile-only" @click="treeOpen=true">任务历史</el-button>
+          <h2>测试点覆盖矩阵</h2>
+          <el-button link type="primary" @click="exampleOpen=true">查看样例</el-button>
+          <el-button @click="reviewPoints">{{ latestCoverage ? '在小卡中查看范围审核' : '打开小卡助手' }}</el-button>
+        </div>
+        <el-select class="cm-job" :model-value="jobId" aria-label="选择分析任务" placeholder="选择分析任务" filterable
+                   :disabled="busy || !jobs.length" @change="id=>resumeJob(id)">
+          <el-option v-for="job in jobs" :key="job.id" :value="job.id"
+                     :label="[job.title,job.worker_name,statusLabels[job.status],fmt(job.updated_at)].filter(Boolean).join(' · ')" />
+        </el-select>
+        <template v-if="latestCoverage">
+          <div class="cm-summary">
+            <strong>用例已承接 {{matrixStats.formal}} / {{matrixStats.total}} 项审核范围（{{matrixStats.percent}}%）</strong>
+            <span>未承接 {{matrixStats.total-matrixStats.formal}} 项</span>
+            <span>本次入库 {{allDrafts.filter(d=>d.accepted_case_id && !d.case_deleted).length}} 条用例</span>
+          </div>
+          <small>这是生成前的测试范围审核快照，系统自动保留与用例的关联。用例承接不代表场景覆盖完整或测试执行通过。</small>
+          <div class="cr-tabs">
+            <button :aria-pressed="matrixFilter==='全部'" @click="matrixFilter='全部'">全部 {{matrixRows.length}}</button>
+            <button v-for="g in matrixStats.groups" :key="g.name" :aria-pressed="matrixFilter===g.name" @click="matrixFilter=g.name">{{g.name}} {{g.count}}</button>
+            <el-input v-model="matrixSearch" clearable placeholder="搜索规则、测试点或用例编号" aria-label="搜索矩阵" />
+          </div>
+          <div class="cm-grid" :key="jobId+matrixFilter+matrixSearch">
+            <table aria-label="测试点与用例覆盖矩阵">
+              <thead><tr><th>规则 / 测试点</th><th>测试内容与依据</th><th>处理方式</th><th>覆盖状态</th><th>关联用例</th></tr></thead>
+              <tbody><tr v-for="{p,state,ids,note} in visibleMatrix" :key="p.id">
+                <td>{{p.rule_id}}<br><b>{{p.id}}</b></td>
+                <td>{{p.point}}
+                  <small v-if="p.refinement">{{p.refinement.system}} · {{p.refinement.priority}} · {{p.refinement.necessity}} · {{p.refinement.kind}} · {{p.refinement.decision}}{{p.refinement.stale?'（待复核）':''}}</small>
+                  <details v-if="p.source || p.expected || p.reason || p.refinement"><summary>{{p.dimension || '查看依据'}}</summary>
+                  <p v-if="p.refinement">评估依据 · {{p.refinement.reason}}</p>
+                  <p v-if="p.source">{{p.source}}</p><p v-if="p.expected">预期 · {{p.expected}}</p><p v-if="p.reason">{{p.reason}}</p>
+                </details></td>
+                <td>{{p.action}}<small v-if="!p.selected && !p.exclusion">未勾选</small></td>
+                <td><el-tag :type="state==='正式覆盖'?'success':state==='已排除'?'info':'warning'">{{state}}</el-tag><small>{{note}}</small></td>
+                <td><el-button v-for="id in ids" :key="id" link type="primary" @click="openCase(id)">#{{id}}</el-button>{{ids.length?'':'—'}}</td>
+              </tr></tbody>
+            </table>
+            <el-empty v-if="!visibleMatrix.length" description="没有符合条件的测试点" />
+          </div>
+        </template>
+        <p v-else-if="matrixLoading || taskBusy" role="status">正在加载覆盖矩阵…</p>
+        <el-empty v-else :description="jobId?'该任务还没有测试点，可在小卡助手中继续分析。':'请选择分析任务，或查看次卡转赠样例。'" />
+      </section>
+      <!-- 右侧 AI 助手（支持上传 PRD Word / 设计文档 / UI 图 + 交互式决策卡片 + 批量草稿审阅） -->
+      <el-aside v-if="workspace==='analysis' && !matrixMode" class="ai-panel embedded" :class="{'chat-expanded':chatExpanded}" @keydown.esc="chatExpanded=false" @paste="onAiPaste" @dragover.prevent @drop.prevent="onChatFilesSelected({target:$event.dataTransfer},'prd')">
+        <div class="ai-head">
+          <el-button class="mobile-only" @click="treeOpen=true">任务历史</el-button>
+          <b>✦ {{activeJob?.worker_name || '小卡'}} · {{employee.name}}</b>
+          <span class="ai-scope">{{ currentModulePath || '全部产品' }}</span>
+          <div class="spacer"></div>
+          <div v-if="uiStyle==='ai'" class="ai-context-shortcuts" aria-label="助手快捷入口">
+            <el-button size="small" @click="navigate('links')">需求池</el-button>
+            <el-button size="small" @click="enterQA('cases')">用例库</el-button>
+            <el-button size="small" @click="enterQA('matrix')">测试点覆盖矩阵</el-button>
+          </div>
+          <el-button v-if="canRetry" type="warning" :disabled="busy" @click="retryJob">重试</el-button>
+          <el-button link :disabled="busy" @click="resetChat()">新对话</el-button>
+        </div>
+        <div class="employee-bar" aria-label="本页助手会话">
+          <div v-for="member in employees" :key="member.id" class="employee-card" :class="{selected:member.id===employeeId}">
+            <button class="employee-select" :disabled="employeeLocked" @click="switchEmployee(member.id)">
+              <strong>{{ member.name }}</strong>
+              <span>{{ member.state.chatting ? '● 工作中 · ' : '○ ' }}{{ member.progress }}</span>
+            </button>
+            <div class="employee-actions">
+              <el-button link :aria-label="'重命名' + member.name" @click="renameEmployee(member)">重命名</el-button>
+              <el-button link type="danger" :aria-label="'删除' + member.name" :disabled="employees.length <= 1 || employeeLocked || member.state.chatting" :title="employees.length <= 1 ? '至少保留一个助手' : '删除助手'" @click="deleteEmployee(member)">删除</el-button>
+            </div>
+          </div>
+          <el-button :disabled="employeeLocked" @click="addEmployee">＋ 添加助手</el-button>
+        </div>
+        <div class="zt-bar">
+          <div class="zt-title" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
+            <span>从禅道研发需求生成用例</span>
+            <span class="reader-state" :class="{online:reader.id || integrations?.yuque}" role="status">
+              <span>{{ reader.outdated ? '请更新语雀助手' : reader.active ? '正在读取语雀…' : reader.id ? '语雀自动读取已连接' + (reader.version ? ' · ' + reader.version : '') + ' · 正文和附件清单' : reader.available ? '语雀助手正在连接…' : integrations?.yuque ? '语雀接口已配置' : '语雀助手未连接' }}</span>
+              <a v-if="!reader.available || reader.outdated" href="/static/kasiqa-yuque-extension.zip" download
+                 title="解压后在 Chrome 加载 chrome-yuque 文件夹，在自动打开的授权页确认地址即可连接。">下载语雀助手 1.5.1</a>
+            </span>
+          </div>
+          <div class="zt-row">
+            <el-input ref="ztInput" v-model="ztUrl" clearable :disabled="busy"
+                      placeholder="输入禅道研发需求编号或链接，也可输入「分析禅道需求：#4482，编写测试用例」" @keydown.enter="$enter($event, readZentaoStory)" />
+            <el-button type="primary" :loading="ztLoading" :disabled="busy || !ztUrl.trim()" @click="readZentaoStory()">读取内容</el-button>
+          </div>
+          <div v-if="assignment" class="design-options">
+            <strong>测试数字员工 · {{activeJob?.worker_name || (activeJob?.status==='queued' ? '待分配' : '小卡')}}</strong>
+            <span>本次委派使用禅道需求{{assignment.include_tasks?'、关联研发任务':''}}{{assignment.sources.includes('database')?'、历史用例库':''}}{{assignment.sources.includes('knowledge')?'、公司知识库':''}}</span>
+          </div>
+          <div v-else class="design-options" role="group" aria-label="辅助设计">
+            <strong>辅助设计</strong>
+            <label><input type="checkbox" v-model="designSources" value="code" :disabled="busy || designLocked">获取公司代码辅助设计</label>
+            <label><input type="checkbox" v-model="designSources" value="knowledge" :disabled="busy || designLocked">获取公司知识库辅助设计</label>
+            <span class="design-help">
+              <span>模拟</span>
+              {{ designLocked ? '本次选择已固定，新对话可重选' : '仅用于需求分析和用例生成' }}
+            </span>
+          </div>
+          <div class="task-project">
+            <bug-intake ref="bugIntake" :api="api" :library-id="libraryId" :project="taskProject || ''"
+               :disabled="busy" @start="startBug" @linked="reloadList"></bug-intake>
+          </div>
+          <div v-if="integrations && !integrations.zentao" class="zt-warn">禅道尚未连接，请联系管理员配置账号。</div>
+        </div>
+
+        <div class="ai-msgs" ref="msgBox">
+          <div class="conversation-view-actions">
+          <el-button size="small" @click="chatExpanded=!chatExpanded" :aria-pressed="chatExpanded">{{chatExpanded?'退出全域 ↙':'全域对话 ⛶'}}</el-button>
+          </div>
+          <div v-if="!chatting && inProgress(activeJob?.status)" class="steps" aria-live="polite">
+            {{activeJob.status==='queued' ? '排队中，接单后将自动继续…' : activeJob.status==='reviewing' ? '小卡正在自检用例草稿，完成后会自动显示结果…' : '任务处理中，完成后会自动显示结果…'}}
+          </div>
+          <div v-if="!messages.length" class="ai-tips">
+            <div class="prd-guide">
+              <div class="prd-guide-title">先读取禅道研发需求（Story）</div>
+              <div class="muted">输入研发需求编号或链接，确认关联的研发任务后，可补充 PRD、研发设计和 UI 截图。</div>
+              <div class="muted">也可以直接在下方输入「分析禅道需求：#4482，编写测试用例」，或粘贴禅道需求链接。</div>
+            </div>
+          </div>
+
+          <div v-for="(m, i) in messages" :key="i" :class="['msg', m.role]">
+            <div v-if="m.files && m.files.length" class="msg-files">
+              <span v-for="f in m.files" :key="f.id" class="file-chip">
+                {{ kindIcon(f.kind) }} {{ f.filename }}
+              </span>
+            </div>
+            <div v-if="m.steps && m.steps.length && m.loading" class="steps">{{ m.steps[m.steps.length-1] }}…</div>
+            <div class="bubble" v-if="m.text && m.role==='user'">{{ m.text }}</div>
+            <div class="bubble md" v-if="m.text && m.role!=='user'" v-html="renderMd(m.text)" @click="onMdClick"></div>
+
+            <template v-for="(card, ci) in m.cards" :key="ci">
+              <!-- 交互式决策确认卡片（参考小梦 V2 卡片交互） -->
+              <div v-if="card.type==='decision_card'" class="card decision-card">
+                <div class="card-title">
+                  <span>{{ card.title || '请确认生成信息' }}</span>
+                  <el-tag v-if="card._submitted" size="small" type="success">已确认</el-tag>
+                </div>
+
+                <auto-decisions :card="card"></auto-decisions>
+                <details v-if="card.design_references?.length" class="design-references">
+                  <summary>辅助设计 · 已匹配 {{ card.design_references.length }} 条模拟参考</summary>
+                  <ul>
+                    <li v-for="item in card.design_references" :key="item.source">
+                      <b>{{ item.label }} · {{ item.title }}</b>
+                      <div>{{ item.summary }}</div>
+                    </li>
+                  </ul>
+                  <small>这些提示来自模拟资料，业务规则与预期结果需以需求原文和你的确认为准。</small>
+                </details>
+
+                <!-- 候选路径快捷点选 -->
+                <div v-if="card.candidate_paths && card.candidate_paths.length && !card._submitted" class="cand-row">
+                  <span class="muted">快捷点选已有路径：</span>
+                  <el-tag v-for="cp in card.candidate_paths" :key="cp" size="small" class="cand-tag"
+                          @click="applyCandidatePath(card.hierarchy, cp)">{{ cp }}</el-tag>
+                </div>
+
+                <!-- 产品 - 模块 - 一级菜单 - 二级菜单 + 版本/需求ID/文档 -->
+                <div v-if="card.show_hierarchy" class="dc-section">
+                  <div class="dc-label">1. 归属定位（可选已有项，或直接输入新名称创建）</div>
+                  <el-row :gutter="8">
+                    <el-col :span="12">
+                      <el-select v-model="card.hierarchy.product" size="small" filterable allow-create default-first-option clearable
+                                 :disabled="card._submitted" placeholder="产品（如：会员卡）" style="width:100%"
+                                 @change="onHierarchyLevelChange(card.hierarchy, 0)">
+                        <el-option v-for="o in levelOptions(card.hierarchy, 0)" :key="o" :label="o" :value="o" />
+                      </el-select>
+                    </el-col>
+                    <el-col :span="12">
+                      <el-select v-model="card.hierarchy.module_name" size="small" filterable allow-create default-first-option clearable
+                                 :disabled="card._submitted" placeholder="模块（如：次卡）" style="width:100%"
+                                 @change="onHierarchyLevelChange(card.hierarchy, 1)">
+                        <el-option v-for="o in levelOptions(card.hierarchy, 1)" :key="o" :label="o" :value="o" />
+                      </el-select>
+                    </el-col>
+                    <el-col :span="12" style="margin-top:6px">
+                      <el-select v-model="card.hierarchy.menu_l1" size="small" filterable allow-create default-first-option clearable
+                                 :disabled="card._submitted" placeholder="一级菜单（选填/新建）" style="width:100%"
+                                 @change="onHierarchyLevelChange(card.hierarchy, 2)">
+                        <el-option v-for="o in levelOptions(card.hierarchy, 2)" :key="o" :label="o" :value="o" />
+                      </el-select>
+                    </el-col>
+                    <el-col :span="12" style="margin-top:6px">
+                      <el-select v-model="card.hierarchy.menu_l2" size="small" filterable allow-create default-first-option clearable
+                                 :disabled="card._submitted" placeholder="二级菜单（选填/新建）" style="width:100%">
+                        <el-option v-for="o in levelOptions(card.hierarchy, 3)" :key="o" :label="o" :value="o" />
+                      </el-select>
+                    </el-col>
+                  </el-row>
+
+                  <div class="dc-label" style="margin-top:10px">2. 版本、需求与属性</div>
+                  <el-row :gutter="8">
+                    <el-col :span="12">
+                      <el-input v-model="card.meta.requirement_ids" @keydown.enter="$enter($event, () => submitDecisionCard(card))" size="small" :disabled="card._submitted || !!currentStory" placeholder="禅道研发需求 ID" />
+                    </el-col>
+                    <el-col :span="12">
+                      <el-input v-model="card.meta.version" @keydown.enter="$enter($event, () => submitDecisionCard(card))" size="small" :disabled="card._submitted" placeholder="版本（如 v2.4）" />
+                    </el-col>
+                    <el-col :span="12" style="margin-top:6px">
+                      <el-select v-model="card.meta.case_type" size="small" :disabled="card._submitted" style="width:100%">
+                        <el-option v-for="t in meta.case_types" :key="t" :label="t" :value="t" />
+                      </el-select>
+                    </el-col>
+                    <el-col :span="12" style="margin-top:6px">
+                      <el-select v-model="card.meta.stage" size="small" :disabled="card._submitted" style="width:100%">
+                        <el-option v-for="s in meta.stages" :key="s" :label="s" :value="s" />
+                      </el-select>
+                    </el-col>
+                  </el-row>
+                  <div class="dc-documents">
+                    <document-references v-model="card.meta.prd_doc" label="PRD 文档" :heading="true"
+                                         :base="integrations?.zentao_base_url" :disabled="card._submitted"></document-references>
+                    <document-references v-model="card.meta.design_doc" label="研发设计文档" :heading="true"
+                                         :base="integrations?.zentao_base_url" :disabled="card._submitted"></document-references>
+                  </div>
+                  <div v-if="!card._submitted" class="dc-doc-hint">每行一份，重复项自动合并。手填引用不会读取正文，禅道需求和任务请单独关联。</div>
+                </div>
+
+                <!-- 生成功能范围勾选 -->
+                <div v-if="card.scope_options && card.scope_options.length" class="dc-section">
+                  <div class="dc-label">本次测试范围（请审核，可勾选）
+                    <span class="dc-count">已选 {{ card._selectedScopes.length }} 项 · 已忽略 {{ card._ignoredScopes.length }} 项</span>
+                  </div>
+                  <el-checkbox-group v-model="card._selectedScopes" :disabled="card._submitted" class="scope-group">
+                    <div v-for="sc in card.scope_options" :key="sc" class="dc-line dc-scope">
+                      <el-checkbox :label="sc" :value="sc" :disabled="card._ignoredScopes.includes(sc) || card._submitted">{{ sc }}</el-checkbox>
+                      <decision-ignore :ignored="card._ignoredScopes.includes(sc)" :submitted="card._submitted"
+                                       :label="sc" @toggle="toggleDecisionIgnore(card, 'scope', sc)"></decision-ignore>
+                    </div>
+                  </el-checkbox-group>
+                </div>
+
+                <!-- 待确认问题选项 -->
+                <div v-if="card.questions && card.questions.length" class="dc-section">
+                  <div class="dc-label">待确认业务规则 / 决策项
+                    <span v-if="card._ignoredQuestionIds.length" class="dc-count">已忽略 {{ card._ignoredQuestionIds.length }} 项</span>
+                  </div>
+                  <div v-for="q in card.questions" :key="q.id" class="dc-q">
+                    <div class="dc-line dc-q-title" :class="{'dc-muted': card._ignoredQuestionIds.includes(q.id)}">
+                      <span>{{ q.question }} <small v-if="unresolvedQuestion(card,q.id)" class="decision-needed">待你决策</small></span>
+                      <decision-ignore :ignored="card._ignoredQuestionIds.includes(q.id)" :submitted="card._submitted"
+                                       :label="q.question" @toggle="toggleDecisionIgnore(card, 'question', q.id)"></decision-ignore>
+                    </div>
+                    <template v-if="!card._ignoredQuestionIds.includes(q.id)">
+                      <el-checkbox-group v-if="q.multi" v-model="card._answers[q.id]" :disabled="card._submitted" size="small">
+                        <el-checkbox v-for="opt in q.options" :key="opt" :label="opt" :value="opt">{{ opt }}</el-checkbox>
+                      </el-checkbox-group>
+                      <el-radio-group v-else v-model="card._answers[q.id]" :disabled="card._submitted" size="small" class="q-radios">
+                        <el-radio-button v-for="opt in q.options" :key="opt" :value="opt">{{ opt }}</el-radio-button>
+                      </el-radio-group>
+                    </template>
+                  </div>
+                </div>
+
+                <div v-if="!card._submitted" style="margin-top:8px">
+                  <div class="dc-note" v-if="card._ignoredScopes.length || card._ignoredQuestionIds.length" role="status">
+                    {{ allScopesIgnored(card) ? '已忽略全部测试范围，确认后将结束本次任务。' : '忽略项仅对本次需求生效，不生成相关测试点和用例。' }}确认前可恢复。
+                  </div>
+                  <scope-rules v-if="!assignment || assignment.sources.includes('knowledge')" :card="card" :library-id="assignment?.libraryId || libraryId" :api="api" :project="taskProject || ''"></scope-rules>
+                  <el-input v-model="card._note" @keydown.enter="$enter($event, () => submitDecisionCard(card))" size="small" placeholder="补充说明或其他要求（选填）" />
+                  <div style="margin-top:8px;text-align:right">
+                    <small v-if="needsDecision(card)" class="decision-needed" role="status">请回答或忽略待决策的问题</small>
+                    <el-button type="primary" size="small" :disabled="needsDecision(card)" :loading="chatting" @click="submitDecisionCard(card)">
+                      {{ allScopesIgnored(card) ? '确认本次不测试' : '确认范围并分析测试点' }}
+                    </el-button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 禅道需求卡：已读取文档 + 关联任务确认 -->
+              <div v-if="card.type==='zentao_story'" class="card zt-card">
+                <div class="card-title">
+                  <span>研发需求（Story）#{{ card.story.id }} {{ card.story.title }}</span>
+                  <a :href="card.story.url" target="_blank" rel="noopener">打开禅道 ↗</a>
+                </div>
+                <div class="muted">{{ [card.story.product, card.story.module, card.story.status, card.story.pri ? ('优先级 ' + card.story.pri) : ''].filter(x => x && x !== '/').join(' · ') }}</div>
+
+                <div class="dc-section">
+                  <div v-if="missingYuque(card) && activeJob?.status==='tasks'" class="zt-warn">
+                    语雀文档未读完整，已暂停分析。
+                    <el-button link type="primary" :loading="taskBusy" :disabled="busy" @click="syncYuque(card)">重试自动读取</el-button>
+                  </div>
+                  <div class="dc-label">需求与关联文档（已读取 {{ okCount(card.sources) }} / {{ card.sources.length }}）</div>
+                  <div v-for="(s, si) in card.sources" :key="'s'+si" :class="['src-row', s.status]">
+                    <span class="src-icon">{{ srcIcon(s.source_type) }}</span>
+                    <span class="src-type">{{ s.type_label }}</span>
+                    <a v-if="s.url" class="src-title" :href="s.url" target="_blank" rel="noopener" :title="s.url">{{ s.title }}</a>
+                    <span v-else class="src-title">{{ s.title }}</span>
+                    <span class="src-state">{{ s.scan_error ? '未完成' : s.status === 'ok' ? (s.files?.length && !s.chars ? '✓ 已获取附件清单' : '✓ ' + s.chars + ' 字') : (s.status === 'skipped' ? '已跳过' : '✗ 未读取') }}</span>
+                    <span v-if="s.parents?.length > 1" class="muted" :title="s.parents.join('、')">{{ s.parents.length }} 个任务共用</span>
+                    <span v-if="s.scan && s.chars" class="muted">自动读取 · {{ s.scan.blocks }} 段{{ s.scan.images ? ' · 含 '+s.scan.images+' 张图片（仅提取文字）' : '' }}</span>
+                    <el-button v-if="s.source_type==='yuque' && s.status==='failed' && activeJob?.status==='tasks'" link
+                               :disabled="busy" @click="openYuque(s,card)">手动补充</el-button>
+                    <div v-if="s.scan_error || s.message" class="src-msg">{{ s.scan_error || s.message }}</div>
+                  </div>
+                </div>
+
+                <div v-if="card.tasks.length" class="dc-section">
+                  <div class="dc-label">关联研发任务（{{ card.tasks.length }}）· 勾选需要继续读取的任务</div>
+                  <el-checkbox-group v-model="card._taskChecked" :disabled="card._phase !== 'confirm'">
+                    <div v-for="t in card.tasks" :key="t.id" class="task-row">
+                      <el-checkbox :label="t.id" :value="t.id">#{{ t.id }} {{ t.name }}</el-checkbox>
+                      <span class="muted">{{ [t.type, t.status, typeof t.assignedTo === 'string' ? t.assignedTo : (t.assignedTo?.realname || t.assignedTo?.account)].filter(Boolean).join(' · ') }}</span>
+                      <a :href="t.url" target="_blank" rel="noopener">↗</a>
+                    </div>
+                  </el-checkbox-group>
+                  <div v-if="card._phase === 'confirm' || card._phase === 'reading'" class="zt-actions">
+                    <el-button size="small" :disabled="busy || missingYuque(card)" @click="skipZentaoTasks(card)">跳过，仅用需求分析</el-button>
+                    <el-button size="small" type="primary" :loading="card._phase === 'reading'"
+                               :disabled="!card._taskChecked.length || busy || missingYuque(card)" @click="confirmZentaoTasks(card)">
+                      确认读取关联任务（{{ card._taskChecked.length }}）
+                    </el-button>
+                  </div>
+                  <template v-if="card.taskSources.length">
+                    <div class="dc-label" style="margin-top:8px">任务描述与设计文档（已读取 {{ okCount(card.taskSources) }} / {{ card.taskSources.length }}）</div>
+                    <div v-for="(s, si) in card.taskSources" :key="'t'+si" :class="['src-row', s.status]">
+                      <span class="src-icon">{{ srcIcon(s.source_type) }}</span>
+                      <span class="src-type">{{ s.type_label }}</span>
+                      <a v-if="s.url" class="src-title" :href="s.url" target="_blank" rel="noopener" :title="s.url">{{ s.title }}</a>
+                      <span class="src-state">{{ s.scan_error ? '未完成' : s.status === 'ok' ? (s.files?.length && !s.chars ? '✓ 已获取附件清单' : '✓ ' + s.chars + ' 字') : (s.status === 'skipped' ? '已跳过' : '✗ 未读取') }}</span>
+                      <span v-if="s.parents?.length > 1" class="muted" :title="s.parents.join('、')">{{ s.parents.length }} 个任务共用</span>
+                    <span v-if="s.scan && s.chars" class="muted">自动读取 · {{ s.scan.blocks }} 段{{ s.scan.images ? ' · 含 '+s.scan.images+' 张图片（仅提取文字）' : '' }}</span>
+                    <el-button v-if="s.source_type==='yuque' && s.status==='failed' && activeJob?.status==='tasks'" link
+                               :disabled="busy" @click="openYuque(s,card)">手动补充</el-button>
+                    <div v-if="s.scan_error || s.message" class="src-msg">{{ s.scan_error || s.message }}</div>
+                    </div>
+                  </template>
+                </div>
+                <el-tag v-if="activeJob && activeJob.status!=='tasks'" size="small" type="success">已交给小卡分析</el-tag>
+              </div>
+
+              <section v-if="['zentao_story','document_review'].includes(card.type) && fileGroups(card).length"
+                       class="card file-review" aria-label="附件处理" :id="'review-files-'+card.job_id">
+                <div class="card-title">
+                  <span>附件处理</span>
+                  <span class="muted">{{ hasPending(card) ? pendingDownloads(card).length + ' 份待处理' : '已处理' }}</span>
+                </div>
+                <div v-for="src in fileGroups(card)" :key="src.url" class="review-group">
+                  <div class="review-source">
+                    <span>{{ src.source_type === 'yuque' ? '语雀' : '禅道' }} · {{ src.title }}</span>
+                    <a v-if="src.source_type==='yuque' && yuqueLink(src.url)" :href="yuqueLink(src.url)"
+                       target="_blank" rel="noopener noreferrer">打开语雀原文 ↗</a>
+                  </div>
+                  <p v-if="src.source_type==='yuque' && src.files.some(openFile)" class="review-notice" role="note">
+                    暂不支持自动下载语雀附件。如需使用，请打开语雀原文自行下载，再点击对应文件旁的「上传附件」。不需要的附件可跳过。
+                  </p>
+                  <div v-for="f in src.files" :key="f.key" class="review-row">
+                    <label class="review-name">
+                      <input v-if="src.source_type!=='yuque' && openFile(f)" type="checkbox" v-model="f.checked" :disabled="busy || !!f.blocked">
+                      <span>{{ f.name }}</span>
+                    </label>
+                    <span class="review-size" :class="{large:!f.bytes || f.bytes >= 10000000}">{{ f.size || '大小未知' }}</span>
+                    <span v-if="!openFile(f)" :class="f.status==='ok' ? 'src-state' : 'muted'">{{ f.status === 'ok' ? '已解析 ' + f.chars + ' 字' : '已跳过' }}</span>
+                    <template v-else-if="src.source_type==='yuque' && activeJob?.status==='tasks' && !f.blocked">
+                      <input hidden type="file" :accept="'.'+f.name.split('.').pop()" @change="uploadYuqueFile(card,f,$event)">
+                      <el-button size="small" type="primary" plain :aria-label="'上传附件 · '+f.name"
+                                 :loading="uploadingKey===f.key" :disabled="busy"
+                                 @click="$event.currentTarget.previousElementSibling.click()">{{ uploadingKey===f.key ? '正在解析' : '上传附件' }}</el-button>
+                    </template>
+                    <span v-if="openFile(f) && (f.blocked || (src.source_type==='yuque' ? f.uploadError : f.message))" class="review-error" role="alert">
+                      {{ f.blocked || (src.source_type==='yuque' ? f.uploadError : f.message) }}
+                    </span>
+                  </div>
+                </div>
+                <div v-if="activeJob?.status==='tasks' && hasPending(card)" class="zt-actions">
+                  <span v-if="zentaoFiles(card).length" class="review-total">禅道附件已选 {{ pickedFiles(card).length }} 份{{ selectedSize(card) }}</span>
+                  <el-button :disabled="busy || !!pickedFiles(card).length" @click="reviewFiles(card,'skip')">{{ fileGroups(card).some(s=>s.files.some(f=>f.status==='ok')) ? '跳过剩余' : '全部跳过' }}</el-button>
+                  <el-button v-if="zentaoFiles(card).length" type="primary" :loading="processingFiles" :disabled="busy || !pickedFiles(card).length" @click="reviewFiles(card)">下载并解析所选禅道附件</el-button>
+                </div>
+              </section>
+
+              <section v-if="card.type==='zentao_story' && canSupplement" class="card material-review">
+                <h3>确认本次分析资料 · Story #{{ card.story.id }}</h3>
+                <p class="muted">请核对本次分析使用的需求、关联任务和文档。</p>
+                <div v-for="source in [...(card.sources||[]),...(card.taskSources||[])]" :key="source.url||source.title" style="margin:6px 0">{{source.title||source.url}} <el-tag size="small" :type="source.status==='ok' && !source.scan_error?'success':'warning'">{{source.scan_error || source.status!=='ok' ? '未读完整' : source.files?.length && !source.chars ? '已获取附件清单' : '已读取'}}</el-tag></div>
+                <div class="material-optional">补充资料 <span>选填</span></div>
+                <div class="ai-source-options" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">
+                  <div><el-button :disabled="busy" @click="triggerChatUpload('prd')">补充需求资料</el-button><p class="muted">上传 PRD、原型或需求说明</p></div>
+                  <div><el-button :disabled="busy" @click="triggerChatUpload('image')">补充 UI 截图</el-button><p class="muted">支持拖入或粘贴截图</p></div>
+                  <div><el-button :disabled="busy" @click="triggerChatUpload('design')">补充研发设计</el-button><p class="muted">上传接口、流程、数据设计</p></div>
+                </div>
+                <div style="display:flex;gap:8px;margin:12px 0"><el-input v-model="card._materialLink" @keydown.enter="$enter($event, () => readSupplementLink(card))" :disabled="busy" clearable placeholder="语雀或飞书文档链接（选填）"/><el-button :disabled="busy || !card._materialLink?.trim()" @click="readSupplementLink(card)">读取补充资料</el-button></div>
+                <div v-for="(file,i) in pendingFiles" :key="file.id" style="margin:6px 0">
+                  {{kindText(file.kind)}} · {{file.filename}}
+                  <el-button link type="danger" :disabled="busy" @click="pendingFiles.splice(i,1)">移除</el-button>
+                </div>
+                <el-input v-model="chatInput" :disabled="busy" type="textarea" @keydown.enter="$enter($event, () => confirmMaterials(card))" :autosize="{minRows:2,maxRows:5}" placeholder="补充本次禅道需求的测试要求（选填，Enter 分析，Shift + Enter 换行）" />
+                <div class="material-status" role="status" :class="{'needs-action': !!materialBlocker(card) || !!card._reviewError}">
+                  <span v-if="materialBlocker(card)">{{ materialBlocker(card) }}</span>
+                  <span v-else-if="card._reviewError">{{ card._reviewError }}</span>
+                  <span v-else-if="hasPending(card)">还有 {{ pendingDownloads(card).length }} 份附件未处理。可在下一步确认跳过，只用现有资料分析。</span>
+                  <span v-else>可直接使用现有资料分析。缺少依据的规则会列为待确认项。</span>
+                  <el-button v-if="hasPending(card)" link type="primary" @click="showReviewFiles(card)">查看附件</el-button>
+                </div>
+                <el-button type="primary" :disabled="busy || !!materialBlocker(card)" @click="confirmMaterials(card)">
+                  {{ hasPending(card) ? '使用现有资料，分析测试范围' : '资料准备完成，分析测试范围' }}
+                </el-button>
+              </section>
+
+              <!-- 本次引用清单 -->
+              <div v-if="card.type==='references'" class="card ref-card">
+                <div class="card-title"><span>本次生成引用的任务与文档（{{ card.items.length }}）</span></div>
+                <div v-for="r in card.items" :key="r.attachment_id" class="src-row ok">
+                  <span class="src-icon">{{ srcIcon(r.source_type) }}</span>
+                  <span class="src-type">{{ r.type_label }}</span>
+                  <a v-if="r.url" class="src-title" :href="r.url" target="_blank" rel="noopener" :title="r.url">{{ r.title }}</a>
+                  <span v-else class="src-title">{{ r.title }}</span>
+                  <span class="src-state">{{ r.chars }} 字</span>
+                </div>
+              </div>
+
+              <!-- 已有用例卡 -->
+              <div v-if="card.type==='case_list'" class="card">
+                <div class="card-title">相关已有用例 {{ card.items.length }} 条</div>
+                <div class="case-item" v-for="it in card.items" :key="it.id" @click="openCase(it.id)">
+                  <span :class="'pri p'+it.priority">{{ it.priority }}</span>
+                  <span class="cid">#{{ it.id }}</span><span class="ctitle">{{ it.title }}</span>
+                  <div class="cmeta">{{ it.module_path }}</div>
+                </div>
+              </div>
+
+              <coverage-review v-if="card.type==='coverage'" :card="card" :busy="busy" :label="coverageLabel" :historical="card!==latestCoverage"
+                @refresh="refreshMatrix" @refine="refineMatrix" @pause="pauseMatrix" @submit="confirmCoverage" @open="openCase"><auto-decisions :card="card"></auto-decisions></coverage-review>
+              <!-- 批量用例草稿卡 -->
+              <div v-if="card.type==='case_drafts'" class="card">
+                <draft-review v-if="card.self_review" :card="card" :busy="busy" @ack="acknowledgeReview"></draft-review>
+                <div class="card-title">
+                  <span>生成用例草稿 {{ card.items.length }} 条</span>
+                  <span>
+                    <el-button size="small" type="primary" link
+                               @click="acceptDrafts(card.items.filter(d => !d._state && d._checked), card.attachment_ids)"
+                               :disabled="busy || reviewRequired(card) || !card.items.some(d => !d._state && d._checked)">
+                      采纳已勾选 ({{ card.items.filter(d => !d._state && d._checked).length }})
+                    </el-button>
+                    <el-button size="small" type="primary" link
+                               :disabled="busy || reviewRequired(card) || !card.items.some(d => !d._state)" @click="acceptDrafts(card.items.filter(d => !d._state), card.attachment_ids)">
+                      全部采纳
+                    </el-button>
+                  </span>
+                </div>
+                <div v-for="d in card.items" :key="d.draft_id" :class="['draft', d._state]">
+                  <div class="draft-head">
+                    <span v-if="d.point_ids?.length" class="muted">{{ d.point_ids.join(' · ') }}</span>
+                    <el-checkbox v-if="!d._state" v-model="d._checked" @click.stop style="margin-right:2px" />
+                    <span :class="'pri p'+d.priority" @click="d._open = !d._open">{{ d.priority }}</span>
+                    <span class="ctitle" style="flex:1" @click="d._open = !d._open">{{ d.title }}</span>
+                    <el-tag v-if="d.case_deleted" size="small" type="info">用例已删除</el-tag>
+                    <el-tag v-else-if="d._state==='accepted'" size="small" type="success">已入库</el-tag>
+                    <a v-if="d.accepted_case_id && !d.case_deleted" @click="openCase(d.accepted_case_id)">#{{ d.accepted_case_id }}</a>
+                    <el-tag v-if="d._state==='discarded'" size="small" type="info">已丢弃</el-tag>
+                  </div>
+                  <div class="cmeta">
+                    {{ formatHierarchy(d) || '未指定菜单' }} · {{ d.case_type }} · {{ d.stage || '功能测试阶段' }}
+                    <span v-if="d.version"> · {{ d.version }}</span>
+                    <span v-if="d.requirement_ids"> · {{ d.requirement_ids }}</span>
+                  </div>
+                  <div v-if="d.quality?.length" class="cr-warning">
+                    <details><summary>质量提示 {{d.quality.length}} 项 · {{d.quality[0]}}</summary>
+                      <div v-for="msg in d.quality.slice(1)">{{msg}}</div>
+                    </details>
+                  </div>
+                  <div v-if="d.bug_ids" class="cr-hint">线上漏测 · {{d.bug_ids}}</div>
+                  <div v-for="s in citations(d)" class="cr-meta">产品依据 · <a :href="s.url" target="_blank" rel="noopener noreferrer">{{s.title}} / {{s.location}} · R{{s.revision}}</a></div>
+                  <div v-if="d.similar && d.similar.length" class="dup">⚠ 相似已有用例：
+                    <a v-for="s in d.similar" :key="s.id" @click="openCase(s.id)">#{{ s.id }} {{ s.title }} · {{s.reason}}</a>
+                  </div>
+                  <div v-if="d._open" class="draft-body">
+                    <div v-if="d.precondition"><b>前置条件：</b>{{ d.precondition }}</div>
+                    <div v-if="d.keywords"><b>关键字：</b>{{ d.keywords }}</div>
+                    <ol><li v-for="(s, si) in d.steps" :key="si">{{ s.step }}<div class="exp">预期：{{ s.expected }}</div></li></ol>
+                  </div>
+                  <div v-if="!d._state" class="draft-ops">
+                    <el-button size="small" type="primary" :disabled="busy || reviewRequired(card)" @click="acceptDrafts([d], card.attachment_ids)">采纳</el-button>
+                    <el-button size="small" :disabled="busy" @click="editDraft(d, card.attachment_ids)">编辑后采纳</el-button>
+                    <el-button size="small" link @click="d._open = !d._open">{{ d._open ? '收起步骤' : '查看步骤' }}</el-button>
+                    <el-button size="small" text :disabled="busy" @click="discardDraft(d)">丢弃</el-button>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <input ref="chatFileInput" type="file" multiple hidden
+               accept=".docx,.pdf,.md,.txt,.xlsx,.csv,.png,.jpg,.jpeg,.webp" @change="onChatFilesSelected" />
+        <div class="ai-footer" v-if="activeJob?.status!=='tasks'">
+          <div class="ai-input">
+            <el-input v-model="chatInput" :disabled="ztLoading" type="textarea" :autosize="{minRows:2,maxRows:6}"
+                      :placeholder="jobId ? '针对当前任务提问，或输入新的禅道需求链接或指令' : '输入禅道需求链接、测试指令，或提问和查询已有用例'"
+                      enterkeyhint="send" @keydown.enter="$enter($event, sendChat)" />
+            <el-button type="primary" :disabled="busy || !!ztUrl.trim() || !chatInput.trim()" :loading="chatting" @click="sendChat">{{ chatSource?.kind==='story' ? '读取需求' : chatSource?.kind==='bug' ? '核对缺陷' : '提问' }}</el-button>
+          </div>
+        </div>
+      </el-aside>
+      <split-pane name="overview" label="本次分析" right v-if="workspace==='analysis' && jobId && !matrixMode">
+        <aside class="overview">
+          <h2>本次分析</h2>
+          <strong>{{ activeJob?.title }}</strong>
+          <p>{{ activeJob?.worker_name ? activeJob.worker_name+' · ' : '' }}{{ statusLabels[activeJob?.status] }}</p>
+          <div v-if="latestCoverage">
+            <h2>测试点正式覆盖率</h2>
+            <strong>{{matrixStats.formal}} / {{matrixStats.total}}（{{matrixStats.percent}}%）</strong>
+            <el-progress :show-text="false" :percentage="matrixStats.percent" />
+            <small>已入库或已复用的测试点 / 范围内测试点</small>
+            <button class="cm-stat" v-for="g in matrixStats.groups" :key="g.name" @click="showMatrix(g.name)">{{g.name}} <b>{{g.count}}</b></button>
+            <el-button link type="primary" @click="showMatrix()">查看覆盖矩阵</el-button>
+            <br>
+            <small>统计测试设计，未计执行结果</small>
+          </div>
+          <div v-if="allDrafts.length">
+            <h2>用例审核</h2>
+            <p>待审核 <b>{{ allDrafts.filter(d => !d._state).length }}</b></p>
+            <p>已入库 <b>{{ allDrafts.filter(d => d._state==='accepted' && !d.case_deleted).length }}</b></p>
+            <p>已丢弃 <b>{{ allDrafts.filter(d => d._state==='discarded').length }}</b></p>
+          </div>
+        </aside>
+      </split-pane>
+      </el-container>
+    </div>
+
+    <!-- 用例新建/编辑抽屉（完整覆盖 10 项关键信息） -->
+    <el-dialog v-model="removal.open" :title="removal.job?'删除分析任务':'删除用例'" width="min(94vw,540px)"
+               append-to-body destroy-on-close :close-on-click-modal="false" :show-close="!removal.saving" :close-on-press-escape="!removal.saving">
+      <template v-if="removal.job">
+        <p><strong>{{removal.job.title}}</strong> · {{fmt(removal.job.updated_at)}}</p>
+        <el-alert type="error" show-icon :closable="false" title="任务、对话、草稿和覆盖矩阵将永久删除，不支持恢复。"/>
+        <el-checkbox v-model="removal.include" :disabled="!removal.rows.length || removal.saving">同时删除本任务生成并入库的 {{removal.rows.length}} 条用例</el-checkbox>
+        <p class="muted">默认保留正式用例。手动创建和仅复用的历史用例不受影响。</p>
+      </template>
+      <template v-if="removal.include">
+        <p>将删除 {{removal.rows.length}} 条用例，可在「操作日志 → 明细与恢复」中恢复。</p>
+        <div class="removal-list"><div v-for="r in removal.rows" :key="r.id">#{{r.id}} · R{{r.revision}}　{{r.title}}</div></div>
+        <p>删除理由（必填）</p>
+        <el-input v-model="removal.reason" aria-label="删除理由" type="textarea" maxlength="200" show-word-limit
+                  :disabled="removal.saving" placeholder="例如客户取消需求、用例重复或生成内容有误" />
+      </template>
+      <template #footer>
+        <el-button :disabled="removal.saving" @click="removal.open=false">取消</el-button>
+        <el-button type="danger" :loading="removal.saving" :disabled="removal.include && !removal.reason.trim()" @click="confirmRemoval">下一步确认</el-button>
+      </template>
+    </el-dialog>
+    <el-drawer v-model="logs.open" title="操作日志" size="min(100%, 960px)" destroy-on-close>
+      <div class="audit-toolbar">
+        <el-input v-model="logs.q" maxlength="128" clearable placeholder="搜索账号、操作、用例编号或标题" @keydown.enter="$enter($event, () => !logs.loading && loadLogs())" @clear="loadLogs()" />
+        <el-button type="primary" @click="loadLogs()">查询</el-button>
+        <span class="muted">{{ user.role==='admin' ? '全部账号' : '仅我的操作' }}</span>
+      </div>
+      <el-popover trigger="click" placement="bottom-end" :width="480"><template #reference><el-button size="small" style="margin-bottom:8px">自定义列</el-button></template><p>勾选显示字段，左右拖动调整顺序</p><div style="display:flex;flex-wrap:wrap;gap:8px"><div v-for="col in listLayouts.list0" :key="col.key" draggable="true" @dragstart="listDrag=col.key" @dragover.prevent @drop.prevent="listMove('list0',col.key)" style="border:1px solid #ddd;padding:6px;cursor:grab"><el-checkbox v-model="col.visible" @change="listSave">{{col.label}}</el-checkbox><el-button size="small" @click="freezeListColumns('list0',col.key,!isFreezeBoundary(listLayouts.list0,col.key))">{{ isFreezeBoundary(listLayouts.list0,col.key) ? '解冻' : '冻结至此列' }}</el-button><el-button size="small" @click="freezeListColumns('list0','',false)">取消冻结</el-button></div></div><el-button link @click="listReset('list0')">恢复默认</el-button></el-popover><el-table border @header-dragend="(width,old,column)=>saveColumnWidth('list0',width,column)" :data="logs.items" v-loading="logs.loading" empty-text="暂无操作记录" stripe>
+        <template v-for="col in listVisible('list0')" :key="col.key"><el-table-column v-if="col.key==='0'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'created_at')" label="操作时间" :fixed="col.fixed || false" :width="col.width || 170" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list0',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template><template #default="{row}">{{ row.created_at.replace('T',' ').slice(0,19) }}</template></el-table-column><el-table-column v-if="col.key==='1'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'actor')" prop="actor" label="账号" :fixed="col.fixed || false" :width="col.width || 105" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list0',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='2'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'action')" prop="action" label="操作" :fixed="col.fixed || false" :width="col.width || 124" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list0',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='3'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'target')" prop="target" label="对象" :fixed="col.fixed || false" :width="col.width || 180" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list0',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='4'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'detail')" prop="detail" label="变更说明" :fixed="col.fixed || false" :width="col.width || 180" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list0',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='5'" :key="col.key" label="操作明细" :fixed="col.fixed || false" :width="col.width || 132" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list0',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template>
+          <template #default="{row}">
+            <el-button v-if="row.batch" link type="primary" @click="inspectBatch(row)">{{ row.undone ? '已回退 · 明细' : row.action==='删除用例' ? '明细与恢复' : '明细与回退' }}</el-button>
+          </template>
+        </el-table-column></template></el-table>
+      <el-pagination class="pager" :current-page="logs.page" :total="logs.total" :page-size="20"
+                     layout="total, prev, pager, next" @current-change="loadLogs" />
+    </el-drawer>
+    <el-dialog v-model="systemParameters.open" title="系统参数配置" width="min(96vw,1000px)" append-to-body :close-on-click-modal="false">
+      <p class="muted">管理系统运行参数。目前共 {{ systemParameters.rows.length }} 项。</p>
+      <el-popover trigger="click" placement="bottom-end" :width="480"><template #reference><el-button size="small" style="margin-bottom:8px">自定义列</el-button></template><p>勾选显示字段，左右拖动调整顺序</p><div style="display:flex;flex-wrap:wrap;gap:8px"><div v-for="col in listLayouts.list1" :key="col.key" draggable="true" @dragstart="listDrag=col.key" @dragover.prevent @drop.prevent="listMove('list1',col.key)" style="border:1px solid #ddd;padding:6px;cursor:grab"><el-checkbox v-model="col.visible" @change="listSave">{{col.label}}</el-checkbox><el-button size="small" @click="freezeListColumns('list1',col.key,!isFreezeBoundary(listLayouts.list1,col.key))">{{ isFreezeBoundary(listLayouts.list1,col.key) ? '解冻' : '冻结至此列' }}</el-button><el-button size="small" @click="freezeListColumns('list1','',false)">取消冻结</el-button></div></div><el-button link @click="listReset('list1')">恢复默认</el-button></el-popover><el-table border @header-dragend="(width,old,column)=>saveColumnWidth('list1',width,column)" :data="systemParameters.rows" v-loading="systemParameters.loading" style="width:100%">
+        <template v-for="col in listVisible('list1')" :key="col.key"><el-table-column v-if="col.key==='0'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'name')" label="参数名称" :fixed="col.fixed || false" :width="col.width || 190" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list1',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template>
+          <template #default="{row}"><strong>{{ row.name }}</strong><div class="muted">{{ row.key }}</div></template>
+        </el-table-column><el-table-column v-if="col.key==='1'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'description')" prop="description" label="说明" :fixed="col.fixed || false" :width="col.width || 250" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list1',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='2'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'current')" label="当前值" :fixed="col.fixed || false" :width="col.width || 95" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list1',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template><template #default="{row}">{{ row.current }} {{ row.unit }}</template></el-table-column><el-table-column v-if="col.key==='3'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'value')" label="设置值" :fixed="col.fixed || false" :width="col.width || 190" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list1',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template>
+          <template #default="{row}"><el-input-number v-model="row.value" :min="1" :max="1024" :precision="0" :disabled="systemParameters.saving" style="width:135px"></el-input-number> {{ row.unit }}</template>
+        </el-table-column><el-table-column v-if="col.key==='4'" :key="col.key" label="操作" :fixed="col.fixed || false" :width="col.width || 85" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list1',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template><template #default="{row}"><el-button type="primary" :loading="systemParameters.saving" :disabled="row.value===row.current" @click="saveSystemParameter(row)">保存</el-button></template></el-table-column></template></el-table>
+      <template #footer><el-button @click="systemParameters.open=false">关闭</el-button></template>
+    </el-dialog>
+
+    <el-dialog v-model="moving.open" :title="moving.node ? '移动目录' : '批量移动用例'" class="catalog-move"
+               width="min(94vw, 540px)" top="6vh" append-to-body destroy-on-close :close-on-click-modal="false">
+      <template v-if="moving.node">
+        <div>原目录 <strong>{{ pathFor(moving.node.id) }}</strong></div>
+        <p class="muted">下级目录将一起移动，包含 {{ moving.node.count }} 条未废弃用例。请选择新的上级目录。</p>
+        <el-button v-if="moving.node.parent_id" @click="moving.id=0; moveTree?.setCurrentKey(null)" size="small">移到顶层</el-button>
+      </template>
+      <div v-else class="catalog-move-head">
+        <strong>已选 {{ moving.rows.length }} 条用例</strong>
+        <el-button type="primary" link @click="moving.manual=!moving.manual; moving.id=null; moving.text=''">
+          {{ moving.manual ? '从目录树选择' : '手动输入路径' }}
+        </el-button>
+      </div>
+      <template v-if="moving.manual">
+        <el-input v-model="moving.text" @keydown.enter="$enter($event, submitMove)" placeholder="产品 / 模块 / 一级菜单 / 二级菜单" clearable />
+        <p class="muted">使用 / 分隔各级名称，确认后自动创建缺少的目录。</p>
+      </template>
+      <template v-else>
+        <el-input v-model="moving.text" placeholder="搜索目标目录" clearable @input="v=>moveTree?.filter(v)" />
+        <el-tree ref="moveTree" :data="moveTargets" node-key="id" :props="{label:'name', children:'children'}"
+                 :filter-node-method="filterTreeNode" highlight-current :expand-on-click-node="false"
+                 @node-click="node=>moving.id=node.id" empty-text="没有找到匹配的目录" />
+      </template>
+      <div class="catalog-move-preview" aria-live="polite">
+        <strong>{{ movePath ? '移动后 ' + movePath : '请选择目标目录' }}</strong>
+        <div v-if="movePath && !moving.node">移动 {{ moveRows.length }} 条，已在目标目录跳过 {{ moving.rows.length - moveRows.length }} 条</div>
+        <div v-if="moving.node && movePath===pathFor(moving.node.id)">目录位置未变化</div>
+      </div>
+      <details v-if="!moving.node && movePath && moveRows.length">
+        <summary>查看受影响的用例及原目录</summary>
+        <div v-for="row in moveRows" :key="row.id">#{{ row.id }} {{ row.title }} · {{ row.module_path || '未分类' }}</div>
+      </details>
+      <template #footer>
+        <el-button @click="moving.open=false" :disabled="moving.busy">取消</el-button>
+        <el-button type="primary" :loading="moving.busy" @click="submitMove"
+                   :disabled="!movePath || (moving.node ? pathFor(moving.node.id)===movePath : !moveRows.length)">核对移动</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog v-model="batchScope.open" :title="batchScope.title" width="min(94vw, 480px)" append-to-body>
+      <p>已选 {{ selected.length }} 条用例</p>
+      <el-select v-model="batchScope.values" multiple filterable :allow-create="batchScope.key!=='remove_tags'"
+                 default-first-option clearable :placeholder="batchScope.key==='projects' ? '选择或输入客户/项目' : '选择标签'"
+                 style="width:100%">
+        <el-option v-if="batchScope.key==='projects'" value="*" label="标准通用" />
+        <el-option v-for="value in batchScope.key==='projects' ? scopeCatalog.projects : scopeCatalog.tags"
+                   :key="value" :value="value" :label="value" />
+      </el-select>
+      <p v-if="batchScope.key==='projects'" class="muted">将替换适用项目。标准通用适用于所有项目，请单独选择。</p>
+      <template #footer>
+        <el-button @click="batchScope.open=false">取消</el-button>
+        <el-button type="primary" :disabled="!batchScope.values.length" @click="submitScope">核对修改</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog v-model="batchView.open" title="操作明细与回退" width="min(96vw,1080px)" append-to-body>
+      <template v-if="batchView.row">
+        <p>#{{ batchView.row.id }} · {{ fmt(batchView.row.created_at) }} · {{ batchView.row.actor }} · {{ batchView.row.target }}</p>
+        <el-alert v-if="conflictItems.length" type="warning" show-icon :closable="false"
+                  :title="`发现 ${conflictItems.length} 条冲突，相关字段已修改或用例已删除。可跳过冲突，回退其余 ${readyItems.length} 条。`" />
+        <el-popover trigger="click" placement="bottom-end" :width="480"><template #reference><el-button size="small" style="margin-bottom:8px">自定义列</el-button></template><p>勾选显示字段，左右拖动调整顺序</p><div style="display:flex;flex-wrap:wrap;gap:8px"><div v-for="col in listLayouts.list2" :key="col.key" draggable="true" @dragstart="listDrag=col.key" @dragover.prevent @drop.prevent="listMove('list2',col.key)" style="border:1px solid #ddd;padding:6px;cursor:grab"><el-checkbox v-model="col.visible" @change="listSave">{{col.label}}</el-checkbox><el-button size="small" @click="freezeListColumns('list2',col.key,!isFreezeBoundary(listLayouts.list2,col.key))">{{ isFreezeBoundary(listLayouts.list2,col.key) ? '解冻' : '冻结至此列' }}</el-button><el-button size="small" @click="freezeListColumns('list2','',false)">取消冻结</el-button></div></div><el-button link @click="listReset('list2')">恢复默认</el-button></el-popover><el-table border @header-dragend="(width,old,column)=>saveColumnWidth('list2',width,column)" :data="batchView.items" max-height="46vh" stripe>
+          <template v-for="col in listVisible('list2')" :key="col.key"><el-table-column v-if="col.key==='0'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'id')" prop="id" label="ID" :fixed="col.fixed || false" :width="col.width || 80" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list2',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='1'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'title')" prop="title" label="用例标题" :fixed="col.fixed || false" :width="col.width || 185" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list2',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='2'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'before')" prop="before" label="修改前" :fixed="col.fixed || false" :width="col.width || 145" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list2',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='3'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'after')" prop="after" label="修改后" :fixed="col.fixed || false" :width="col.width || 145" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list2',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='4'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'current')" prop="current" label="当前值" :fixed="col.fixed || false" :width="col.width || 145" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list2',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='5'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'state')" label="状态" :fixed="col.fixed || false" :width="col.width || 94" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list2',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template>
+            <template #default="{row}"><el-tag :type="row.state==='conflict'?'danger':row.state==='ready'?'success':'info'">{{ ({ready:'可回退',conflict:'冲突',undone:'已回退'})[row.state] }}</el-tag></template>
+          </el-table-column><el-table-column v-if="col.key==='6'" :key="col.key" label="单条操作" :fixed="col.fixed || false" :width="col.width || 110" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list2',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template>
+            <template #default="{row}"><el-button v-if="row.state==='ready'" link type="primary" :disabled="batchView.busy" @click="undoBatch(row)">回退此条</el-button></template>
+          </el-table-column></template></el-table>
+        <p class="muted">回退保留其他字段的后续编辑。要撤销回退，请打开对应回退记录的明细。</p>
+      </template>
+      <template #footer>
+        <el-button @click="batchView.open=false">关闭</el-button>
+        <el-button v-if="readyItems.length" type="primary" :loading="batchView.busy" @click="undoBatch()">{{ conflictItems.length ? '跳过冲突，回退 '+readyItems.length+' 条' : readyItems.length===batchView.items.length ? '回退本次操作' : '回退剩余 '+readyItems.length+' 条' }}</el-button>
+      </template>
+    </el-dialog>
+    <el-drawer v-model="editorOpen" :title="editing.id ? ('编辑用例 #' + editing.id) : (pendingDraft ? '编辑草稿' : '创建用例')" size="min(100%, 1024px)" destroy-on-close>
+      <div @paste="onEditorPaste">
+      <draft-review v-if="pendingDraft && draftCard?.self_review" :card="draftCard" :busy="busy" @ack="acknowledgeReview"></draft-review>
+      <el-tabs v-model="editorTab">
+        <el-tab-pane label="用例信息" name="case">
+          <el-form label-width="102px" class="case-form" @submit.prevent>
+            <!-- 1. 产品 - 模块 - 一级菜单 - 二级菜单 -->
+            <el-form-item label="归属菜单">
+              <el-row :gutter="8" style="width:100%">
+                <el-col :xs="12" :md="6">
+                  <el-select v-model="editing.product" filterable allow-create default-first-option clearable
+                             placeholder="1. 产品" style="width:100%" @change="onEditHierarchyChange(0)">
+                    <el-option v-for="o in levelOptions(editing, 0)" :key="o" :label="o" :value="o" />
+                  </el-select>
+                </el-col>
+                <el-col :xs="12" :md="6">
+                  <el-select v-model="editing.module_name" filterable allow-create default-first-option clearable
+                             placeholder="2. 模块" style="width:100%" @change="onEditHierarchyChange(1)">
+                    <el-option v-for="o in levelOptions(editing, 1)" :key="o" :label="o" :value="o" />
+                  </el-select>
+                </el-col>
+                <el-col :xs="12" :md="6">
+                  <el-select v-model="editing.menu_l1" filterable allow-create default-first-option clearable
+                             placeholder="3. 一级菜单" style="width:100%" @change="onEditHierarchyChange(2)">
+                    <el-option v-for="o in levelOptions(editing, 2)" :key="o" :label="o" :value="o" />
+                  </el-select>
+                </el-col>
+                <el-col :xs="12" :md="6">
+                  <el-select v-model="editing.menu_l2" filterable allow-create default-first-option clearable
+                             placeholder="4. 二级菜单" style="width:100%">
+                    <el-option v-for="o in levelOptions(editing, 3)" :key="o" :label="o" :value="o" />
+                  </el-select>
+                </el-col>
+              </el-row>
+              <div class="muted" style="margin-top:2px">可直接从下拉选择已有节点，也可直接输入新模块/菜单名称保存时自动建树</div>
+            </el-form-item>
+
+            <el-row :gutter="14">
+              <el-col :xs="24" :md="12"><el-form-item label="适用项目">
+                <el-select v-model="editing.projects" multiple filterable allow-create default-first-option clearable
+                           placeholder="待归类 · 选择或输入客户/项目" style="width:100%" @change="checkSimilar">
+                  <el-option value="*" label="标准通用" />
+                  <el-option v-for="name in scopeCatalog.projects" :key="name" :value="name" :label="name" />
+                </el-select>
+                <span class="muted">可多选。输入“客户/项目”后回车新增。标准通用适用于所有项目。</span>
+              </el-form-item></el-col>
+              <el-col :xs="24" :md="12"><el-form-item label="标签">
+                <el-select v-model="editing.tags" multiple filterable allow-create default-first-option clearable
+                           placeholder="选择标签或输入后回车" style="width:100%">
+                  <el-option v-for="name in scopeCatalog.tags" :key="name" :value="name" :label="name" />
+                </el-select>
+              </el-form-item></el-col>
+            </el-row>
+            <!-- 3/4/5/8. 用例类型、适用阶段、优先级、版本、状态 -->
+            <el-row :gutter="14">
+              <el-col :xs="24" :sm="12" :lg="6"><el-form-item label="用例类型" required>
+                <el-select v-model="editing.case_type" style="width:100%"><el-option v-for="t in meta.case_types" :key="t" :label="t" :value="t" /></el-select>
+              </el-form-item></el-col>
+              <el-col :xs="24" :sm="12" :lg="6"><el-form-item label="优先级" required>
+                <el-select v-model="editing.priority" style="width:100%"><el-option v-for="p in [1,2,3,4]" :key="p" :label="'P'+p" :value="p" /></el-select>
+              </el-form-item></el-col>
+              <el-col :xs="24" :sm="12" :lg="6"><el-form-item label="版本">
+                <el-input v-model="editing.version" @keydown.enter="$enter($event, saveCase)" placeholder="如 v3.2" />
+              </el-form-item></el-col>
+              <el-col :xs="24" :sm="12" :lg="6"><el-form-item label="状态">
+                <el-select v-model="editing.status" style="width:100%"><el-option v-for="(v,k) in meta.statuses" :key="k" :label="v" :value="k" /></el-select>
+              </el-form-item></el-col>
+              <el-col :span="24"><el-form-item label="适用阶段">
+                <el-select v-model="editingStages" multiple placeholder="可多选适用阶段" style="width:100%">
+                  <el-option v-for="s in meta.stages" :key="s" :label="s" :value="s" />
+                </el-select>
+              </el-form-item></el-col>
+            </el-row>
+
+            <el-form-item label="用例名称" required>
+              <el-input v-model="editing.title" @keydown.enter="$enter($event, saveCase)" placeholder="功能点-场景，如：次卡核销-剩余次数为0时核销" @input="checkSimilar" />
+            </el-form-item>
+            <details v-if="editorRules.length" class="trace-box">
+              <summary>参考产品规则 · {{editorRules.length}} 条</summary>
+              <section v-for="s in editorRules" :key="s.id">
+                <a :href="s.url" target="_blank" rel="noopener noreferrer">{{s.title}} · {{s.location}} · R{{s.revision}}</a>
+                <span v-if="!s.allow_ai"> · 仅供人工参考</span>
+                <div class="cr-excerpt">{{s.text}}</div>
+              </section>
+            </details>
+            <details v-if="trace.length" class="trace-box">
+              <summary>设计依据 · {{trace.length}} 个测试点</summary>
+              <section v-for="p in trace" :key="p.id">
+                <b>{{p.rule_id}} {{p.id}} {{p.action}} · {{p.point}}</b>
+                <div>{{p.source}} {{p.clarification}} {{p.gap}}</div>
+                <div v-for="r in p.references">参考 #{{r.id}} {{r.title}} · R{{r.revision}}</div>
+                <div v-for="s in p.evidence"><a v-if="s.url" :href="s.url" target="_blank" rel="noopener noreferrer">{{s.title}} · {{s.location}} · R{{s.revision}}</a>
+                  <span v-else>{{s.title}}</span><div class="cr-excerpt">{{s.text}}</div>
+                </div>
+              </section>
+            </details>
+            <div v-if="quality.length" class="cr-warning quality-scroll"><div v-for="item in quality">{{item}}</div></div>
+            <el-alert v-if="similarCases.length" type="warning" :closable="false" class="similar-alert">
+              <template #title>发现 {{ similarCases.length }} 条相似用例，请确认是否重复：</template>
+              <details v-for="s in similarCases" :key="s.id" class="cr-detail">
+                <summary>#{{s.id}} {{s.title}} · {{s.action}} · {{s.reason}}</summary>
+                <div>{{s.module_path}} {{s.precondition}}</div>
+                <div v-for="step in s.steps">{{step.step}} → {{step.expected}}</div>
+              </details>
+            </el-alert>
+
+            <!-- 2. 前置条件 -->
+            <el-form-item label="前置条件"><el-input v-model="editing.precondition" type="textarea" :rows="2" placeholder="账号角色、测试数据状态、后台配置开关等" /></el-form-item>
+
+            <!-- 7. 用例步骤 -->
+            <el-form-item label="用例步骤">
+              <div class="step-hint">在步骤或预期中粘贴截图，保存后与该步骤关联。移除关联会保留原附件。</div>
+              <table class="steps-table">
+                <thead><tr><th width="42">#</th><th>步骤</th><th>预期结果</th><th width="145">操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="(s, i) in editing.steps" :key="s.step_id" @paste.stop="onEditorPaste($event,s)">
+                    <td>{{ stepNo(i) }}</td>
+                    <td :style="{paddingLeft: (s.level * 20 + 4) + 'px'}">
+                      <el-input v-model="s.step" type="textarea" autosize />
+                      <case-step-files :step="s" :files="editing.attachments" :token="token" :busy="uploadingCase"
+                        @upload="triggerCaseUpload('auto',s)" @change="s.attachment_ids=$event" />
+                    </td>
+                    <td><el-input v-model="s.expected" type="textarea" autosize /></td>
+                    <td class="step-ops">
+                      <el-button link @click="editing.steps.splice(i+1, 0, editorStep({level:s.level}))" title="新增同级步骤">＋</el-button>
+                      <el-button link @click="s.level = (s.level + 1) % 3" title="切换子级(1 / 1.1 / 1.1.1)">⇥</el-button>
+                      <el-button link :disabled="i===0" @click="moveStep(i,-1)" title="上移步骤">↑</el-button>
+                      <el-button link :disabled="i===editing.steps.length-1" @click="moveStep(i,1)" title="下移步骤">↓</el-button>
+                      <el-button link :disabled="uploadingCase" @click="editing.steps.splice(i,1)" title="删除步骤">✕</el-button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+              <el-button link type="primary" @click="editing.steps.push(editorStep())">+ 添加步骤</el-button>
+            </el-form-item>
+
+            <!-- 6. 关键字 -->
+            <el-form-item label="关键字"><el-input v-model="editing.keywords" @keydown.enter="$enter($event, saveCase)" placeholder="多个关键字用逗号分隔" /></el-form-item>
+
+            <!-- 9. 研发需求id，prod文档，研发设计文档 -->
+            <el-row :gutter="14">
+              <el-col :xs="24" :md="12"><el-form-item label="研发需求ID">
+                <el-input v-model="editing.requirement_ids" @keydown.enter="$enter($event, saveCase)" placeholder="如 REQ-2026-108, CR-88" />
+              </el-form-item></el-col>
+              <el-col :xs="24" :md="12"><el-form-item label="关联Bug">
+                <el-input v-model="editing.bug_ids" @keydown.enter="$enter($event, saveCase)" placeholder="如 BUG-512" />
+              </el-form-item></el-col>
+              <el-col v-for="url in editing.story_urls" :key="url" :span="24">
+                <el-form-item label="研发需求（Story）"><span style="overflow-wrap:anywhere">{{url}}</span></el-form-item>
+              </el-col>
+              <el-col v-for="url in editing.task_urls" :key="url" :span="24">
+                <el-form-item label="研发任务（Task）"><span style="overflow-wrap:anywhere">{{url}}</span></el-form-item>
+              </el-col>
+              <el-col :xs="24" :md="12"><el-form-item label="PRD 文档">
+                <div class="doc-input-row">
+                  <document-references v-model="editing.prd_doc" label="PRD 文档" :base="integrations?.zentao_base_url"></document-references>
+                  <el-button @click="triggerCaseUpload('prd')">上传</el-button>
+                </div>
+              </el-form-item></el-col>
+              <el-col :xs="24" :md="12"><el-form-item label="研发设计文档">
+                <div class="doc-input-row">
+                  <document-references v-model="editing.design_doc" label="研发设计文档" :base="integrations?.zentao_base_url"></document-references>
+                  <el-button @click="triggerCaseUpload('design')">上传</el-button>
+                </div>
+              </el-form-item></el-col>
+            </el-row>
+
+            <!-- 10. 附件、图片（新建和编辑均可直接上传或粘贴截图） -->
+            <el-form-item label="图片与附件">
+              <input ref="caseFileInput" type="file" multiple style="display:none" @change="onCaseFilesSelected" />
+              <div style="width:100%">
+                <div class="upload-btns">
+                  <el-button size="small" @click="triggerCaseUpload('image')">上传图片 / UI截图</el-button>
+                  <el-button size="small" @click="triggerCaseUpload('attachment')">📎 上传附件</el-button>
+                  <span class="muted">支持粘贴截图，步骤关联的文件也会显示在这里</span>
+                </div>
+                <!-- 图片缩略图预览 -->
+                <div v-if="caseImages.length" class="img-grid">
+                  <div v-for="img in caseImages" :key="img.id" class="img-card">
+                    <a :href="'/api/attachments/' + img.id + '/file?token=' + token" target="_blank">
+                      <img :src="'/api/attachments/' + img.id + '/file?token=' + token" :alt="img.filename" />
+                    </a>
+                    <div class="img-meta">
+                      <span class="img-name" :title="img.filename">{{ img.filename }}</span>
+                      <el-button link type="danger" size="small" @click="deleteAttachment(img)">✕</el-button>
+                    </div>
+                  </div>
+                </div>
+                <!-- 文档与普通附件列表 -->
+                <div class="att" v-for="a in caseDocs" :key="a.id">
+                  <el-tag size="small" type="info">{{ kindText(a.kind, a.source_type) }}</el-tag>
+                  <a :href="'/api/attachments/' + a.id + '/file?token=' + token" target="_blank">{{ a.filename }}</a>
+                  <span class="muted">{{ (a.size/1024).toFixed(0) }}KB</span>
+                  <el-button link type="danger" @click="deleteAttachment(a)">删除</el-button>
+                </div>
+              </div>
+            </el-form-item>
+
+            <el-form-item v-if="editing.id" label="修改说明"><el-input v-model="editing.note" @keydown.enter="$enter($event, saveCase)" placeholder="可选，记录到修改历史" /></el-form-item>
+            <el-form-item>
+              <el-button type="primary" :loading="accepting || uploadingCase" :disabled="!!pendingDraft && (busy || reviewRequired(draftCard))" @click="saveCase">{{ pendingDraft ? '保存并入库' : '保存' }}</el-button>
+              <el-button @click="editorOpen=false">返回</el-button>
+              <el-tooltip v-if="editing.id" :content="meta.automation?.reason || '当前不会操作业务系统'">
+                <span class="automation-reserved" tabindex="0"><el-button disabled>自动执行（规划中）</el-button></span>
+              </el-tooltip>
+              <span v-if="editing.id" class="muted" style="margin-left:12px">来源：{{ meta.sources[editing.source] }} · 创建人：{{ editing.created_by || editing.owner || '—' }} · 更新人：{{ editing.updated_by || '—' }} · 第 {{ editing.revision }} 版</span>
+            </el-form-item>
+          </el-form>
+        </el-tab-pane>
+        <el-tab-pane v-if="editing.id" label="版本历史" name="history">
+          <div v-if="history.length" class="revision-panel">
+            <div class="revision-heading"><b>当前修订 R{{ editing.revision }}</b>
+              <span class="muted">回退会创建新修订，保留历史记录和当前附件。</span>
+            </div>
+            <div class="revision-controls">
+              <el-select v-model="leftRev" aria-label="历史版本">
+                <el-option v-for="h in history" :key="h.revision" :value="h.revision" :label="'R'+h.revision+' · '+fmt(h.changed_at)" />
+              </el-select>
+              <span>对比</span>
+              <el-select v-model="rightRev" aria-label="对比版本">
+                <el-option v-for="h in history" :key="h.revision" :value="h.revision" :label="'R'+h.revision+' · '+fmt(h.changed_at)" />
+              </el-select>
+              <el-button v-if="rightRev!==editing.revision" @click="rightRev=editing.revision">与当前版对比</el-button>
+              <el-button v-else type="primary" plain :loading="restoring" :disabled="leftRev===editing.revision || !differences.length"
+                         @click="restoreRevision">回退到 R{{ leftRev }}</el-button>
+            </div>
+            <table v-if="differences.length" class="revision-diff">
+              <thead><tr><th>变更字段</th><th>R{{ leftRev }}</th><th>R{{ rightRev }}</th></tr></thead>
+              <tbody><tr v-for="d in differences" :key="d.label">
+                <th>{{ d.label }}</th><td>{{ d.old ?? '—' }}</td><td>{{ d.current ?? '—' }}</td>
+              </tr></tbody>
+            </table>
+            <p v-else class="muted">{{ history.length===1 ? '仅有初始版本，保存修改后可在这里对比。' : '两个版本的字段内容相同。' }}</p>
+            <h4>修订记录 · {{ history.length }}</h4>
+            <div v-for="h in history" :key="h.revision" class="revision-line">
+              <strong>R{{ h.revision }}</strong><span>{{ fmt(h.changed_at) }} · {{ h.changed_by }}</span>
+              <span>{{ h.note }}</span>
+              <el-button v-if="h.revision!==editing.revision" link type="primary" @click="leftRev=h.revision; rightRev=editing.revision">与当前版对比</el-button>
+              <el-tag v-else size="small">当前版本</el-tag>
+            </div>
+          </div>
+          <el-empty v-else description="暂无修订记录" />
+        </el-tab-pane>
+      </el-tabs>
+      </div>
+    </el-drawer>
+
+    <!-- 导入 -->
+    <el-dialog v-model="yuque.open" title="手动补充语雀正文" width="min(94vw,680px)" append-to-body
+               :before-close="done => { if (!yuque.saving) done() }"
+               @closed="yuque.text=''; yuque.card=null; yuque.source=null">
+      <p v-if="yuque.card">将关联到 #{{ yuque.card.story.id }} {{ yuque.card.story.title }}。</p>
+      <el-input v-model="yuque.url" readonly style="margin-bottom:12px"/>
+      <el-input v-model="yuque.title" @keydown.enter="$enter($event, () => yuque.text.trim() && saveYuque())" placeholder="文档标题" :disabled="yuque.saving" maxlength="250" style="margin-bottom:12px"/>
+      <el-input v-model="yuque.text" type="textarea" :rows="9" placeholder="粘贴语雀正文" :disabled="yuque.saving"/>
+      <template #footer>
+        <el-button :disabled="yuque.saving" @click="yuque.open=false">取消</el-button>
+        <el-button type="primary" :disabled="!yuque.text.trim()" :loading="yuque.saving" @click="saveYuque">保存并关联</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="importOpen" title="导入用例（Excel / CSV）" width="min(94vw,860px)" @closed="importPreview=null">
+      <el-form label-width="100px" @submit.prevent>
+        <el-form-item label="数据来源">
+          <el-radio-group v-model="importForm.source">
+            <el-radio value="zentao">禅道导出（按用例编号去重）</el-radio>
+            <el-radio value="import">个人/线上文档 Excel</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="入库状态">
+          <el-radio-group v-model="importForm.status">
+            <el-radio value="active">正常</el-radio><el-radio value="draft">草稿（需评审）</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="默认路径"><el-input v-model="importForm.default_module" @keydown.enter="$enter($event, () => importFile && runImport(true))" placeholder="文件无模块列时使用，如 /会员卡/次卡" /></el-form-item>
+        <el-form-item label="文件">
+          <input type="file" accept=".xlsx,.csv" @change="e => importFile = e.target.files[0]" />
+          <div class="muted">支持适用项目（标准通用或客户/项目）与标签，多值用逗号分隔。客户也可单独列出，留空保留原分类。</div>
+          <div class="muted">识别列：用例编号、产品、模块、一级菜单、二级菜单（或所属模块）、用例名称、前置条件、步骤、预期、关键字、优先级、用例类型、适用阶段、版本、研发需求ID、PRD 文档、研发设计文档</div>
+        </el-form-item>
+      </el-form>
+      <div v-if="importPreview">
+        <el-alert :type="importPreview.errors.length ? 'warning' : 'success'" :closable="false"
+                  :title="importSummary" />
+        <details class="cr-warning quality-scroll" v-if="importPreview.warnings?.length">
+          <summary>查重与质量提醒 · 请核对 {{importPreview.warnings.length}} 行</summary>
+          <p v-for="w in importPreview.warnings" :key="w.row">第 {{w.row}} 行 · {{w.issues.join('。')}}</p>
+        </details>
+        <div v-for="e in importPreview.errors.slice(0,10)" :key="e" class="muted">{{ e }}</div>
+        <el-popover trigger="click" placement="bottom-end" :width="480"><template #reference><el-button size="small" style="margin-bottom:8px">自定义列</el-button></template><p>勾选显示字段，左右拖动调整顺序</p><div style="display:flex;flex-wrap:wrap;gap:8px"><div v-for="col in listLayouts.list3" :key="col.key" draggable="true" @dragstart="listDrag=col.key" @dragover.prevent @drop.prevent="listMove('list3',col.key)" style="border:1px solid #ddd;padding:6px;cursor:grab"><el-checkbox v-model="col.visible" @change="listSave">{{col.label}}</el-checkbox><el-button size="small" @click="freezeListColumns('list3',col.key,!isFreezeBoundary(listLayouts.list3,col.key))">{{ isFreezeBoundary(listLayouts.list3,col.key) ? '解冻' : '冻结至此列' }}</el-button><el-button size="small" @click="freezeListColumns('list3','',false)">取消冻结</el-button></div></div><el-button link @click="listReset('list3')">恢复默认</el-button></el-popover><el-table border @header-dragend="(width,old,column)=>saveColumnWidth('list3',width,column)" :data="importPreview.preview" size="small" max-height="300" style="margin-top:8px">
+          <template v-for="col in listVisible('list3')" :key="col.key"><el-table-column v-if="col.key==='0'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'module_path')" prop="module_path" label="归属菜单" :fixed="col.fixed || false" :width="col.width || 180" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='1'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'title')" prop="title" label="标题" :fixed="col.fixed || false" :width="col.width || 120" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='2'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'projects')" label="项目与标签" show-overflow-tooltip :fixed="col.fixed || false" :width="col.width || 160" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template>
+            <template #default="{row}">{{ [...(row.projects||[]).map(projectLabel),...(row.tags||[])].join(' · ') }}</template>
+          </el-table-column><el-table-column v-if="col.key==='3'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'steps')" label="步骤数" :fixed="col.fixed || false" :width="col.width || 70" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template><template #default="{row}">{{ row.steps.length }}</template></el-table-column><el-table-column v-if="col.key==='4'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'priority')" prop="priority" label="优先级" :fixed="col.fixed || false" :width="col.width || 74" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column></template></el-table>
+      </div>
+      <template #footer>
+        <el-button @click="runImport(true)" :disabled="!importFile">预览</el-button>
+        <el-button type="primary" @click="runImport(false)" :disabled="!importFile || !importPreview || importDone">确认导入</el-button>
+      </template>
+    </el-dialog>
+  </el-container>
+</div>
+</script>
+
+<script src="/static/vendor/vue.global.prod.js"></script>
+<script src="/static/vendor/index.full.min.js"></script>
+<script src="/static/vendor/zh-cn.min.js"></script>
+<script src="/static/yuque-reader.js"></script>
+<script src="/static/bugs.js"></script>
+<link rel="stylesheet" href="/static/platform.css">
+<link rel="stylesheet" href="/static/workbench.css">
+<link rel="stylesheet" href="/static/support.css">
+<script src="/static/requirement-pool.js"></script>
+<script src="/static/platform.js"></script>
+<script src="/static/workbench.js"></script>
+<script src="/static/work-report.js"></script>
+<script src="/static/support.js"></script>
+<script src="/static/enterprise.js"></script>
+<script src="/static/matrix.js"></script>
+<script src="/static/client-excel.js"></script>
+<script src="/static/step-files.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

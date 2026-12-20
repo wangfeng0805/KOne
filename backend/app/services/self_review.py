@@ -1,0 +1,308 @@
+"""Advisory pre-review of delegated drafts. Never opens a tool or writes a case."""
+import json
+import re
+from copy import deepcopy
+
+from ..ai_platform.gateway import evidence
+from . import advice, coverage, delegation, matrix, resolution
+
+_BATCH = 6
+_POINT_FIELDS = ("id", "point", "source", "action", "dimension", "business_object",
+                 "operation", "precondition", "expected", "clarification", "gap", "source_sentence")
+_AMBIGUOUS = re.compile(r"(?:操作|页面|功能|显示|系统|结果)?(?:正常|成功|符合预期|正确|无异常|通过|ok|待定|待确认)?")
+_NEGATIVE = re.compile(r"超时|失败|异常|无效|报错|错误|禁止|拒绝|不允许|不可|不能|不足|中断|越权|未授权|过期")
+
+
+def _ask(payload):
+    from . import qa_model
+    return qa_model.ask("review", payload)
+
+
+def _fields(row, names):
+    return {name: row[name] for name in names if name in row}
+
+
+def _case(row):
+    # Do not expose uploaded files, URLs, unselected candidates or tool metadata.
+    return dict(_fields(row, ("draft_id", "point_ids", "title", "precondition", "priority")),
+                steps=[_fields(s, ("step", "expected", "level")) for s in row.get("steps") or []])
+
+
+def _point(row):
+    return dict(_fields(row, _POINT_FIELDS),
+                evidence=[_fields(rule, ("id", "text")) for rule in row["evidence"]],
+                references=[_case(case) for case in row["references"]])
+
+
+_LOCATION = re.compile(
+    r"(.+?)(?: · 字符 (\d+)–(\d+))? · (?:第 (\d+) 行|片段 (\d+)) · (.+)", re.S
+)
+
+
+def _sentence(point, documents):
+    """Resolve a coverage excerpt within its original window, retaining conditions and negations."""
+    match = _LOCATION.fullmatch(point.get("source") or "")
+    if not match:
+        return ""
+    title, start, stop, line, part, quote = match.groups()
+    found = set()
+    for doc in documents().values():
+        if doc["title"] != title:
+            continue
+        body = doc["text"]
+        left, right = int(start or 1) - 1, int(stop or len(body))
+        if not 0 <= left < right <= len(body):
+            continue
+        window = body[left:right]
+        if line:
+            rows = window.split("\n")
+            if not 0 < int(line) <= len(rows):
+                continue
+            item = rows[int(line) - 1]
+            left += sum(len(s) + 1 for s in rows[:int(line) - 1])
+        else:
+            item = next((s for i, s in enumerate(coverage._lines(window), 1) if i == int(part)), "")
+            if not item or window.count(item) != 1:
+                continue
+            left += window.index(item)
+        excerpt = quote.rstrip("。；;！")
+        if not excerpt or item.count(excerpt) != 1:
+            continue
+        # Recover complete sentence boundaries even at a window split.
+        offset = left + item.index(excerpt)
+        start_at = 0
+        for boundary in resolution._SENTENCE.finditer(body):
+            if boundary.start() >= offset:
+                break
+            start_at = boundary.end()
+        end_at = resolution._SENTENCE.search(body, offset)
+        sentence = body[start_at:end_at.start() if end_at else len(body)].strip()
+        if excerpt in sentence:
+            found.add(sentence)
+    if len(found) == 1:
+        value = found.pop()
+        if len(value) <= 600:
+            return value
+    return ""
+
+
+def _format(draft):
+    changed = False
+    for obj, keys in [(draft, ("title", "precondition")),
+                      *((s, ("step", "expected")) for s in draft.get("steps") or [])]:
+        for key in keys:
+            value = obj.get(key)
+            if isinstance(value, str) and value != value.strip():
+                obj[key] = value.strip()
+                changed = True
+    return changed
+
+
+def _local(draft, points):
+    if not advice.norm(draft.get("title")):
+        yield "缺少用例标题"
+    steps = draft.get("steps") or []
+    transcript = " ".join(s.get(k) or "" for s in steps for k in ("step", "expected"))
+    expected = " ".join(s.get("expected") or "" for s in steps)
+    basis = []
+    for p in points:
+        text = " ".join(p.get(k) or "" for k in (*matrix.FIELDS, "source"))
+        # Document IDs, offsets, model suggestions and previous cases do not prove an expected value.
+        clarification = "" if p.get("auto_rule_id") else p.get("clarification") or ""
+        basis.extend([p["source_sentence"], clarification, *(rule["text"] for rule in p["evidence"])])
+        if not p.get("clarification") and matrix._conflicts(p, p["evidence"]):
+            yield f'{p["id"]} 的引用规则有冲突，请核对适用范围'
+        if p.get("unclear") and not p.get("clarification"):
+            yield f'{p["id"]} 的规则仍需澄清'
+        if _NEGATIVE.search(p.get("point") or "") and not _NEGATIVE.search(transcript):
+            yield f'{p["id"]} 可能遗漏异常场景，请核对操作和结果'
+        targets = [clarification] if clarification else [
+            p["source_sentence"], p.get("expected") or text, *(rule["text"] for rule in p["evidence"])
+        ]
+        if expected and any(matrix._conflicts({"expected": expected}, [{"id": p["id"], "text": target}])
+                            for target in targets):
+            yield f'步骤预期与 {p["id"]} 的数值或手续费规则冲突'
+    for issue in advice.quality(draft, " ".join(basis)):
+        if not issue.startswith("前置条件") or any(p.get("precondition") for p in points):
+            yield issue
+
+
+def _comments(values):
+    return (isinstance(values, list) and len(values) <= 20 and
+            all(isinstance(v, str) and 0 < len(v.strip()) <= 240 for v in values))
+
+
+def _model(job, points, drafts):
+    confirmed = job.state.get("confirmed") or {}
+    payload = dict(requirement=job.title,
+                   confirmed=_fields(confirmed, ("selected_scopes", "answers", "custom_note")),
+                   points=[_point(p) for p in points],
+                   drafts=[_case(d) for d in drafts])
+    try:
+        with evidence(rule["id"] for p in points for rule in p["evidence"]):
+            result = _ask(payload)
+    except Exception:
+        # Never copy model, network or provider exceptions into a job snapshot.
+        return None
+    if (not isinstance(result, dict) or set(result) - {"results", "issues"}
+            or not _comments(result.get("issues", [])) or not isinstance(result.get("results"), list)):
+        return None
+    remaining = {d["draft_id"] for d in drafts}
+    by_id = {}
+    for row in result["results"]:
+        if (not isinstance(row, dict) or set(row) - {"draft_id", "issues", "fix_expected"}
+                or not _comments(row.get("issues")) or not isinstance(row.get("draft_id"), str)
+                or row["draft_id"] not in remaining or not isinstance(row.get("fix_expected", ""), str)):
+            return None
+        remaining.remove(row["draft_id"])
+        by_id[row["draft_id"]] = row
+    if remaining:
+        return None
+    return by_id, result.get("issues", [])
+
+
+def _safe_expected(draft, pins, value, documents):
+    # Restrict repairs to the whole quoted action/result pair, never a substring of
+    # a negation, a historical case, an unconfirmed rule or an alternative branch.
+    steps = draft.get("steps") or []
+    if len(draft.get("point_ids") or []) != 1 or len(pins) != 1 or len(steps) != 1 or not value:
+        return False
+    p, step = pins[0], steps[0]
+    if (p.get("unclear") or p.get("clarification") or p.get("exclusion") or p["evidence"]
+            or p["references"] or not p.get("operation") or p["operation"] != step.get("step")
+            or value != p.get("expected") or _AMBIGUOUS.fullmatch(advice.norm(value))
+            or not _AMBIGUOUS.fullmatch(advice.norm(step.get("expected")))):
+        return False
+    source = (p.get("source") or "").rsplit(" · ", 1)[-1]
+    if re.search(r"[?？]|待定|待确认|或者|可能", source):
+        return False
+    if not re.fullmatch(re.escape(p["operation"]) + r"[，,：:、\s]+" + re.escape(value) + r"[。.]?", source):
+        return False
+    # The excerpt on a point can truncate a condition or start mid-sentence.
+    docs = documents()
+    quote = source.rstrip("。")
+    lines = {sentence.strip() for doc in docs.values() for sentence in resolution._SENTENCE.split(doc["text"])
+             if p["operation"] in sentence}
+    if p.get("source_sentence") != quote or lines != {quote}:
+        return False
+    return any(resolution._citation({"source": key, "quote": quote}, p["operation"], docs)
+               for key in docs if quote in docs[key]["text"])
+
+
+def remove_exact_repeats(drafts):
+    """Only collapse identical generated records with identical provenance."""
+    unique = {}
+    for draft in drafts:
+        content = {k: v for k, v in draft.items() if k not in ("draft_id", "quality")}
+        unique.setdefault(json.dumps(content, ensure_ascii=False, sort_keys=True), draft)
+    removed = len(drafts) - len(unique)
+    drafts[:] = unique.values()
+    return removed
+
+
+def review(db, job, points, drafts):
+    """Recheck each candidate against its authorized pins, independent of generation."""
+    issues, fixed, seen, covered = [], set(), {}, set()
+    model_available = True
+    by_id = {p["id"]: p for p in points}
+
+    def flag(key, message):
+        issues.append(dict(draft_id=key, message=message))
+
+    for draft in drafts:
+        key = draft["draft_id"]
+        if _format(draft):
+            fixed.add(key)
+        ids = draft.get("point_ids") or []
+        if not ids:
+            flag(key, "草稿没有关联测试点")
+        for pid in ids:
+            if pid not in by_id:
+                flag(key, f"关联的 {pid} 不在本次生成范围")
+            else:
+                covered.add(pid)
+    for pid in sorted(by_id.keys() - covered):
+        flag("", f"{pid} 缺少对应的用例草稿")
+
+    def resolve(batch):
+        if db is not None:
+            delegation.check_access(db, job)
+        ids = dict.fromkeys(pid for d in batch for pid in d.get("point_ids") or [] if pid in by_id)
+        attached = matrix.attach_context(db, job, [by_id[k] for k in ids])
+        for point in attached:
+            point["source_sentence"] = _sentence(point, documents)
+        return attached
+
+    originals = None
+
+    def documents():
+        nonlocal originals
+        if originals is None:
+            originals = resolution._documents(db, job)
+        return originals
+
+    for start in range(0, len(drafts), _BATCH):
+        batch = drafts[start:start+_BATCH]
+        attached = resolve(batch)
+        linked = {p["id"]: p for p in attached}
+        answer = _model(job, attached, batch)
+        if answer is None:
+            model_available = False
+        results, global_issues = answer or ({}, [])
+        for message in global_issues:
+            flag("", message)
+        proposals = []
+        pins = {d["draft_id"]: [linked[k] for k in d.get("point_ids") or [] if k in linked] for d in batch}
+        for draft in batch:
+            key = draft["draft_id"]
+            row = results.get(key, {})
+            for message in row.get("issues", []):
+                flag(key, message)
+            value = row.get("fix_expected")
+            if value and not row["issues"] and not global_issues and _safe_expected(draft, pins[key], value, documents):
+                candidate = deepcopy(draft)
+                candidate["steps"][0]["expected"] = value
+                if not list(_local(candidate, pins[key])):
+                    proposals.append(candidate)
+
+        # A fresh, isolated call only sees corrected candidates, never the first verdict.
+        approved = set()
+        if proposals:
+            checked = _model(job, resolve(proposals), proposals)
+            if checked is None:
+                model_available = False
+            else:
+                checks, common = checked
+                for message in common:
+                    flag("", message)
+                for key, row in checks.items():
+                    for message in row["issues"]:
+                        flag(key, message)
+                    if not common and not row["issues"] and not row.get("fix_expected"):
+                        approved.add(key)
+
+        for draft in batch:
+            key = draft["draft_id"]
+            value = results.get(key, {}).get("fix_expected")
+            if key in approved:
+                draft["steps"][0]["expected"] = value
+                if "quality" in draft:
+                    draft["quality"] = advice.quality(draft, pins[key][0]["source_sentence"])
+                fixed.add(key)
+            elif value:
+                flag(key, "预期修正建议缺少完整依据或未通过复核，已保留原文")
+            for message in _local(draft, pins[key]):
+                flag(key, message)
+
+    # Compare final content across batches. Preserve all drafts and their traceability.
+    for index, draft in enumerate(drafts, 1):
+        key = draft["draft_id"]
+        signature = (advice.norm(draft.get("title")), advice.norm(draft.get("precondition")),
+                     tuple((advice.norm(s.get("step")), advice.norm(s.get("expected")))
+                           for s in draft.get("steps") or []))
+        if signature in seen:
+            flag(key, f"与第 {seen[signature]} 条草稿疑似重复，请核对场景")
+        else:
+            seen[signature] = index
+    status = "attention" if issues else "passed" if model_available else "unavailable"
+    return dict(status=status, checked=len(drafts), fixed=len(fixed), issues=issues, model_available=model_available)
