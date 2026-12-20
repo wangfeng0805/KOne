@@ -15,7 +15,9 @@ import jieba
 import numpy as np
 from rank_bm25 import BM25Okapi
 
+from ..ai_platform.model_mode import current_mode
 from ..config import settings
+from . import scope
 
 log = logging.getLogger(__name__)
 jieba.setLogLevel(60)
@@ -64,6 +66,8 @@ class Doc:
     precondition: str
     steps_lines: list[str]
     req_bug: str
+    projects: list[str]
+    tags: list[str]
     tokens: list[str]
     full_lower: str
     has_vec: bool = False
@@ -100,6 +104,8 @@ class SearchIndex:
 
     # ---------- Qdrant 连接管理 ----------
     def _client(self):
+        if settings.QDRANT_URL.strip() and current_mode() == "local":
+            return None
         target = settings.QDRANT_URL.strip() or f"path:{Path(settings.DATA_DIR) / 'qdrant'}"
         if self._qdrant is not None and self._qdrant_key == target:
             return self._qdrant
@@ -169,6 +175,9 @@ class SearchIndex:
             "priority": d.priority,
             "status": d.status,
             "version": d.version,
+            "projects": d.projects or [scope.UNCLASSIFIED],
+            "customers": scope.customers(d.projects) if scope.STANDARD not in d.projects else [scope.STANDARD],
+            "tags": d.tags,
         }
 
     # ---------- 写入 ----------
@@ -182,11 +191,14 @@ class SearchIndex:
         steps_joined = "\n".join(steps_lines)
         captions = " ".join(a.caption for a in (case.attachments or []) if a.caption)
         req_bug = f"{case.requirement_ids or ''} {case.prd_doc or ''} {case.design_doc or ''} {case.bug_ids or ''}".strip()
-        full_lower = (f"#{case.id} {case.zentao_id or ''} {case.title} {case.keywords or ''} "
+        projects = case.projects or []
+        tags = case.tags or []
+        labels = " ".join(projects + tags)
+        full_lower = (f"{labels} #{case.id} {case.zentao_id or ''} {case.title} {case.keywords or ''} "
                       f"{module_path} {case.precondition or ''} {steps_joined} {captions} {req_bug}").lower()
         # 标题与关键词加权，提升精准词排序
         weighted_tokens = (tokenize(case.title) * 3
-                           + tokenize(f"{case.keywords or ''} {module_path}") * 2
+                           + tokenize(f"{case.keywords or ''} {module_path} {labels}") * 2
                            + tokenize(f"{case.precondition or ''} {steps_joined} {captions}"))
         vec = None
         if case.embedding and case.embed_hash == text_hash(text):
@@ -198,7 +210,7 @@ class SearchIndex:
             status=case.status, version=case.version or "", title=case.title,
             keywords=case.keywords or "", precondition=case.precondition or "",
             steps_lines=steps_lines, req_bug=req_bug, tokens=weighted_tokens,
-            full_lower=full_lower, has_vec=vec is not None,
+            projects=projects, tags=tags, full_lower=full_lower, has_vec=vec is not None,
         )
         with self._lock:
             self.docs[case.id] = doc
@@ -256,6 +268,10 @@ class SearchIndex:
 
     # ---------- 过滤 ----------
     def _allowed(self, d: Doc, f: dict) -> bool:
+        if f.get("case_ids") is not None and d.id not in f["case_ids"]:
+            return False
+        if not scope.allowed(d.projects, d.tags, f):
+            return False
         if f.get("library_id") and d.library_id != f["library_id"]:
             return False
         if f.get("module_ids") is not None and d.module_id not in f["module_ids"]:
@@ -281,6 +297,15 @@ class SearchIndex:
     def _qdrant_filter(self, f: dict):
         from qdrant_client import models as qm
         must, must_not = [], []
+        if f.get("case_ids") is not None:
+            must.append(qm.HasIdCondition(has_id=list(f["case_ids"])))
+        for name in ("project", "customer"):
+            value = f.get(name)
+            if value:
+                choices = [value] if value in (scope.UNCLASSIFIED, scope.STANDARD) else [value, scope.STANDARD]
+                must.append(qm.FieldCondition(key=name + "s", match=qm.MatchAny(any=choices)))
+        for tag in f.get("tags") or []:
+            must.append(qm.FieldCondition(key="tags", match=qm.MatchValue(value=tag)))
         if f.get("library_id"):
             must.append(qm.FieldCondition(key="library_id", match=qm.MatchValue(value=int(f["library_id"]))))
         if f.get("module_ids") is not None:
@@ -323,61 +348,11 @@ class SearchIndex:
             log.warning("qdrant query failed: %s", e)
             return []
 
-    # ---------- 精确检索 ----------
-    def _search_exact(self, query: str, filters: dict, top_k: int) -> list[dict]:
-        q = query.strip()
-        if not q:
-            return []
-        m = re.fullmatch(r"#(\d{1,9})", q)
-        if m:
-            num = int(m.group(1))
-            out = []
-            for d in self.docs.values():
-                if (d.id == num or d.zentao_id == str(num)) and self._allowed(d, filters):
-                    out.append({"id": d.id, "score": 1.0, "hits": ["id"], "similarity": None,
-                                "keyword_rel": 1.0, "snippet": make_snippet(d, q)})
-            return out[:top_k]
-
-        terms = [t.lower() for t in re.split(r"\s+", q) if t.strip()]
-        scored = []
-        for d in self.docs.values():
-            if not self._allowed(d, filters):
-                continue
-            if not all(t in d.full_lower for t in terms):
-                continue
-            hits = []
-            rank_score = 0
-            if any(t == str(d.id) or t == d.zentao_id for t in terms):
-                hits.append("id")
-                rank_score += 100
-            t_low = d.title.lower()
-            title_hits = sum(1 for t in terms if t in t_low)
-            if title_hits:
-                hits.append("title")
-                rank_score += (30 if title_hits == len(terms) else 0) + 10 * title_hits
-            kw_low = f"{d.keywords} {d.module_path}".lower()
-            if any(t in kw_low for t in terms):
-                hits.append("keyword")
-                rank_score += 6
-            body_low = (d.precondition + "\n" + "\n".join(d.steps_lines)).lower()
-            if any(t in body_low for t in terms):
-                hits.append("steps")
-                rank_score += 3
-            scored.append((rank_score, d.id, hits or ["exact"], d))
-        scored.sort(key=lambda x: (-x[0], -x[1]))
-        top_s = scored[0][0] if scored else 1
-        return [{"id": cid, "score": round(sc / max(top_s, 1), 4), "hits": hits,
-                 "similarity": None, "keyword_rel": round(sc / max(top_s, 1), 3),
-                 "snippet": make_snippet(d, q)} for sc, cid, hits, d in scored[:top_k]]
-
-    # ---------- 语义模糊混合检索 ----------
     def search(self, query: str, filters: dict, top_k: int = 50,
-               query_vec: np.ndarray | None = None, mode: str = "fuzzy", pool: int = 100) -> list[dict]:
+               query_vec: np.ndarray | None = None, pool: int = 100) -> list[dict]:
         with self._lock:
             if self._dirty:
                 self._rebuild()
-            if mode == "exact":
-                return self._search_exact(query, filters, top_k)
 
             channels: dict[int, dict] = {}
             q_strip = query.strip()
@@ -395,7 +370,7 @@ class SearchIndex:
                 vec_hits = self._query_qdrant(query_vec, filters, max(pool, top_k))
                 # 过滤掉 stage 在 payload 中需复核的项
                 vec_hits = [(cid, sim) for cid, sim in vec_hits
-                            if cid in self.docs and self._allowed(self.docs[cid], filters)]
+                            if cid in self.docs and self.docs[cid].has_vec and self._allowed(self.docs[cid], filters)]
                 if vec_hits:
                     top_sim = vec_hits[0][1]
                     # BGE 中文余弦基线约 0.45，结合相对第一名窗口裁剪长尾噪音

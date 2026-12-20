@@ -1,0 +1,250 @@
+"""Team product corpus. Links are approved by administrators, never crawled from personal tabs."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
+
+from ..db import get_db
+from ..models import Library, User
+from ..services import enterprise as ek, yuque_agent
+from ..services.auth import require_qa, require_admin
+from ..services.external_docs import classify_link
+
+router = APIRouter(prefix="/api/enterprise", tags=["AnTank 企业知识服务"])
+Label = Annotated[str, StringConstraints(strip_whitespace=True, max_length=128, pattern=r"^[^\x00-\x1f]*$")]
+Url = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
+
+
+class Scope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    library_id: int = Field(1, ge=1)
+    product: Label = ""
+    project: Label = ""
+    version: Label = ""
+    domain: Label = ""
+    knowledge_type: Label = ""
+
+
+class Search(Scope):
+    query: str = Field(min_length=1, max_length=2000)
+    limit: int = Field(12, ge=1, le=50)
+
+
+class Revision(BaseModel):
+    library_id: int = Field(1, ge=1)
+    revision: int = Field(ge=1)
+
+
+class Target(BaseModel):
+    id: int = Field(ge=1)
+    revision: int = Field(ge=1)
+
+
+class Sync(Scope):
+    knowledge_type: Label = "PRD"
+    allow_product: bool = Field(default=False, strict=True)
+    folder: Label = ""
+    module: Label = ""
+    urls: list[Url] = Field(default_factory=list, max_length=30)
+    targets: list[Target] = Field(default_factory=list, max_length=30)
+    team_confirmed: bool = Field(strict=True)
+    allow_ai: bool = Field(default=False, strict=True)
+    reauthorize: bool = Field(default=False, strict=True)
+
+    @field_validator("urls")
+    @classmethod
+    def clean(cls, values: list[str]) -> list[str]:
+        return [ek.canonical_url(value) for value in values]
+
+    @model_validator(mode="after")
+    def check(self):
+        if self.allow_product and not self.allow_ai:
+            raise ValueError("产品助手引用需同时允许模型使用")
+        if not self.team_confirmed:
+            raise ValueError("需确认本批资料允许团队共享")
+        if bool(self.urls) == bool(self.targets) or (self.urls and not self.folder):
+            raise ValueError("请提供目录与文档链接，或选择同步已有资料")
+        if self.reauthorize and (len(self.targets) != 1 or not self.folder):
+            raise ValueError("重新授权须逐份确认目录和适用范围")
+        return self
+
+
+def _summary(doc: ek.Source) -> dict:
+    return {
+        name: getattr(doc, name)
+        for name in (
+            "id",
+            "title",
+            "source",
+            "url",
+            "folder",
+            "revision",
+            "status",
+            "module",
+            "product",
+            "project",
+            "version",
+            "allow_ai", "allow_product", "domain", "knowledge_type",
+            "checked_at",
+            "parts",
+            "reason",
+            "model",
+        )
+    }
+
+
+def _source(db: Session, library: int, doc_id: int) -> ek.Source:
+    doc = db.query(ek.Source).filter_by(library_id=library, id=doc_id).first()
+    if not doc:
+        raise HTTPException(404, "找不到此文档")
+    return doc
+
+
+@router.get("/sources")
+def sources(library_id: int = 1, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    admin = user.role == "admin"
+    query = db.query(ek.Source).filter_by(library_id=library_id)
+    if not admin:
+        query = query.filter_by(status="active")
+    labels = {field: set() for field in ("product", "version", "project", "domain", "knowledge_type")}
+    items, active = [], 0
+    for doc in query.order_by(ek.Source.folder, ek.Source.id):
+        if admin:
+            items.append(_summary(doc))
+        if doc.status == "active":
+            active += 1
+            for field in labels:
+                if value := getattr(doc, field):
+                    labels[field].add(value)
+    return {
+        "can_manage": admin,
+        "items": items,
+        "active": active,
+        "options": {k: sorted(v) for k, v in labels.items()},
+    }
+
+
+@router.post("/search")
+def search(body: Search, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    return {"items": ek.retrieve(db, user.username, for_model=False, **body.model_dump())}
+
+
+@router.post("/read-yuque", dependencies=[Depends(yuque_agent.select_reader)])
+def synchronize(body: Sync, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    """A directory is the explicit link manifest. Do not visit unselected siblings or attachments."""
+    if not db.get(Library, body.library_id):
+        raise HTTPException(404, "资料库不存在")
+    labels = body.model_dump(include={"folder", "module", "project", "product", "version", "allow_ai", "allow_product", "domain", "knowledge_type"})
+    seen, items = set(), []
+    actor = user.username
+    for key in body.urls or body.targets:
+        try:
+            if isinstance(key, Target):
+                doc = _source(db, body.library_id, key.id)
+                url = doc.url
+                if doc.revision != key.revision:
+                    items.append(dict(result="skipped", url=url, reason="版本已变化，请刷新目录"))
+                    continue
+                if body.reauthorize:
+                    if doc.status != "revoked":
+                        raise HTTPException(409, "请先撤回旧授权")
+                    for name, value in labels.items():
+                        setattr(doc, name, value)
+                    doc.status = "pending"
+            else:
+                url = key
+                doc = db.query(ek.Source).filter_by(library_id=body.library_id, url=url).first()
+                if not doc:
+                    doc = ek.Source(
+                        library_id=body.library_id,
+                        source=classify_link(url),
+                        url=url,
+                        status="pending",
+                        **labels,
+                    )
+                elif any(getattr(doc, name) != value for name, value in labels.items()):
+                    items.append(
+                        dict(result="skipped", url=url, reason="已有不同的适用范围或授权，请从目录维护")
+                    )
+                    continue
+            if url in seen or doc.status == "revoked":
+                why = "本批链接重复" if url in seen else "已撤回，需重新授权"
+                items.append(dict(result="skipped", url=url, reason=why))
+                continue
+            seen.add(url)
+            from ..ai_platform.spaces import bind
+            doc.space_id = bind(db, body.library_id).id
+            result = ek.sync(db, doc, actor)
+            db.commit()
+            items.append(dict(result=result, **_summary(doc)))
+        except (IntegrityError, StaleDataError):
+            db.rollback()
+            items.append(dict(result="skipped", url=url, reason="同步期间原资料发生变化，请刷新目录"))
+    return {"items": items}
+
+
+@router.post("/sources/{source_id}/revoke")
+def revoke(
+    source_id: int, body: Revision, db: Session = Depends(get_db), user: User = Depends(require_admin)
+):
+    doc = _source(db, body.library_id, source_id)
+    if body.revision != doc.revision or doc.status == "revoked":
+        raise HTTPException(409, "状态已变化，请刷新目录")
+    try:
+        ek.revoke(db, doc, user.username)
+        db.commit()
+    except StaleDataError:
+        db.rollback()
+        raise HTTPException(409, "同步状态已变化，请刷新目录") from None
+    return _summary(doc)
+
+
+@router.get("/sources/{source_id}/history")
+def history(
+    source_id: int, library_id: int = 1, db: Session = Depends(get_db), _: User = Depends(require_admin)
+):
+    doc = _source(db, library_id, source_id)
+    changes = db.query(ek.Change).filter_by(source_id=doc.id).order_by(ek.Change.id.desc()).limit(100)
+    return {
+        "items": [
+            {
+                "revision": h.revision,
+                "at": h.at,
+                "actor": h.actor,
+                "result": h.result,
+                "parts": h.parts,
+                "allow_ai": h.allow_ai,
+            }
+            for h in changes
+        ]
+    }
+
+
+class ProductGrant(Revision):
+    enabled: bool = Field(strict=True)
+    expected: bool = Field(strict=True)
+
+
+@router.post("/sources/{source_id}/product")
+def product_grant(source_id: int, body: ProductGrant, db: Session = Depends(get_db),
+                  user: User = Depends(require_admin)):
+    """Grant the additional consumer without invalidating QA's existing citations."""
+    from ..services.audit import record
+
+    doc = _source(db, body.library_id, source_id)
+    if (not doc.allow_ai or doc.status != "active" or doc.revision != body.revision
+            or doc.allow_product != body.expected or body.expected == body.enabled):
+        raise HTTPException(409, "资料或授权已变化，请刷新目录")
+    doc.allow_product = body.enabled
+    record(db, user.username, "产品助手授权" if body.enabled else "取消产品助手授权",
+           f"文档 #{doc.id} R{doc.revision}")
+    try:
+        db.commit()
+    except StaleDataError:
+        db.rollback()
+        raise HTTPException(409, "授权已变化，请刷新目录") from None
+    return _summary(doc)

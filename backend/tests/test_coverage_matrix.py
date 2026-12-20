@@ -111,3 +111,25 @@ def test_uncovered_scope_and_long_input_are_visible(matrix, monkeypatch):
     points = coverage.build_coverage(db, "qa", 1, [1], {"selected_scopes": ["上传权限", "图片删除"]}, "")
     assert any(p["point"] == "图片删除" for p in points)
     assert any("截断" in p["point"] and p["action"] == "待确认" for p in points)
+
+
+def test_manual_new_scope_requires_confirmation(matrix):
+    from fastapi import HTTPException
+    from app.services.matrix import review
+
+    _, db = matrix
+    job = SimpleNamespace(state={"confirmed": {}})
+    original = [dict(id=f"T{i}", point=f"核对配置项{i}", unclear=True,
+                     selected=False, action="待确认") for i in range(20)]
+    card = {"items": original}
+    rows = [dict(p, selected=True, action="新增") for p in original]
+    with pytest.raises(HTTPException, match="澄清"):
+        review(db, job, card, rows)
+    for row in rows:
+        row["confirm_new"] = True
+    result = review(db, job, card, rows)
+    assert len(result) == 20
+    assert all(p["selected"] and p["action"] == "新增" and p["confirm_new"] for p in result)
+    rows[0]["action"] = "待确认"
+    with pytest.raises(HTTPException, match="澄清"):
+        review(db, job, card, rows)

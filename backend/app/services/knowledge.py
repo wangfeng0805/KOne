@@ -8,6 +8,7 @@ import numpy as np
 from sqlalchemy import ForeignKey, LargeBinary, String, Text, or_, select
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
+from ..ai_platform.model_mode import current_mode
 from ..db import Base
 from ..models import Attachment, TestCase
 from . import cases, doc_parser, llm
@@ -37,11 +38,14 @@ class DocumentChunk(Base):
     embedding: Mapped[bytes | None] = mapped_column(LargeBinary)
 
 
-def _visible(db: Session, username: str, library_id: int | None):
+def _visible(db: Session, username: str, library_id: int | None, project=""):
     # An attachment cloned on acceptance shares a file with all derived cases.
-    shared = TestCase.status != "deprecated"
+    shared = TestCase.status.notin_(["deprecated", "deleted"])
     if library_id:
         shared &= TestCase.library_id == library_id
+    if project:
+        from .scope import apply_filters
+        shared &= TestCase.id.in_(apply_filters(db.query(TestCase.id),project).statement)
     mine = (Attachment.case_id.is_(None)) & (Attachment.uploaded_by == username)
     query = (select(Attachment).outerjoin(TestCase, TestCase.id == Attachment.case_id)
              .where(or_(shared, mine)).order_by(Attachment.case_id.is_(None), Attachment.id))
@@ -60,9 +64,12 @@ def _index_document(db, att, image, info):
     doc = db.get(KnowledgeDocument, att.id)
     if doc and doc.fingerprint == fingerprint:
         return doc
-    if doc is None:
+    # 本地临时降级不覆盖其他模式下已建立的附件向量。
+    temporary = current_mode() == "local" and not info.get("enabled")
+    if doc is None or temporary:
         doc = KnowledgeDocument(attachment_id=att.id)
-        db.add(doc)
+        if not temporary:
+            db.add(doc)
     doc.fingerprint = fingerprint
     doc.visual = None
     doc.warning = ""
@@ -91,7 +98,8 @@ def _index_document(db, att, image, info):
                 break
             for part, vector in zip(group, vectors):
                 part.embedding = vector.astype(np.float32).tobytes()
-    db.flush()
+    if not temporary:
+        db.flush()
     return doc
 
 
@@ -156,10 +164,10 @@ def _related_cases(db, groups, results):
             previous.update(result)
 
 
-def search(db, username, q, visual, kind, library_id, limit):
+def search(db, username, q, visual, kind, library_id, limit, project=""):
     results, warnings = [], []
     if q and kind in ("all", "case"):
-        filters = {"status": ["active", "draft", "investigate"], "library_id": library_id}
+        filters = {"project":project, "status": ["active", "draft", "investigate"], "library_id": library_id}
         for hit in cases.search(db, q, filters, top_k=limit):
             score = max(hit["similarity"] or 0, .8 * hit["keyword_rel"])
             if "id" in hit["hits"] or q.lower() in hit["title"].lower():
@@ -176,7 +184,7 @@ def search(db, username, q, visual, kind, library_id, limit):
         # Local Qdrant runs in one process. Serialize cold builds until commit so that
         # concurrent first searches cannot insert two rows with the same attachment ID.
         with _cache_lock:
-            for group in _visible(db, username, library_id):
+            for group in _visible(db, username, library_id,project):
                 att = group[0]
                 image = att.mime.startswith("image/") or Path(att.stored_path).suffix.lower() in IMAGES
                 if kind != "all" and image != (kind in ("image", "case")):

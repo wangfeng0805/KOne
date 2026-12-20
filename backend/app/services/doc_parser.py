@@ -146,6 +146,21 @@ def parse_file(path: str, filename: str, mime: str) -> tuple[str, str]:
     try:
         if mime.startswith("image/") or ext in _IMG_EXTS:
             return parse_image(path, mime or "image/png")
+        if ext == ".doc":
+            import shutil
+            if zipfile.is_zipfile(path):
+                txt = _parse_docx(path)
+            elif shutil.which("textutil"):
+                result = subprocess.run(["textutil", "-convert", "txt", "-format", "doc",
+                                         "-noload", "-stdout", path], timeout=35, check=True,
+                                        capture_output=True)
+                txt = result.stdout.decode("utf-8", errors="replace").strip()
+            elif shutil.which("antiword"):
+                result = subprocess.run(["antiword", path], timeout=35, check=True, capture_output=True)
+                txt = result.stdout.decode("utf-8", errors="replace").strip()
+            else:
+                return "请将 DOC 转换为 DOCX 后上传", ""
+            return f"Word文档（{len(txt)} 字）", txt[:60000]
         if ext == ".docx":
             txt = _parse_docx(path)
             return f"Word文档（{len(txt)} 字）", txt[:60000]

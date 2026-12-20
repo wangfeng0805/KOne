@@ -1,8 +1,9 @@
 """模块树工具：路径计算、子树、禅道标准模块树初始化、按路径或叶子名解析模块。"""
 import re
 
+from fastapi import HTTPException
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from ..models import Module, TestCase
 
@@ -52,7 +53,10 @@ MODULE_ALIASES: dict[str, str] = {
 
 
 def seed_default_tree(db: Session, library_id: int, nodes: list | None = None) -> None:
-    """幂等初始化标准模块树，保留禅道顺序。"""
+    """首次初始化标准模块树。已使用的库必须保留用户对预置目录的改名与调层。"""
+    if nodes is None and db.query(Module.id).filter_by(library_id=library_id).first():
+        return
+
     def _walk(items: list, parent_id: int | None) -> None:
         for idx, item in enumerate(items, start=1):
             name, children = (item, []) if isinstance(item, str) else item
@@ -102,7 +106,7 @@ def subtree_ids(db: Session, module_id: int) -> list[int]:
 
 def tree(db: Session, library_id: int) -> list[dict]:
     counts = dict(db.query(TestCase.module_id, func.count(TestCase.id))
-                  .filter(TestCase.library_id == library_id, TestCase.status != "deprecated")
+                  .filter(TestCase.library_id == library_id, TestCase.status.notin_(["deprecated", "deleted"]))
                   .group_by(TestCase.module_id).all())
     nodes = {m.id: {"id": m.id, "name": m.name, "parent_id": m.parent_id, "sort": m.sort,
                     "own_count": counts.get(m.id, 0), "children": []}
@@ -128,13 +132,16 @@ def ensure_path(db: Session, library_id: int, path: str) -> int | None:
     if not cleaned or cleaned == "/":
         return None
     raw_strip = cleaned.strip("/")
-    if raw_strip in MODULE_ALIASES:
+    # A user-specified absolute path is not a ZenTao shorthand, even when only a root is supplied.
+    shorthand = not cleaned.startswith("/") or bool(_ZENTAO_ID.search(path))
+    if shorthand and raw_strip in MODULE_ALIASES:
         cleaned = MODULE_ALIASES[raw_strip]
     parts = [p.strip() for p in re.split(r"[/>＞]", cleaned) if p.strip()]
     if not parts:
         return None
+    validate_path("/".join(parts))
     # 禅道导出仅含叶子名（无路径分隔符）时，优先匹配库中已有模块节点，避免在根级重复创建
-    if len(parts) == 1 and not any(sep in cleaned.strip("/") for sep in ("/", ">", "＞")):
+    if shorthand and len(parts) == 1:
         existing = (db.query(Module)
                     .filter_by(library_id=library_id, name=parts[0])
                     .order_by(Module.id).first())
@@ -163,30 +170,44 @@ def split_hierarchy(path: str) -> tuple[str, str, str, str]:
     return p0, p1, p2, p3
 
 
-def sync_hierarchy_fields(db: Session, library_id: int, data: dict) -> dict:
+def validate_path(path: str) -> None:
+    if any(len(value) > 128 for value in split_hierarchy(path)):
+        raise HTTPException(422, "各级目录最多 128 字，第四级及更深目录合计不能超过 128 字")
+    if len(path.strip("/").split("/")) > 20:
+        raise HTTPException(422, "目录不能超过 20 级")
+
+
+def sync_hierarchy_fields(db: Session, library_id: int, data: dict, *, paths: dict[int, str] | None = None) -> dict:
     """保证 module_id 与 (product, module_name, menu_l1, menu_l2) 双向一致。"""
-    levels = [str(data.get(k) or "").strip().strip("/") for k in ("product", "module_name", "menu_l1", "menu_l2")]
-    if any(levels):
+    fields = ("product", "module_name", "menu_l1", "menu_l2")
+    levels = [str(data.get(k) or "").strip().strip("/") for k in fields]
+    # Moves and revision restores pass a path map keyed by stable ID. Never recreate an old name here.
+    if any(levels) and (paths is None or data.get("module_id") is None):
         full_path = "/" + "/".join(x for x in levels if x)
-        mid = ensure_path(db, library_id, full_path)
-        actual_path = module_paths(db, library_id).get(mid, full_path) if mid else ""
-        p0, p1, p2, p3 = split_hierarchy(actual_path)
-        data.update(module_id=mid, product=p0, module_name=p1, menu_l1=p2, menu_l2=p3)
-    elif data.get("module_id"):
-        actual_path = module_paths(db, library_id).get(data["module_id"], "")
-        p0, p1, p2, p3 = split_hierarchy(actual_path)
-        data.update(product=p0, module_name=p1, menu_l1=p2, menu_l2=p3)
-    elif "module_id" in data and data["module_id"] is None:
-        data.update(product="", module_name="", menu_l1="", menu_l2="")
+        data["module_id"] = ensure_path(db, library_id, full_path)
+        paths = None
+    if "module_id" in data:
+        mid = data["module_id"]
+        if paths is None and mid is not None:
+            paths = module_paths(db, library_id)
+        if mid is not None and mid not in paths:
+            raise HTTPException(409, "目标目录已不存在或不属于当前用例库，请重新选择")
+        data.update(zip(fields, split_hierarchy(paths[mid] if mid is not None else "")))
     return data
 
 
 def backfill_case_hierarchy(db: Session) -> None:
     paths = module_paths(db)
     dirty = False
-    for case in db.query(TestCase).filter(TestCase.module_id.isnot(None), TestCase.product == ""):
-        p0, p1, p2, p3 = split_hierarchy(paths.get(case.module_id, ""))
-        case.product, case.module_name, case.menu_l1, case.menu_l2 = p0, p1, p2, p3
+    # Repair the current cached fields left stale by old renames. Historical snapshots remain immutable.
+    rows = db.query(TestCase).options(load_only(TestCase.module_id, TestCase.product, TestCase.module_name,
+                                              TestCase.menu_l1, TestCase.menu_l2))
+    levels = {mid: split_hierarchy(path) for mid, path in paths.items()}
+    for case in rows.filter(TestCase.module_id.isnot(None)).yield_per(500):
+        expected = levels.get(case.module_id)
+        if not expected or expected == (case.product, case.module_name, case.menu_l1, case.menu_l2):
+            continue
+        case.product, case.module_name, case.menu_l1, case.menu_l2 = expected
         dirty = True
     if dirty:
         db.commit()

@@ -27,7 +27,7 @@ async function extract(page, url) {
 
 async function main() {
   const context = await chromium.launchPersistentContext(profile, {
-    channel: 'chrome', headless: !!link, acceptDownloads: false, timeout: 12000,
+    channel: 'chrome', chromiumSandbox: true, headless: !!link, acceptDownloads: false, timeout: 12000,
     args: ['--disable-background-networking', '--no-first-run'],
   });
   try {

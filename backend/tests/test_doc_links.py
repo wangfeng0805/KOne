@@ -43,3 +43,26 @@ def test_login_page_not_saved(client, monkeypatch):
     monkeypatch.setattr(yuque_browser, "read", expired)
     r = client.post("/api/documents/read", json={"url": "https://www.yuque.com/team/book/doc"})
     assert r.status_code == 422 and "登录" in r.json()["detail"]
+
+
+def test_chrome_source_bound_to_story(client, monkeypatch):
+    from app.config import settings
+    from app.services import external_docs as ext
+    monkeypatch.setattr(ext, "_transport", _fake_external())
+    for k,v in {"ZENTAO_BASE_URL":"https://lengliwh.chandao.net/", "ZENTAO_ACCOUNT":"qa",
+                "ZENTAO_PASSWORD":"pwd", "YUQUE_TOKEN":"", "FIGMA_TOKEN":"bad"}.items():
+        monkeypatch.setattr(settings,k,v)
+    story = client.post("/api/zentao/story",json={"url":"4853"}).json()
+    url = next(s["url"] for s in story["sources"] if s["source_type"] == "yuque")
+    body = dict(job_id=story["job_id"],title="图片上传改造",url=url,text="关联对象标签")
+    path = "/api/documents/from-chrome"
+    assert client.post(path,json=dict(body,url="https://www.yuque.com/a/b/c")).status_code == 409
+    assert client.post(path,json=dict(body,text=" ")).status_code == 422
+    result = client.post(path,json=body)
+    assert result.status_code == 200
+    assert client.post(path,json=body).status_code == 409
+    job = client.get("/api/jobs/"+story["job_id"]).json()
+    card = job["messages"][0]["cards"][0]
+    assert card["meta"]["prd_doc"] == url
+    assert card["attachment_ids"] == story["attachment_ids"] + [result.json()["id"]]
+    assert job["status"] == "tasks"

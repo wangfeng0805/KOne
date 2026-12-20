@@ -45,6 +45,18 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     user = db.get(User, int(payload["sub"]))
     if not user:
         raise HTTPException(401, "用户不存在")
+    # Reject overrides before any authenticated handler starts AI work.
+    from ..ai_platform.model_settings import snapshot
+    if user.role != "admin" and request.headers.get("X-AI-Mode") not in (None, snapshot().mode):
+        raise HTTPException(403, "仅管理员可切换模型模式，请刷新页面后重试")
+    request.state.metrics_actor = user.username
+    return user
+
+
+def require_qa(user: User = Depends(current_user), db: Session = Depends(get_db)) -> User:
+    from ..ai_platform.registry import visible
+    if visible(db, user).get("kasiqa", {}).get("planned", True):
+        raise HTTPException(403,"当前账号未分配测试角色")
     return user
 
 

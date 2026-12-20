@@ -20,7 +20,7 @@ def profile(user):
 
 
 def enabled(user):
-    return (profile(user) / "Default").is_dir()
+    return (profile(user) / "dedicated-enabled").is_file()
 
 
 def _start(user, url=None):
@@ -62,6 +62,8 @@ def login(user):
         if process.poll() is None:
             process.terminate()
         raise SourceError("无法打开语雀登录页，请检查本机 Chrome 和网络")
+
+    (profile(user) / "dedicated-enabled").touch(mode=0o600)
 
 
 def read(user, url):

@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "KasiQA 语雀文档助手",
+  "version": "1.5.1",
+  "description": "自动识别 KasiQA 工作台。授权后读取语雀正文和附件清单，所需附件由用户在工作台上传。",
+  "permissions": [
+    "scripting",
+    "storage",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "https://www.yuque.com/*",
+    "https://yuque.com/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "连接 KasiQA 工作台"
+  }
+}

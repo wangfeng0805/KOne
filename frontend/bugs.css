@@ -1,0 +1,19 @@
+.bug-intake .el-dialog__body { overflow: auto; max-height: 66vh; padding-right: 6px; }
+.bug-intake .bi-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bug-intake .bi-row > .el-input { flex: 1; min-width: 115px; }
+.bug-intake .bi-section { border-top: 1px solid #dce2ed; padding: 14px 0 8px; }
+.bug-intake .bi-help { color: #596881; font-size: 13px; line-height: 1.6; margin: 7px 0; }
+.bug-intake .bi-warning { background: #fffaee; color: #935a0d; text-align: left; padding: 8px; margin: 6px 0 10px; font-size: 13px; }
+.bug-intake .bi-form { margin-top: 12px; }
+.bug-intake .bi-form .el-form-item { margin-bottom: 10px; }
+.bug-intake .bi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.bug-intake .el-checkbox { height: auto; margin: 6px 0; display: flex; }
+.bug-intake .el-checkbox__label { white-space: normal; overflow-wrap: anywhere; }
+.bug-intake .bi-group { margin-top: 14px; }
+.bug-intake details { margin-top: 6px; padding: 10px; border: 1px solid #dce2ed; border-radius: 6px; overflow-wrap: anywhere; }
+.bug-intake summary { cursor: pointer; color: #2459d0; }
+.bug-intake li { white-space: pre-wrap; }
+@media(max-width: 540px) {
+  .bug-intake .bi-grid { grid-template-columns: 1fr; gap: 0; }
+  .bug-intake .bi-search .el-button:first-child { width: 100%; }
+}

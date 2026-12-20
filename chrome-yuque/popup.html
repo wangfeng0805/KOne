@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>连接工作台 · KasiQA 语雀助手</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; min-width:352px; font:14px/1.65 system-ui,sans-serif; color:#192945; background:#f3f6fb; }
+  main { background:white; padding:22px; }
+  @media (min-width:600px) {
+    body { display:grid; min-height:100vh; place-items:center; }
+    main { width:452px; border-radius:18px; padding:34px; border:1px solid #e0e7f1; box-shadow:0 10px 35px #142b5110; }
+  }
+  header { display:flex; align-items:center; gap:8px; font-weight:600; }
+  header { color:#2457d6; }
+  header b { width:25px; line-height:25px; border-radius:5px; text-align:center; background:#2457d6; color:white; font-size:19px; }
+  small { margin-left:auto; color:#687895; font-weight:400; }
+  h1 { font-size:20px; margin:20px 0 4px; }
+  p { font-size:13px; color:#566783; margin:4px 0 14px; }
+  #origin { font:600 14px/1.55 ui-monospace,monospace; overflow-wrap:anywhere; padding:12px; background:#f1f6ff; color:#1c478f; border-radius:7px; }
+  button { cursor:pointer; width:100%; border:none; font:inherit; border-radius:7px; padding:9px; color:#2457d6; background:#fff; }
+  #connect { color:white; background:#2457d6; font-weight:600; }
+  #connect:hover { background:#1744b5; }
+  button:disabled { opacity:.5; cursor:default; }
+  #remove { color:#66758d; font-size:13px; }
+  #status { margin:10px 0 0; color:#14755f; }
+  #status:empty { display:none; }
+  #status.error { color:#ae3b26; }
+</style>
+</head>
+<body>
+<main>
+  <header><b>K</b>KasiQA 语雀助手 <small id="version"></small></header>
+  <h1 id="heading">正在识别工作台…</h1>
+  <p id="hint">请核对公司工作台地址，仅授权你信任的站点。</p>
+  <p id="origin" hidden></p>
+  <p>助手只读取正文和附件清单。需要附件时，请从语雀自行下载，再上传到工作台。</p>
+  <button id="connect" disabled>授权并连接</button>
+  <p id="status" role="status" aria-live="polite"></p>
+  <button id="return" hidden>返回工作台</button>
+  <button id="remove" hidden>撤销当前地址授权</button>
+</main>
+<script src="workbench.js"></script>
+<script src="popup.js"></script>
+</body></html>

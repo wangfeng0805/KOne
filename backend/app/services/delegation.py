@@ -1,0 +1,46 @@
+"""Automatic steps for a manually assigned test design. No case acceptance here."""
+from fastapi import HTTPException
+
+from ..models import User
+from . import resolution
+from .auth import require_qa
+
+
+def check_access(db, job):
+    actor = db.query(User).filter_by(username=job.owner).populate_existing().first()
+    if not actor:
+        raise HTTPException(403, "委派账号已不可用")
+    require_qa(actor, db)
+
+
+def next_action(db, job, card, *, verify_access=None):
+    """Only advance unambiguous work. Run the normal card validators on every transition."""
+    if job.status == "decision":
+        if card.get("questions") or (job.state.get("attachment_ids") and db is not None):
+            card.setdefault("questions", [])
+            answers = resolution.questions(db, job, card)
+            if card["pending_ids"]:
+                return None, f"请确认剩余 {len(card['pending_ids'])} 个业务问题，小卡将继续分析测试范围。"
+        else:
+            answers = []
+        from .jobs import card_of
+        story = card_of(job, "zentao_story")["story"]
+        product = card["hierarchy"].get("product")
+        if (len(card.get("candidate_paths", [])) > 1
+                or (card.get("show_hierarchy") and not product)
+                or (story.get("product") and product and product != story["product"])):
+            return None, "请确认需求归属和测试范围。"
+        return dict(type="confirm_generation", hierarchy=card["hierarchy"], meta=card["meta"],
+                    selected_scopes=card.get("scope_options", []), answers=answers), ""
+
+    if card.get("cursor", 0) < card.get("total_parts", 0):
+        return None, "资料分段尚未分析完，请核对剩余资料。"
+    points = card["items"]
+    if not points:
+        return None, "尚无可用测试点，请核对测试范围。"
+    resolution.points(db, job, card, check_access=verify_access)
+    if any(part["status"] != "已分析" for part in card.get("parts", [])):
+        return None, "部分资料无法提取测试点，请核对测试范围。"
+    if card["pending_ids"]:
+        return None, f"请核对剩余 {len(card['pending_ids'])} 个测试点的规则依据和用例处理方式。"
+    return dict(type="confirm_coverage", items=points, revision=card["revision"]), ""

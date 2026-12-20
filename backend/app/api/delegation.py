@@ -1,0 +1,190 @@
+"""Intake for user-initiated assignments. A task survives leaving the workspace."""
+from queue import Queue
+from time import monotonic
+import logging
+from typing import Literal
+from uuid import uuid5, NAMESPACE_URL
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from . import chat, zentao
+from ..ai_platform import dispatch, workforce, tracing
+from ..db import get_db, SessionLocal
+from ..models import Library, User
+from ..schemas import ChatRequest
+from ..services import delegation, jobs, matrix_batches, review_files, yuque_agent
+from ..services.audit import record
+from ..services.auth import require_qa
+
+router = APIRouter(prefix="/api/zentao/delegate", tags=["zentao"],
+                   dependencies=[Depends(yuque_agent.select_reader)])
+log = logging.getLogger(__name__)
+
+
+class Assignment(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    url: str = Field(min_length=1, max_length=2048)
+    note: str = Field(default="", max_length=4000)
+    library_id: int = Field(default=1, ge=1)
+    include_tasks: StrictBool = False
+    # P0 is assigned only by the server for interactive continuations and retries.
+    priority: int = Field(default=1, ge=1, le=3, strict=True)
+    worker_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    sources: list[Literal["database", "knowledge"]] = Field(default_factory=list, max_length=2, description="本次授权的历史用例库或公司知识库（含规则、设计与代码片段）")
+
+
+def _receipt(job):
+    return dict(job_id=job.id, status=job.status, worker_id=job.state["delegation"].get("worker_id"))
+
+
+def _submit(job, db, priority):
+    dispatch.enqueue(db, job, origin=yuque_agent.reader_id(), priority=priority)
+    db.commit()
+    dispatch.pump()
+    db.refresh(job)
+    return _receipt(job)
+
+
+@router.post("", status_code=202)
+def assign(body: Assignment, user: User = Depends(require_qa), db: Session = Depends(get_db)):
+    info = zentao.story_info(body.url)
+    if not db.get(Library, body.library_id):
+        raise HTTPException(404, "用例库不存在")
+    # Per-account idempotency even if an HTTP retry races the first commit.
+    key = uuid5(NAMESPACE_URL, f"kasi:delegate:{user.id}:{body.request_id}").hex
+    # The original preference is immutable even after automatic assignment.
+    params = dict(employee="kasiqa", requested_worker_id=body.worker_id,
+                  **body.model_dump(exclude={"request_id", "worker_id"}))
+    job = jobs.create(db, user.username, f"#{info['story_id']} 禅道需求", "reading", [])
+    job.id = key
+    job.state.update(library_id=body.library_id, delegation=dict(params, worker_id=body.worker_id))
+    jobs.append(job, "已提交委派，接单后将读取需求及关联资料。")
+    record(db, job.owner, "委派测试任务", key, f"禅道 #{info['story_id']} · 小卡")
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        existing = jobs.load(db, user.username, key)
+        previous = existing.state.get("delegation", {})
+        if any(previous.get(k, 1 if k == "priority" else None) != v for k, v in params.items()):
+            raise HTTPException(409, "本次委派已提交，请重新发起新任务")
+        return _receipt(existing)
+    if db.get(workforce.Assignment, key):
+        raise HTTPException(409, "该委派任务已删除，请发起新的委派")
+    tracing.snapshot(db, job, "委派小卡", {"note":body.note,"sources":body.sources,
+                     "include_tasks":body.include_tasks,"priority":body.priority}, kind="action")
+    return _submit(job, db, body.priority)
+
+
+@router.post("/{job_id}/retry", status_code=202)
+def retry(job_id: str, user: User = Depends(require_qa), db: Session = Depends(get_db)):
+    with matrix_batches.edit(job_id):
+        return _retry(db, user, job_id)
+
+
+def _retry(db, user, job_id):
+    job = jobs.load(db, user.username, job_id, lock=True)
+    if job.status != "failed" or not job.state.get("delegation") or jobs.card_of(job, "zentao_story"):
+        raise HTTPException(409, "仅可重试尚未读取成功的委派任务")
+    job.status = "reading"
+    job.state["delegation"].pop("reason", None)
+    jobs.append(job, "已提交重新读取需求的请求。")
+    record(db, user.username, "重试委派读取", job.id)
+    tracing.snapshot(db, job, "重试读取需求", {}, kind="action")
+    return _submit(job, db, 0)
+
+
+def _intake(db, job):
+    options = job.state["delegation"]
+    result = zentao.fetch_story(options["url"], db, job.owner)
+    jobs.story_job(db, job.owner, result, job=job)
+    record(db, job.owner, "读取禅道需求", f"任务 {job.id}", "测试数字员工 · 小卡")
+    card = jobs.card_of(job, "zentao_story")
+    if options["include_tasks"] and card["tasks"]:
+        if len(card["tasks"]) > 20:
+            return "关联研发任务超过 20 项，请选择本次需要分析的任务。"
+        request = zentao.TasksReq(base_url=card["base_url"], story_id=card["story"]["id"],
+                                   task_ids=card["_taskChecked"])
+        zentao.fetch_tasks(request, db, job.owner, job)
+    else:
+        card.update(_taskChecked=[], _phase="done")
+    if any(s.get("status") != "ok" or s.get("scan_error") for s in card["sources"] + card["taskSources"]):
+        return "部分关联资料未读取成功，请补充资料或核对范围。"
+    if review_files.pending(card):
+        return "发现待确认的附件，请选择需要解析的资料。"
+    return ""
+
+
+def _fail_read(job_id, owner, exc, started):
+    with SessionLocal() as db:
+        job = jobs.load(db, owner, job_id, lock=True)
+        if job.status != "reading":
+            return
+        job.status = "failed"
+        reason = "读取未完成，请检查禅道编号、权限和连接后重试。"
+        job.state["delegation"]["reason"] = reason
+        jobs.append(job, reason)
+        tracing.snapshot(db, job, "读取委派需求失败", {"error":tracing.error_info(exc)},
+                         kind="error", status="error", start=started, summary=type(exc).__name__)
+        db.commit()
+
+
+def _read(job_id, owner):
+    started = monotonic()
+    try:
+        with SessionLocal() as db:
+            job = jobs.load(db, owner, job_id)
+            if job.status != "reading":
+                return
+            delegation.check_access(db, job)
+            reason = _intake(db, job)
+            tracing.read_snapshot(db, job, jobs.card_of(job, "zentao_story"), started)
+            job.status = "tasks"
+            if reason:
+                job.state["delegation"]["reason"] = reason
+                jobs.append(job, reason)
+                db.commit()
+                return
+            # The intake and the transition to analysis are one transaction.
+            jobs.prepare(db, owner, ChatRequest(job_id=job_id, library_id=job.state["library_id"],
+                         message=job.state["delegation"]["note"]), automatic=True)
+    except Exception as exc:
+        log.exception("读取委派需求失败 %s", job_id)
+        _fail_read(job_id, owner, exc, started)
+        return
+    chat.process(job_id, owner, None)
+
+
+def _run_turn(ticket: dispatch.Ticket, events: Queue | None) -> None:
+    with yuque_agent.use_reader(ticket.origin):
+        if ticket.stage == "reading":
+            _read(ticket.job_id, ticket.actor)
+            return
+        with SessionLocal() as db:
+            if not db.get(dispatch.Ticket, ticket.id):
+                return  # a stale callback after recovery must not run a new batch
+            job = jobs.load(db, ticket.actor, ticket.job_id)
+            batch = job.state.get("matrix_run")
+        if batch:
+            run_id = batch["analysis"]["run_id"]
+            matrix_batches.advance(ticket.actor, ticket.job_id, run_id)
+        else:
+            chat.process(ticket.job_id, ticket.actor, events, close_stream=False)
+
+
+def _failed_turn(job) -> None:
+    if job.status not in jobs.RUNNING:
+        return
+    if not matrix_batches.recover(job, "后台处理暂时中断，已保留进度，请继续分析。"):
+        job.status = "failed"
+        reason = "后台处理暂时中断，请重试。"
+        if job.state.get("delegation"):
+            job.state["delegation"]["reason"] = reason
+        jobs.append(job, reason)
+
+
+dispatch.register("kasiqa", _run_turn, _failed_turn)

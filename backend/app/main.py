@@ -1,17 +1,29 @@
+import asyncio
+import json
 import logging
+import re
 from contextlib import asynccontextmanager
+from io import BytesIO
 from pathlib import Path
+from urllib.parse import urlsplit
+from zipfile import ZipFile
 
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Request, Depends
+from starlette.requests import HTTPConnection
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .api import knowledge, auth, cases, catalog, chat, zentao
+from .api import deletions, platform, enterprise, bugs, operations, knowledge, auth, cases, catalog, chat, zentao
+from .api import export_templates, delegation, support, guide, traces
+from .ai_platform import dispatch, model_settings, tracing, gateway
+from .api.model_settings import router as model_router
+from .ai_platform.model_mode import MODES, use_mode
 from .config import settings
 from .db import Base, SessionLocal, engine, ensure_schema
 from .models import Library
 from .services.auth import ensure_admin
 from .services.cases import rebuild_index
+from .services import field_search
 from .services.modules import backfill_case_hierarchy, seed_default_tree
 from .services.llm import chat_client, embed_info, embedding_enabled
 from .services.search_index import index
@@ -21,12 +33,20 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 STATIC = Path(__file__).resolve().parent.parent.parent / "frontend"
 
 
+async def _trace_cleanup():
+    while True:
+        await asyncio.sleep(3600)
+        await asyncio.to_thread(tracing.maintain)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(engine)
     ensure_schema()
+    field_search.install(engine)
     db = SessionLocal()
     try:
+        model_settings.load(db)
         chat.recover_interrupted(db)
         ensure_admin(db)
         lib = db.query(Library).filter_by(name="测试组标准产品测试用例库").first()
@@ -37,16 +57,47 @@ async def lifespan(_: FastAPI):
         if lib:
             seed_default_tree(db, lib.id)
             db.commit()
+        from .ai_platform.spaces import bootstrap
+        bootstrap(db)
         backfill_case_hierarchy(db)
         rebuild_index(db)
     finally:
         db.close()
-    yield
+    # Pending turns may depend on the rebuilt search index.
+    tracing.version()
+    tracing.maintain()
+    dispatch.pump()
+    cleanup = asyncio.create_task(_trace_cleanup())
+    try:
+        yield
+    finally:
+        cleanup.cancel()
+        await asyncio.gather(cleanup, return_exceptions=True)
 
 
-app = FastAPI(title="KasiQA · 卡司测试 Agent 平台", version="1.1.0", lifespan=lifespan)
-for r in (auth.router, catalog.router, knowledge.router, cases.router, chat.router, zentao.router):
+async def collect_model_calls(request: HTTPConnection):
+    if request.scope["type"] != "http":
+        yield
+        return
+    # Uploads and searches may call models without an explicit job trace.
+    # Nested track() scopes own their own records and are never counted twice.
+    with gateway.collect() as records:
+        try:
+            yield
+        finally:
+            if records:
+                await asyncio.to_thread(gateway.persist, records, getattr(request.state,"metrics_actor",None))
+
+
+app = FastAPI(dependencies=[Depends(collect_model_calls)], title="KASI ONE · AI NATIVE WORKSPACE", version="1.2.0", lifespan=lifespan)
+for r in (deletions.router, platform.router, enterprise.router, bugs.router, operations.router, auth.router, catalog.router, knowledge.router, cases.router, chat.router, zentao.router):
     app.include_router(r)
+app.include_router(export_templates.router)
+app.include_router(delegation.router)
+app.include_router(support.router)
+app.include_router(model_router)
+app.include_router(guide.router)
+app.include_router(traces.router)
 
 
 @app.get("/healthz")
@@ -59,11 +110,45 @@ def healthz():
 @app.middleware("http")
 async def no_stale_frontend(request, call_next):
     """前端自有文件每次重新校验，避免升级后浏览器缓存旧 app.js/app.css 导致按钮失效、列错位。"""
-    resp = await call_next(request)
-    p = request.url.path
+    values = request.headers.getlist("x-ai-mode")
+    if values and (len(values) != 1 or values[0] not in MODES):
+        return JSONResponse({"detail": "请选择本地、混合或云端模式"}, status_code=400)
+    default = model_settings.snapshot().mode
+    mode = values[0] if values and default != "local" else default
+    with use_mode(mode):
+        resp = await call_next(request)
+    p = request.scope["path"]
+    if p.startswith("/api/"):
+        resp.headers["X-AI-Default-Mode"] = model_settings.snapshot().mode
     if p == "/" or (p.startswith("/static/") and not p.startswith("/static/vendor/")):
-        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+        resp.headers.setdefault("Cache-Control", "no-cache, must-revalidate")
     return resp
+
+
+@app.get("/static/kasiqa-yuque-extension-1.3.zip", include_in_schema=False)
+@app.get("/static/kasiqa-yuque-extension.zip", include_in_schema=False)
+def download_yuque_extension(request: Request):
+    """Suggest only the download origin. Chrome access still needs user consent."""
+    scheme = request.scope["scheme"]
+    host = request.headers.get("host", "")
+    if scheme not in {"http", "https"} or not re.fullmatch(
+        r"(?:[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?", host
+    ):
+        raise HTTPException(400, "工作台地址无效")
+    origin = f"{scheme}://{host.lower()}"
+    try:
+        if urlsplit(origin).port == 0:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(400, "工作台地址无效") from None
+    filename = "kasiqa-yuque-extension.zip"
+    data = BytesIO((STATIC / filename).read_bytes())
+    with ZipFile(data, "a") as package:
+        package.writestr("chrome-yuque/workbench.json", json.dumps({"origin": origin}))
+    return Response(data.getvalue(), media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "private, no-store",
+    })
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -72,7 +157,8 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 @app.get("/")
 def home():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
-    for name in ("app.js", "app.css"):
+    for name in ("model-settings.js", "model-settings.css", "model-modes.css", "operation-guide.js", "operation-guide.css", "support.js", "support.css", "workbench.js", "workbench.css", "work-report.js", "requirement-pool.js", "execution-trace.js", "execution-trace.css", "platform.js", "platform.css", "app.js", "app.css", "yuque-reader.js", "matrix.js", "matrix.css",
+                 "enterprise.js", "enterprise.css", "bugs.js", "bugs.css", "client-excel.js", "client-excel.css", "step-files.js"):
         ver = int((STATIC / name).stat().st_mtime)
         html = html.replace(f"/static/{name}\"", f"/static/{name}?v={ver}\"")
     return HTMLResponse(html, headers={"Cache-Control": "no-cache, must-revalidate"})

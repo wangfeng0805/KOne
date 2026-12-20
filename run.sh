@@ -18,4 +18,4 @@ if grep -Eq '^DATABASE_URL=postgresql.*(127\.0\.0\.1|localhost)' .env && command
 fi
 
 cd backend
-exec ../.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}" --workers 1
+exec ../.venv/bin/uvicorn app.main:app --host "${HOST:-0.0.0.0}" --port "${PORT:-8000}" --workers 1

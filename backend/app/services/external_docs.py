@@ -88,8 +88,9 @@ def classify_link(url: str) -> str:
 
 
 SOURCE_LABELS = {
+    "zentao_bug": "禅道 Bug",
     "zentao_story": "禅道需求", "zentao_task": "禅道研发任务", "zentao_file": "禅道附件",
-    "yuque": "语雀文档", "feishu": "飞书文档", "figma": "Figma 设计稿", "upload": "上传文件", "other": "外部链接",
+    "yuque": "语雀文档", "yuque_file": "语雀附件", "feishu": "飞书文档", "figma": "Figma 设计稿", "upload": "上传文件", "other": "外部链接",
 }
 
 
@@ -146,7 +147,7 @@ def ocr_remote_images(text: str, client: httpx.Client | None = None, limit: int 
 
 # ---------------------------------------------------------------- 语雀
 def fetch_yuque(url: str, user: str = "") -> dict:
-    from . import yuque_browser
+    from . import yuque_browser, yuque_agent
 
     p = urlparse(url)
     parts = [x for x in p.path.split("/") if x]
@@ -155,6 +156,9 @@ def fetch_yuque(url: str, user: str = "") -> dict:
     ns, slug = f"{parts[0]}/{parts[1]}", parts[2]
     if p.scheme != "https" or classify_link(url) != "yuque" or p.username or p.port not in (None, 443):
         raise SourceError("请使用语雀 HTTPS 文档链接")
+    if (user and p.hostname in ("www.yuque.com", "yuque.com")
+            and (yuque_agent.connected(user) or yuque_agent._requested.get())):
+        return yuque_agent.read(user, url)
     if not settings.YUQUE_TOKEN and user and yuque_browser.enabled(user):
         return yuque_browser.read(user, url)
     base = f"https://{p.hostname}"
@@ -179,7 +183,7 @@ def fetch_yuque(url: str, user: str = "") -> dict:
             body = r.text
             m = re.search(r"^#\s+(.+)$", body, re.M)
             return {"title": m.group(1).strip() if m else slug, "text": ocr_remote_images(body, c)}
-    raise SourceError("请点击「登录语雀」，登录后关闭专用窗口，再重新读取文档")
+    raise SourceError("语雀助手未连接或无阅读权限，请检查本机 Chrome 和工作台登录状态")
 
 
 # ---------------------------------------------------------------- 飞书
@@ -322,7 +326,7 @@ def save_source(db: Session, user: str, *, source_type: str, title: str, url: st
         mime = mime or "text/markdown"
     att = Attachment(kind=kind, filename=(filename or title)[:250], stored_path=str(path), mime=mime or "",
                      size=size, caption=f"{SOURCE_LABELS.get(source_type, '来源')}（{len(text)} 字）",
-                     extracted_text=text[:60000], uploaded_by=user,
+                     extracted_text=text if source_type == "yuque" else text[:60000], uploaded_by=user,
                      source_type=source_type, source_url=url[:1000])
     db.add(att)
     db.flush()
@@ -358,8 +362,14 @@ def fetch_link(db: Session, user: str, url: str, kind: str, parent: str = "") ->
         return [source_brief(None, source_type=typ, title=url, url=url, status="failed", message=str(e), parent=parent)]
     out = []
     att = save_source(db, user, source_type=typ, title=res["title"], url=url,
-                      kind="design" if typ == "figma" else kind, text=res["text"])
+                      kind="design" if typ == "figma" else kind, text=res["text"]) if res["text"] or not res.get("files") else None
     out.append(source_brief(att, source_type=typ, title=res["title"], url=url, parent=parent))
+    if res.get("files"):
+        out[-1]["files"] = res["files"]
+    if typ == "yuque" and res.get("scan"):
+        out[-1]["scan"] = res["scan"]
+    elif typ == "yuque":
+        out[-1]["method"] = "external"
     if res.get("image"):
         words = ocr_image_bytes(res["image"])
         img = save_source(db, user, source_type="figma", title=f"{res['title']}（画板截图）", url=url,

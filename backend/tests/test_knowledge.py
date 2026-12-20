@@ -29,7 +29,7 @@ def corpus(tmp_path, monkeypatch):
         app.dependency_overrides[get_db] = lambda: session
         with TestClient(app) as client:
             assert client.post("/api/knowledge/search", data={"q": "x"}).status_code == 401
-            app.dependency_overrides[current_user] = lambda: SimpleNamespace(username="alice")
+            app.dependency_overrides[current_user] = lambda: SimpleNamespace(username="alice",id=1,role="member")
             monkeypatch.setattr(llm, "embed_info", lambda: {"enabled": False})
             monkeypatch.setattr(llm, "embed", lambda *a, **kw: None)
 

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from sqlalchemy.orm import Session
 
 from ..models import CASE_TYPES, STAGES, TestCase
-from ..services import cases as case_svc
+from ..services import advice, cases as case_svc, zentao
 from ..services.modules import module_paths, split_hierarchy
 
 
@@ -19,7 +19,9 @@ class TurnContext:
     confirmed_meta: dict = field(default_factory=dict)       # 用户在决策卡确认过的归属与元数据
     seen: dict[int, dict] = field(default_factory=dict)      # 本轮检索/查看过的已有用例
     drafts: list[dict] = field(default_factory=list)         # 本轮生成的用例草稿
+    project: str = ""
     decision_card: dict | None = None                        # 本轮弹出的交互式决策卡片
+    database: bool = True                                   # 本次任务是否允许使用历史用例
 
 
 def _tool(name: str, desc: str, props: dict, required: list[str]) -> dict:
@@ -57,8 +59,8 @@ TOOLS = [
                                   "description": "2-4 个供用户一键点选的候选路径，如 ['/会员卡/次卡', '/小程序/会员']"},
               "version": {"type": "string", "description": "从文档识别出的版本号（如 'v2.4'），未识别留空供用户填"},
               "requirement_ids": {"type": "string", "description": "从文档识别出的研发需求ID（如 'CR-108'），未识别留空供用户填"},
-              "prd_doc": {"type": "string", "description": "关联的 Prod 文档名称或链接"},
-              "design_doc": {"type": "string", "description": "关联的研发设计文档名称或链接"},
+              "prd_doc": {"type": "string", "description": "PRD 文档名称或链接，多份用中文分号分隔，排除禅道需求和任务的编号及地址"},
+              "design_doc": {"type": "string", "description": "研发设计文档名称或链接，多份用中文分号分隔，排除禅道需求和任务的编号及地址"},
               "case_type": {"type": "string", "enum": CASE_TYPES},
               "stage": {"type": "string", "enum": STAGES},
               "scope_options": {"type": "array", "items": {"type": "string"},
@@ -117,9 +119,13 @@ def _resolve_module(ctx: TurnContext, fragment: str | None) -> int | None:
 
 def search_cases(ctx: TurnContext, query: str, module_path: str | None = None,
                  priority: list[int] | None = None, case_type: str | None = None, top_k: int = 10):
+    if not ctx.database:
+        return {"error": "本次委派未授权使用历史用例库"}
     filters = {"library_id": ctx.library_id, "module_id": _resolve_module(ctx, module_path),
                "priority": priority, "case_type": case_type, "status": ["active", "draft", "investigate"]}
+    filters["project"] = ctx.project
     hits = case_svc.search(ctx.db, query, filters, min(int(top_k or 10), 30))
+    hits = [h for h in hits if advice.allowed(h.get("projects") or [],ctx.project)]
     for h in hits:
         ctx.seen[h["id"]] = h
     return {"count": len(hits), "cases": [
@@ -128,8 +134,10 @@ def search_cases(ctx: TurnContext, query: str, module_path: str | None = None,
 
 
 def get_case(ctx: TurnContext, case_id: int):
+    if not ctx.database:
+        return {"error": "本次委派未授权使用历史用例库"}
     case = ctx.db.get(TestCase, int(case_id))
-    if not case:
+    if not case or case.status == "deleted" or case.library_id != ctx.library_id or not advice.allowed(case.projects or [], ctx.project):
         return {"error": f"用例 {case_id} 不存在"}
     path = module_paths(ctx.db).get(case.module_id, "")
     ctx.seen[case.id] = case_svc.brief(case, path)
@@ -177,8 +185,8 @@ def ask_user_decision(ctx: TurnContext, title: str, show_hierarchy: bool = True,
         "meta": {
             "version": version.strip(),
             "requirement_ids": requirement_ids.strip(),
-            "prd_doc": prd_doc.strip(),
-            "design_doc": design_doc.strip(),
+            "prd_doc": prd_doc,
+            "design_doc": design_doc,
             "case_type": case_type if case_type in CASE_TYPES else "功能测试",
             "stage": stage if stage in STAGES else "功能测试阶段",
         },
@@ -186,6 +194,7 @@ def ask_user_decision(ctx: TurnContext, title: str, show_hierarchy: bool = True,
         "questions": qs[:6],
         "attachment_ids": list(ctx.attachment_ids),
     }
+    zentao.clean_document_fields(ctx.decision_card["meta"])
     return {"status": "decision_card_prepared",
             "note": "交互式确认卡已准备好，请立即调用 final_answer(card_intent='decision_card') 结束本轮，等待用户在卡片上确认。"}
 
@@ -227,16 +236,17 @@ def propose_cases(ctx: TurnContext, cases: list[dict], basis: str = ""):
             "keywords": str(c.get("keywords", "")).strip(),
             "version": str(cmeta.get("version") or c.get("version") or "").strip(),
             "requirement_ids": str(cmeta.get("requirement_ids") or c.get("requirement_ids") or "").strip(),
-            "prd_doc": str(cmeta.get("prd_doc") or c.get("prd_doc") or "").strip(),
-            "design_doc": str(cmeta.get("design_doc") or c.get("design_doc") or "").strip(),
+            "prd_doc": cmeta.get("prd_doc", c.get("prd_doc")),
+            "design_doc": cmeta.get("design_doc", c.get("design_doc")),
             "attachment_ids": list(ctx.attachment_ids),
             "basis": basis,
         }
+        zentao.clean_document_fields(draft)
         if not draft["title"]:
             continue
-        sims = case_svc.similar(ctx.db, draft["title"], draft["precondition"], steps, ctx.library_id, top_k=3)
-        draft["similar"] = [{"id": s["id"], "title": s["title"], "module_path": s["module_path"],
-                             "similarity": s["similarity"]} for s in sims]
+        draft["projects"] = [ctx.project] if ctx.project else []
+        sims = advice.compare(ctx.db, ctx.library_id, draft, project=ctx.project, limit=3) if ctx.database else []
+        draft.update(similar=sims, quality=advice.quality(draft))
         ctx.drafts.append(draft)
         report.append({"draft_id": draft["draft_id"], "title": draft["title"],
                        "possible_duplicates": [s["id"] for s in draft["similar"]]})

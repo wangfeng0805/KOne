@@ -1,0 +1,680 @@
+// Isolate monitoring and its refresh timer to the active admin tab.
+const SchedulerPanel = {
+  props:['api','agents'],
+  setup(props) {
+    const {ref,computed,onMounted,onBeforeUnmount} = Vue;
+    const endpoint='/api/platform/scheduler';
+    const stages={question:'测试问答',reading:'读取需求',analysis:'需求分析',generating:'生成用例',reviewing:'用例自检'};
+    const priorities=['交互续办','常规委派','批量或低优先级','后台任务'];
+    const snapshot=ref(null), updated=ref(''), loading=ref(false), refreshError=ref('');
+    const form=ref(null), saving=ref(false), conflict=ref(false), saveError=ref('');
+    const filter=ref('all'), actor=ref('');
+    const tasks=computed(()=>(snapshot.value?.tasks || []).filter(t=>
+      (!actor.value || actor.value===t.actor) && (filter.value==='all'||filter.value===t.status)));
+    const config=computed(()=>snapshot.value?.config);
+    const summary=computed(()=>snapshot.value?.summary);
+    // Old servers expose a single hard limit. Never invent burst values in their PUTs.
+    const elastic=computed(()=>typeof config.value?.borrowing_enabled==='boolean' && Number.isInteger(config.value.burst_limit));
+    const fields=computed(()=>[
+      {key:'global_limit',label:'全局并发上限',unit:'个',max:32},
+      ...(Number.isInteger(config.value?.resident_count)?[{key:'resident_count',label:'每账号常驻小卡',unit:'名',max:32}]:[]),
+      {key:'user_limit',label:elastic.value?'单账号基础并发':'单账号并发上限',unit:'个',max:32},
+      ...(elastic.value?[{key:'burst_limit',label:'单账号弹性上限',unit:'个',max:32}]:[]),
+      {key:'queue_limit',label:'单账号排队上限',unit:'项',max:500},
+      {key:'aging_minutes',label:'优先级提升间隔',unit:'分钟',max:120},
+    ]);
+    const ceiling=computed(()=>Math.min(config.value.global_limit,
+      elastic.value && config.value.borrowing_enabled?config.value.burst_limit:config.value.user_limit));
+    const valid=(v,max)=>Number.isInteger(v) && v>=1 && v<=max;
+    const invalidPair=computed(()=>elastic.value && form.value && valid(form.value.user_limit,32) &&
+      valid(form.value.burst_limit,32) && form.value.burst_limit<form.value.user_limit);
+    const canSave=computed(()=>form.value && !saving.value && !conflict.value && !invalidPair.value &&
+      fields.value.every(f=>valid(form.value[f.key],f.max)) && (fields.value.some(f=>form.value[f.key]!==config.value[f.key]) ||
+      (elastic.value && form.value.borrowing_enabled!==config.value.borrowing_enabled)));
+    const timeFormat=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',
+      hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+    function eventTime(at) {
+      const timestamp=Date.parse(at);
+      return Number.isFinite(timestamp)?timeFormat.format(timestamp):'—';
+    }
+    function eventLabel(e) {
+      if(e.action==='recover') return '重启回收';
+      if(e.action==='borrow') return e.borrowed?'借用':'启用临时员工';
+      if(e.action==='return') return e.borrowed?'归还':'回收临时员工';
+      return '—';
+    }
+    function duration(seconds) {
+      if(seconds>0 && seconds<1) return '不足1秒';
+      const s=Math.round(seconds);
+      if(s>=3600) return Math.floor(s/3600)+'小时'+Math.floor(s%3600/60)+'分';
+      return (s>=60?Math.floor(s/60)+'分':'')+(s%60)+'秒';
+    }
+    function edit(open) {
+      form.value=open?{...config.value}:null;
+      conflict.value=false; saveError.value='';
+    }
+    function display(data) {
+      snapshot.value=data;
+      if(actor.value && !data.users.some(u=>u.actor===actor.value)) actor.value='';
+      updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+      refreshError.value='';
+    }
+    // Invalidate older GETs before a write, so a slow poll cannot undo a successful save.
+    let ticket=0, timer;
+    function lostAccess(error) {
+      if(error.status!==403) return false;
+      clearInterval(timer); timer=null;
+      snapshot.value=null; updated.value=''; actor.value='';
+      edit(false);
+      refreshError.value='当前账号没有查看调度数据的权限。';
+      return true;
+    }
+    async function refresh(reset=false) {
+      if(saving.value || loading.value) return;
+      const request=++ticket;
+      loading.value=true;
+      try {
+        const data=await props.api(endpoint,{quiet:true});
+        if(ticket!==request) return;
+        display(data);
+        if(!timer) timer=setInterval(poll,5000);
+        if(reset && form.value) edit(true);
+        else if(form.value && data.config.revision!==form.value.revision) conflict.value=true;
+      } catch(e) {
+        if(ticket===request && !lostAccess(e)) refreshError.value='获取调度数据失败，请重试。'+(snapshot.value?'当前显示上次成功刷新的数据。':'');
+      } finally { if(ticket===request) loading.value=false; }
+    }
+    async function save() {
+      if(!canSave.value) return;
+      const request=++ticket;
+      saving.value=true; loading.value=false; saveError.value='';
+      try {
+        const data=await props.api(endpoint,{method:'PUT',json:{...form.value},quiet:true});
+        if(ticket!==request) return;
+        display(data); edit(false);
+        ElementPlus.ElMessage.success('调度配置已生效');
+      } catch(e) {
+        if(ticket!==request || lostAccess(e)) return;
+        if(e.status===409) conflict.value=true;
+        else saveError.value='保存失败，请检查配置后重试。';
+      } finally { saving.value=false; }
+    }
+    function poll() { if(!document.hidden) refresh(); }
+    onMounted(()=>{
+      refresh();
+      timer=setInterval(poll,5000);
+    });
+    onBeforeUnmount(()=>{clearInterval(timer);ticket++;});
+    return {fields,stages,priorities,snapshot,updated,loading,refreshError,form,saving,conflict,saveError,
+      filter,actor,tasks,config,summary,elastic,ceiling,invalidPair,eventTime,eventLabel,
+      valid,canSave,duration,edit,refresh,save};
+  },
+  template:`
+    <div class="ap-scheduler">
+      <div class="aps-row aps-heading">
+        <h1>数字员工调度</h1>
+        <small v-if="updated">{{updated}} 更新 · 每 5 秒刷新</small>
+        <el-button :disabled="loading || saving" @click="refresh()">刷新数据</el-button>
+        <el-button v-if="snapshot && !form" type="primary" @click="edit(true)">调度配置</el-button>
+      </div>
+      <p v-if="refreshError" role="alert">{{refreshError}}</p>
+      <p v-if="!snapshot && loading">正在读取资源占用…</p>
+      <template v-if="snapshot">
+        <section class="aps-metrics">
+          <div>全局并发<strong>{{summary.running}} <span>/ {{config.global_limit}}</span></strong>
+            <small class="aps-wait" v-if="summary.running>config.global_limit">已降限，等待运行中的任务释放资源</small>
+            <small v-else>空闲 {{summary.available}} · 活跃账号 {{summary.active_users}}</small></div>
+          <div>排队任务<strong :class="{'aps-wait':summary.queued}">{{summary.queued}}</strong>
+            <small>{{summary.queued?'最长等待 '+duration(summary.max_wait_seconds):'暂无等待'}}</small></div>
+          <div>平均等待<strong>{{summary.finished_today?duration(summary.avg_wait_seconds):'—'}}</strong>
+            <small>今日已结束 {{summary.finished_today}} 轮</small></div>
+          <div>平均处理耗时<strong>{{summary.finished_today?duration(summary.avg_run_seconds):'—'}}</strong>
+            <small>按今日已结束轮次统计</small></div>
+        </section>
+        <section v-if="elastic" class="aps-capacity" aria-label="并发使用情况">
+          <div class="aps-meter">
+            <span>资源利用率 <b>{{summary.utilization}}%</b></span>
+            <div aria-hidden="true">
+              <i :style="{flex:summary.base_running}"></i>
+              <i :style="{flex:summary.borrowed}"></i>
+              <i :style="{flex:summary.available}"></i>
+            </div>
+          </div>
+          <span class="aps-key">基础占用 <b>{{summary.base_running}}</b></span>
+          <span class="aps-key aps-borrow">借用中 <b>{{summary.borrowed}}</b></span>
+          <span :class="{'aps-reclaim':summary.reclaiming}">待回收 <b>{{summary.reclaiming}}</b></span>
+          <span>临时员工 <b>{{summary.temporary_running}}</b></span>
+        </section>
+        <form v-if="form" class="aps-config" @submit.prevent="save">
+          <div class="aps-row">
+            <h2>调度配置</h2>
+            <label v-if="elastic" class="aps-switch">
+              <input type="checkbox" role="switch" v-model="form.borrowing_enabled" :disabled="saving">
+              自动借用空闲资源
+            </label>
+          </div>
+          <div class="aps-fields" :class="{'aps-elastic':fields.length===5,'aps-resident':fields.length===6}">
+            <label v-for="f in fields" :key="f.key">{{f.label}}<small>1–{{f.max}} {{f.unit}}</small>
+              <input type="number" :aria-label="f.label" required min="1" :max="f.max" :disabled="saving"
+                :aria-invalid="!valid(form[f.key],f.max) || (f.key==='burst_limit' && invalidPair)" v-model.number="form[f.key]">
+            </label>
+          </div>
+          <div v-if="invalidPair" role="alert">单账号弹性上限不能低于基础并发。弹性上限包含基础额度。</div>
+          <p v-if="config.resident_count">常驻人数独立于并发额度。调整只影响系统创建的小卡，手工新增员工不受影响。忙碌的小卡在本轮完成后切换，历史记录保留。</p>
+          <p v-if="elastic">借用时按需启用临时员工。弹性上限包含基础额度，实际并发受全局上限约束。关闭借用或调低上限后，运行中的任务会正常完成。</p>
+          <p v-else>保存后生效。调低上限不会中断运行中的任务，也不会清空队列。</p>
+          <div v-if="conflict" class="aps-row" role="alert">其他管理员已修改配置，请刷新配置后重新编辑。刷新会放弃当前修改。
+            <el-button size="small" :disabled="loading" @click="refresh(true)">刷新配置</el-button>
+          </div>
+          <div v-else-if="saveError" role="alert">{{saveError}}</div>
+          <div class="aps-row aps-actions">
+            <el-button :disabled="saving" @click="edit(false)">取消</el-button>
+            <el-button native-type="submit" type="primary" :loading="saving" :disabled="!canSave">保存配置</el-button>
+          </div>
+        </form>
+        <p class="aps-note">
+          <template v-if="elastic">
+            <b>{{config.borrowing_enabled?'自动借用已开启':'自动借用已关闭'}}</b> · 每账号<template v-if="config.resident_count">默认常驻小卡 {{config.resident_count}} 名，</template>基础并发 {{config.user_limit}} 个，当前最多 {{ceiling}} 个。
+            <template v-if="config.borrowing_enabled">空闲时按需借用，优先分给运行数少的账号。</template>
+            <template v-if="summary.reclaiming">任务完成后释放待回收名额。</template>
+          </template>
+          <template v-else>优先为运行任务少的账号分配空闲资源。每账号最多并发 {{ceiling}} 个。</template>
+          测试问答、个人生成和数字员工共享额度。每账号最多排队 {{config.queue_limit}} 项，等待每满 {{config.aging_minutes}} 分钟优先级提升一级。
+        </p>
+        <article>
+          <div class="aps-row aps-bar">
+            <h2>账号占用</h2>
+            <small>仅显示运行或排队中的账号</small>
+          </div>
+          <div class="aps-scroll aps-users" v-if="snapshot.users.length">
+            <table aria-label="账号占用">
+              <thead><tr><th>账号</th><th>运行中 / 上限</th>
+                <template v-if="elastic"><th>基础占用</th><th>借用中</th><th>待回收</th><th>临时员工</th></template>
+                <th>排队中</th><th>最长等待</th></tr></thead>
+              <tbody>
+                <tr v-for="u in snapshot.users" :key="u.actor">
+                  <td data-label="账号">{{u.display_name}} <small v-if="u.display_name!==u.actor">{{u.actor}}</small></td>
+                  <td data-label="运行中 / 上限"><progress aria-hidden="true" :value="u.running" :max="ceiling"></progress>{{u.running}} / {{ceiling}}</td>
+                  <template v-if="elastic">
+                    <td data-label="基础占用">{{u.base_running}}</td>
+                    <td data-label="借用中" :class="{'aps-borrow':u.borrowed}">{{u.borrowed}}</td>
+                    <td data-label="待回收" :class="{'aps-reclaim':u.reclaiming}">{{u.reclaiming}}</td>
+                    <td data-label="临时员工">{{u.temporary_running}}</td>
+                  </template>
+                  <td data-label="排队中">{{u.queued}}</td>
+                  <td data-label="最长等待">{{u.queued?duration(u.max_wait_seconds):'—'}}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="aps-empty" v-else>当前没有账号占用资源或排队。</div>
+        </article>
+        <article>
+          <div class="aps-row aps-bar">
+            <h2>任务明细</h2>
+            <select aria-label="筛选账号" v-model="actor">
+              <option value="">全部账号</option>
+              <option v-for="u in snapshot.users" :key="u.actor" :value="u.actor">{{u.display_name}} · {{u.actor}}</option>
+            </select>
+            <div class="aps-tabs">
+              <button v-for="(name,key) in {all:'全部任务',running:'运行中',queued:'排队中'}"
+                :key="key" :aria-pressed="filter===key" @click="filter=key">{{name}}</button>
+            </div>
+          </div>
+          <div class="aps-scroll aps-task-scroll" v-if="tasks.length">
+            <table class="aps-tasks" aria-label="任务明细">
+              <thead><tr><th>状态 / 编号</th><th>账号 / 数字员工</th><th>角色 / 阶段</th><th>优先级</th><th>等待</th><th>已运行</th><th>{{elastic?'额度 / 排队原因':'排队原因'}}</th></tr></thead>
+              <tbody>
+                <tr v-for="t in tasks" :key="t.id+':'+t.status">
+                  <td data-label="状态 / 编号"><span class="aps-state" :class="t.status">{{t.status==='queued'?'排队中':'运行中'}}</span>
+                    <small class="aps-sub" :title="t.id">#{{t.id.slice(0,8)}}</small></td>
+                  <td data-label="账号 / 数字员工">{{t.display_name}} <small v-if="t.actor!==t.display_name">{{t.actor}}</small><small class="aps-sub">{{t.worker_name || '待分配'}}<span v-if="t.temporary"> · 临时</span></small></td>
+                  <td data-label="角色 / 阶段">{{agents[t.role]?.name || t.role}}<small class="aps-sub">{{stages[t.stage] || t.stage}}</small></td>
+                  <td data-label="优先级"><small v-if="t.priority!==t.effective_priority">P{{t.priority}} → </small><b>P{{t.effective_priority}}</b>
+                    <small class="aps-sub">{{priorities[t.priority]}}</small></td>
+                  <td data-label="等待">{{duration(t.wait_seconds)}}</td>
+                  <td data-label="已运行">{{t.status==='running'?duration(t.run_seconds):'—'}}</td>
+                  <td :data-label="elastic?'额度 / 排队原因':'排队原因'">
+                    <template v-if="elastic && t.status==='running'">
+                      <span :class="{'aps-borrow':t.borrowed}">{{t.borrowed?'借用中':'基础额度'}}</span>
+                      <small class="aps-sub aps-reclaim" v-if="t.reclaiming">待回收</small>
+                    </template>
+                    <template v-else>{{t.reason || '—'}}</template>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-else class="aps-empty">{{actor || filter!=='all'?'没有符合筛选条件的任务。':'当前没有运行或排队中的任务。'}}</div>
+        </article>
+        <article v-if="elastic">
+          <div class="aps-row aps-bar">
+            <h2>资源借用与归还记录</h2>
+            <small>最近 50 条 · 北京时间</small>
+          </div>
+          <div class="aps-scroll aps-events" v-if="snapshot.events?.length">
+            <table aria-label="资源借用与归还记录">
+              <thead><tr><th>时间</th><th>操作</th><th>账号</th><th>角色</th><th>数字员工</th><th>任务编号</th></tr></thead>
+              <tbody>
+                <tr v-for="e in snapshot.events" :key="e.job_id+':'+e.at+':'+e.action">
+                  <td data-label="时间"><time :datetime="e.at">{{eventTime(e.at)}}</time></td>
+                  <td data-label="操作" :class="{'aps-borrow':e.action==='borrow'}">{{eventLabel(e)}}</td>
+                  <td data-label="账号">{{e.display_name}} <small v-if="e.actor!==e.display_name">{{e.actor}}</small></td>
+                  <td data-label="角色">{{agents[e.role]?.name || e.role}}</td>
+                  <td data-label="数字员工">{{e.worker_name || '—'}}<small v-if="e.temporary"> · 临时</small></td>
+                  <td data-label="任务编号" :title="e.job_id">#{{e.job_id.slice(0,8)}}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-else class="aps-empty">暂无资源借用与归还记录。</div>
+        </article>
+      </template>
+    </div>`
+};
+
+// All three views use the same server-side aggregates, including the current user's scope.
+const UsagePanel = {
+  props:['api','tab','admin'],
+  setup(props) {
+    const {ref,computed,onMounted}=Vue;
+    const data=ref(null),group=ref('models'),loading=ref(false),updated=ref(''),error=ref('');
+    const labels={models:'按模型',scenes:'按场景',agents:'按助手'};
+    const providers={local:'本地',deepseek:'云端 · DeepSeek',cloud:'云端',vision:'云端 · 视觉',embed:'云端 · 向量',openai:'云端 · OpenAI',unknown:'来源未知'};
+    const agents={kasiqa:'小卡',product:'产品助手',guide:'系统操作指引',platform:'平台'};
+    const tasks={chat:'小卡对话',analyze:'需求分析',generate:'用例生成',coverage:'测试点提取',resolve:'规则澄清',
+      review:'用例自检',repair:'草稿修复',vision:'附件图片识别',answer:'产品问答',embedding:'向量检索'};
+    const prices={free:'本地免费',history_estimate:'历史补估',deepseek_peak:'高峰时段',deepseek_offpeak:'空闲时段',
+      configured:'配置费率',legacy:'历史价格',unpriced:'未计价'};
+    const modes={hybrid:'混合模式',local:'本地模式',cloud:'云端模式'};
+    const n=v=>v==null?'—':v.toLocaleString('zh-CN');
+    const money=v=>v==null?'未计价':(v>0 && v<.000001?'低于 ¥0.000001':
+      '¥'+v.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:6}));
+    const tokens=({input,output})=>input==null && output==null?null:(input||0)+(output||0);
+    const source=r=>providers[r.provider] || r.provider || '来源未知';
+    const agent=r=>agents[r.agent] || r.agent;
+    const scene=r=>r.agent==='guide'?(r.task==='image'?'操作指引截图':'操作指引问答'):tasks[r.task] || r.task;
+    const timeFormat=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',
+      hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+    function time(s){
+      if(!s) return '—';
+      // Older SQLite timestamps omit the UTC suffix.
+      const ms=Date.parse(/(?:[Zz]|[+-]\d\d:\d\d)$/.test(s)?s:s+'Z');
+      return Number.isFinite(ms)?timeFormat.format(ms):'—';
+    }
+    async function refresh(){
+      if(loading.value) return;
+      error.value='';loading.value=true;
+      try{
+        const result=await props.api('/api/platform/metrics',{quiet:true});
+        data.value=result;
+        if(!result[group.value]) group.value='agents';
+        updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+      }catch(e){
+        if(e.status===403 || e.status===401){
+          data.value=null;updated.value='';error.value='没有查看统计数据的权限。';
+        }else error.value='获取统计数据失败，请重试。'+(data.value?'当前显示上次刷新的结果。':'');
+      }finally{loading.value=false;}
+    }
+    onMounted(refresh);
+    const rows=computed(()=>group.value==='agents'?
+      Object.entries(data.value.agents || {}).map(([agent,r])=>({agent,...r})):data.value[group.value]);
+    const cards=computed(()=>{
+      const s=data.value.summary;
+      if(!s?.calls) return [];
+      if(props.tab==='tokens') return [['总 Token',n(tokens(s))],['输入 Token',n(s.input)],
+        ['输出 Token',n(s.output)],['缓存命中 Token',n(s.cached_input)]];
+      if(props.tab==='cost') return [['已计价费用估算',money(s.cost)],['本地调用费',s.local_calls?'¥0.00':'—'],
+        ['历史补估次数',n(s.estimated_history)],['未计价次数',n(s.unpriced)]];
+      return [['累计调用',n(s.calls)],['云端调用',n(s.cloud_calls)],['本地调用',n(s.local_calls)],['失败次数',n(s.errors)]];
+    });
+    return {data,group,loading,updated,error,labels,prices,modes,n,money,tokens,source,agent,scene,time,refresh,rows,cards};
+  },
+  template:`
+    <section class="ap-usage" :aria-busy="loading">
+      <div class="apu-bar">
+        <span>{{admin?'全团队':'仅本人'}} · 累计记录 <template v-if="updated">· {{updated}} 更新</template></span>
+        <el-button @click="refresh" :loading="loading">刷新</el-button>
+      </div>
+      <p role="alert" v-if="error">{{error}}</p>
+      <template v-if="data">
+        <article v-if="!rows.length" class="apu-empty">暂无模型调用记录</article>
+        <template v-else>
+          <div class="apu-cards" v-if="cards.length">
+            <div v-for="[label,value] in cards" :key="label">{{label}}<strong>{{value}}</strong></div>
+          </div>
+          <article class="apu-sheet">
+            <div class="apu-bar">
+              <h2>用量明细 <small v-if="data.summary?.unknown_calls">来源未知 {{n(data.summary.unknown_calls)}} 次</small></h2>
+              <div class="apu-toggle" role="group" aria-label="统计维度">
+                <template v-for="(name,key) in labels" :key="key">
+                  <button v-if="data[key]" type="button" :aria-pressed="group===key" @click="group=key">{{name}}</button>
+                </template>
+              </div>
+            </div>
+            <table aria-label="用量明细">
+              <thead><tr>
+                <th>{{group==='scenes'?'场景 / 模型':group==='agents'?'助手':'模型'}}</th>
+                <th v-if="group!=='agents'">来源</th>
+                <th>调用次数</th>
+                <th v-if="tab==='metrics'">失败次数</th>
+                <th v-if="tab==='cost'">已计价</th>
+                <th v-if="tab==='cost'">未计价</th>
+                <th v-if="tab==='tokens'">输入</th>
+                <th v-if="tab==='tokens'">缓存命中</th>
+                <th v-if="tab==='tokens'">输出</th>
+                <th v-if="tab!=='cost'">总 Token</th>
+                <th v-if="tab!=='tokens'">估算费用</th>
+              </tr></thead>
+              <tbody><tr v-for="(r,i) in rows" :key="i">
+                <th scope="row">
+                  <template v-if="group==='scenes'">{{scene(r)}}<small>{{agent(r)}} · {{r.model}}</small></template>
+                  <template v-else>{{group==='agents'?agent(r):r.model}}</template>
+                </th>
+                <td v-if="group!=='agents'" data-label="来源"><span class="apu-tag" :class="{local:r.provider==='local'}">{{source(r)}}</span></td>
+                <td data-label="调用次数">{{n(r.calls)}}</td>
+                <td v-if="tab==='metrics'" data-label="失败次数" :class="{'apu-warn':r.errors}">{{n(r.errors)}}</td>
+                <td v-if="tab==='cost'" data-label="已计价">{{n(r.priced)}}</td>
+                <td v-if="tab==='cost'" data-label="未计价" :class="{'apu-warn':r.unpriced}">{{n(r.unpriced??r.calls-r.priced)}}</td>
+                <td v-if="tab==='tokens'" data-label="输入">{{n(r.input)}}</td>
+                <td v-if="tab==='tokens'" data-label="缓存命中">{{n(r.cached_input)}}</td>
+                <td v-if="tab==='tokens'" data-label="输出">{{n(r.output)}}</td>
+                <td v-if="tab!=='cost'" data-label="总 Token">{{n(tokens(r))}}</td>
+                <td v-if="tab!=='tokens'" data-label="估算费用">
+                  <div :class="{'apu-free':r.provider==='local','apu-warn':r.cost==null}">{{money(r.cost)}}
+                    <small v-if="r.provider==='local' && r.cost===0">本地免费</small>
+                    <small v-else-if="r.estimated_history">含历史补估 {{n(r.estimated_history)}} 次</small>
+                    <small v-else-if="r.unpriced && r.priced">已计价 {{n(r.priced)}} 次</small>
+                  </div>
+                </td>
+              </tr></tbody>
+            </table>
+            <div class="apu-note" v-if="tab==='tokens'">缓存命中已包含在输入中。仅汇总已返回的 Token 数量，缺少数据时显示「—」。</div>
+            <div class="apu-note" v-else>
+              仅合计已计价的请求。本地推理免 API 费用，云端按人民币估算，实际费用以服务商账单为准。
+              <div v-if="tab==='cost'">DeepSeek 预设费率区分高峰与空闲时段，缺少缓存记录时按未命中计算。</div>
+              <div v-if="data.summary?.estimated_history">历史请求按当前费率补估，deepseek-chat 默认采用 Flash 费率。</div>
+            </div>
+          </article>
+        </template>
+        <div v-if="tab==='metrics' && data.feedback" class="apu-feedback">
+          用例反馈　直接采纳 {{data.feedback.accepted||0}}　修改采纳 {{data.feedback.edited||0}}　丢弃 {{data.feedback.rejected||0}}
+        </div>
+        <article v-if="data.recent?.length" class="apu-sheet">
+          <div class="apu-bar"><h2>最近调用</h2><small>最近 {{data.recent.length}} 条 · 北京时间</small></div>
+          <details v-for="r in data.recent" :key="r.id">
+            <summary>
+              <span class="apu-entry">
+                <span>{{scene(r)}}<small>{{time(r.created_at)}}</small></span>
+                <span>{{r.model}}<small>{{source(r)}}{{modes[r.mode]?' · '+modes[r.mode]:''}}</small></span>
+                <span :class="{'apu-warn':r.status!=='ok'}">{{r.status==='ok'?'成功':'失败'}} · {{n(r.elapsed_ms)}} ms</span>
+                <span v-if="tab==='tokens'">{{n(tokens({input:r.input_tokens,output:r.output_tokens}))}} Token<small>缓存命中 {{n(r.cached_tokens)}}</small></span>
+                <span v-else>{{money(r.cost)}}<small v-if="r.cost!=null">{{prices[r.pricing]}}</small></span>
+              </span>
+            </summary>
+            <div class="apu-extra">
+              <div>{{agent(r)}} · {{r.actor}} · {{r.prompt}} · 引用 {{r.citations?.length||0}} 段</div>
+              <div>输入 {{n(r.input_tokens)}} Token · 缓存命中 {{n(r.cached_tokens)}} Token · 输出 {{n(r.output_tokens)}} Token</div>
+              <div v-if="tab==='tokens'">估算费用 {{money(r.cost)}}<template v-if="r.cost!=null && prices[r.pricing]"> · {{prices[r.pricing]}}</template></div>
+              <div>追踪编号 {{r.trace}}</div>
+            </div>
+          </details>
+        </article>
+      </template>
+    </section>`
+};
+
+window.PlatformPanel = {
+  components: { ExecutionTrace: window.ExecutionTrace, UsagePanel, RequirementPool: window.RequirementPool, SchedulerPanel, ModelSettings: window.ModelSettings },
+  props: ['api','user','embedded','requirements','cases','libraryId','jobBusy'], emits:['logs','view-case','home','resume'],
+  setup(props) {
+    const {ref, reactive, computed, onMounted, nextTick} = Vue;
+    const base='/api/platform', cfg=ref(null), tab=ref('metrics');
+    const spaces=ref(''), question=ref(''), turns=ref([]), busy=ref(false), history=ref(null);
+    const staff=ref(null), stats=ref(null), error=ref(''), query=ref(''), links=ref(null);
+    const fields={project:'项目',product:'产品',version:'版本',domain:'业务领域',knowledge_type:'知识类型'};
+    const form=reactive({username:'',display_name:'',password:'',jobs:[]});
+    const saving=ref(false);
+    async function createUser(){
+      if(saving.value || !form.jobs.length) return;
+      saving.value=true;error.value='';
+      try {
+        await props.api('/api/users',{method:'POST',json:{...form,username:form.username.trim(),display_name:form.display_name.trim()}});
+        Object.assign(form,{username:'',display_name:'',password:'',jobs:[]});
+        ElementPlus.ElMessage.success('账号已创建');
+        tab.value='staff'; await change('staff');
+      }catch(e){error.value=e.message;}finally{saving.value=false;}
+    }
+    const groups=computed(()=>{
+      const menus={};
+      if(props.user.role==='admin'){
+        menus['组织与权限']={users:'用户管理',staff:'角色管理',newUser:'新建用户',permissions:'权限管理'};
+        menus['Agent 管理']={agents:'Agent 列表',scheduler:'数字员工调度',toggle:'Agent 启停',model:'模型配置',prompt:'Prompt 管理',tools:'工具授权'};
+      }
+      menus['AI 使用分析']={metrics:'调用统计',...(props.user.role==='admin'?{traces:'AI 执行追踪'}:{}),tokens:'Token 消耗',cost:'成本统计',feedback:'用户反馈',rate:'采纳率'};
+      if(props.user.role==='admin') menus['集成管理']={yuque:'语雀',feishu:'飞书',zentao:'禅道',git:'Git',ci:'CI/CD'};
+      if(props.user.agents.kasiqa) menus['系统管理']={logs:'操作日志',...(props.user.role==='admin'?{settings:'系统配置',backup:'数据备份'}:{})};
+      return menus;
+    });
+    const titles=computed(()=>Object.assign({},...Object.values(groups.value)));
+    const planned={permissions:'细分角色权限与授权范围',toggle:'按环境启用或停用助手',prompt:'管理提示词的版本和发布',tools:'控制助手可用的业务工具',yuque:'统一管理语雀连接。当前文档导入位于企业知识中心。',feishu:'统一管理飞书连接。当前文档导入位于企业知识中心。',zentao:'统一管理禅道连接。当前 Bug 导入位于小卡助手。',git:'关联代码仓库与提交',ci:'关联流水线和发布记录',settings:'统一维护运行参数',backup:'配置备份和恢复策略'};
+    const accepted=computed(()=>(stats.value?.feedback.accepted||0)+(stats.value?.feedback.edited||0));
+    const decided=computed(()=>accepted.value+(stats.value?.feedback.rejected||0));
+    const filters=reactive({});
+    const advanced=ref(false), reqTab=ref('pool'), reqInput=ref(null);
+    const selectedFilters=computed(()=>Object.keys(fields).filter(k=>filters[k]));
+    const options=computed(()=>{
+      const active=(cfg.value?.spaces || []).filter(s=>spaces.value==='*'||s.id===spaces.value);
+      return Object.fromEntries(Object.keys(fields).map(k=>[k,[...new Set(active.flatMap(s=>s.options[k]))].sort()]));
+    });
+    async function lookup(code=''){
+      reqTab.value='links';
+      await nextTick();
+      if(code){query.value=code;await find();}
+      else reqInput.value?.focus();
+    }
+    const modelMode=Vue.inject('modelMode',ref('hybrid'));
+    const conversations=new Map();
+    let ticket=0;
+    function reset(clear=false) {
+      ticket++; conversations.clear(); turns.value=[]; error.value=''; busy.value=false;
+      if(clear) Object.keys(fields).forEach(k=>filters[k]='');
+    }
+    async function reload(){
+      cfg.value=await props.api(base);
+      const available=cfg.value.spaces;
+      spaces.value=available.length>1?'*':available[0]?.id || '';
+    }
+    onMounted(()=>{if(props.embedded)reload().catch(e=>error.value=e.message);});
+    async function show(name='metrics'){
+      error.value='';
+      tab.value=name;
+      await change(name);
+    }
+    async function change(name){
+      error.value='';
+      if(name!=='newUser') form.password='';
+      try {
+        if(['feedback','rate'].includes(name)){
+          stats.value=null;
+          stats.value=await props.api(base+'/metrics');
+        }
+        if(['staff','newUser','users'].includes(name)) staff.value=await props.api(base+'/jobs');
+      } catch(e){error.value=e.message;}
+    }
+    async function save(u){
+      try{
+        await props.api(base+'/jobs',{method:'PUT',json:{user_id:u.id,jobs:u.jobs}});
+        ElementPlus.ElMessage.success('角色已更新，成员刷新工作台后可见');
+      } catch(e){error.value=e.message;}
+    }
+    const searching=ref(false), searched=ref('');
+    const matches=ref(null), cursor=ref(1);
+    const ids=computed(()=>[...new Set((props.cases||[]).flatMap(c=>(c.requirement_ids||'').split(/[,，、;；]+/).map(k=>k.trim().replace(/^#+/,''))).filter(Boolean))].slice(0,8));
+    async function fetchPage(n){
+      const params=new URLSearchParams({library_id:props.libraryId,requirement_ids:searched.value.replace(/^#/,''),page:n,size:10});
+      matches.value=await props.api('/api/cases?'+params);
+      cursor.value=n;
+    }
+    async function more(n){
+      if(searching.value) return;
+      searching.value=true;error.value='';
+      try{await fetchPage(n);}catch(e){error.value=e.message;}finally{searching.value=false;}
+    }
+    async function find(){
+      if(searching.value || !query.value.trim()) return;
+      searched.value=query.value.trim();searching.value=true;
+      links.value=null;matches.value=null;error.value='';
+      try { links.value=(await props.api(base+'/requirements?external='+encodeURIComponent(searched.value))).items; await fetchPage(1); }
+      catch(e){error.value=e.message;}
+      finally {searching.value=false;}
+    }
+    async function ask(){
+      const q=question.value.trim();
+      if(!q || !spaces.value || busy.value) return;
+      const id=++ticket, mode=modelMode.value;
+      busy.value=true; error.value='';
+      try{
+        const result=await props.api(base+'/product',{method:'POST',
+          json:{question:q,space_id:spaces.value,conversation:conversations.get(mode)||'',...filters}});
+        if(ticket!==id) return;
+        conversations.set(mode,result.conversation);
+        turns.value.push({...result,q});
+        question.value='';
+        await nextTick();
+        history.value?.lastElementChild?.scrollIntoView({block:'start'});
+      }catch(e){if(ticket===id) error.value=e.message;}
+      finally{if(ticket===id) busy.value=false;}
+    }
+    return {groups,titles,planned,accepted,decided,cfg,ids,matches,cursor,more,searching,searched,tab,spaces,question,turns,busy,history,staff,stats,error,query,links,
+      fields,form,saving,createUser,filters,advanced,options,selectedFilters,
+      reqTab,reqInput,lookup,reset,show,change,save,find,ask};
+  },
+  template:`
+    <section v-if="embedded" class="antank-panel ap-product">
+          <div class="ap-toolbar">
+            <el-select v-if="cfg?.spaces.length>1" v-model="spaces" aria-label="知识空间" title="切换知识空间将开启新对话" @change="reset(true)">
+              <el-option value="*" label="全部知识空间"/>
+              <el-option v-for="s in cfg.spaces" :key="s.id" :value="s.id" :label="s.name"/>
+            </el-select>
+            <small v-else-if="cfg && !spaces">暂无知识空间，请联系管理员</small>
+            <small v-else-if="cfg && !selectedFilters.length">全部已授权产品知识</small>
+            <span class="ap-selected" v-for="k in selectedFilters" :key="k">{{fields[k]}} · {{filters[k]}}</span>
+            <div class="ap-actions">
+              <el-button text type="primary" :aria-expanded="advanced" aria-controls="product-scopes"
+                @click="advanced=!advanced">{{advanced?'收起筛选':'高级筛选'}}</el-button>
+              <el-button v-if="selectedFilters.length" text @click="reset(true)">清空筛选</el-button>
+              <el-button @click="reset();question=''">新对话</el-button>
+            </div>
+          </div>
+          <div v-if="advanced" id="product-scopes">
+            <div class="ap-scopes">
+              <el-select v-for="(label,k) in fields" :key="k" :aria-label="label" v-model="filters[k]"
+                :placeholder="label" filterable clearable :value-on-clear="''" @change="reset()">
+                <el-option v-for="v in options[k]" :key="v" :value="v" :label="v"/>
+              </el-select>
+            </div>
+            <small>留空不限。选择项目、产品或版本后，同时检索适用的通用资料。更改范围将开启新对话。</small>
+          </div>
+          <div v-if="!turns.length" class="ap-welcome">
+            <strong>想了解哪条产品规则？</strong>
+            <p>例如，次卡转赠后可以退款吗？</p>
+          </div>
+          <section v-show="turns.length" ref="history" class="ap-history" aria-live="polite">
+            <article v-for="(t,i) in turns" :key="i">
+              <strong>{{t.q}}</strong>
+              <div class="ap-answer">{{t.answer}}</div>
+              <small v-if="t.mode==='model'">AI 归纳，请核对引用原文</small>
+              <small v-if="t.mode==='empty' && user.role==='admin'">可在「企业知识中心 → 管理语雀与飞书文档」检查产品助手授权。</small>
+              <details v-for="(s,j) in t.sources" :key="s.id" :open="j===0 && t.mode==='extract'">
+                <summary>[{{j+1}}] {{s.title}} · {{[s.project,s.product,s.version].filter(Boolean).join(' / ') || '通用'}} · R{{s.revision}}</summary>
+                <a :href="s.url" target="_blank" rel="noreferrer">{{s.location || '查看原文'}} ↗</a>
+                <div class="ap-answer">{{s.text}}</div>
+              </details>
+            </article>
+          </section>
+          <div class="ap-line">
+            <el-input v-model="question" :disabled="busy" size="large" maxlength="1600" aria-label="产品问题" placeholder="输入产品问题，可继续追问" @keydown.enter="$enter($event, ask)"/>
+            <el-button type="primary" size="large" @click="ask" :loading="busy" :disabled="!question.trim() || !spaces">提问</el-button>
+          </div>
+      <p v-if="error" role="alert">{{error}}</p>
+    </section>
+    <section v-else-if="requirements" class="ks-layout">
+      <split-pane name="requirements">
+        <nav class="ks-menu" aria-label="需求中心菜单">
+          <button aria-label="返回工作台" class="ks-back" @click="$emit('home')">返回工作台</button>
+          <strong>需求中心</strong>
+          <button :class="{current:reqTab==='pool'}" @click="reqTab='pool'">需求池</button>
+          <small>规划中</small><button v-for="t in ['产品与技术设计','缺陷跟踪','发布与验收']" disabled>{{t}}</button>
+        </nav>
+      </split-pane>
+      <main class="ka-page antank-panel">
+      <requirement-pool v-if="user.agents.kasiqa || user.agents.project || user.agents.product" :user="user" :api="api" :library-id="libraryId" :busy="jobBusy"
+        @view-case="$emit('view-case',$event)" @resume="$emit('resume',$event)"/>
+      <div v-else><h1>需求池</h1><p>当前角色无权查看需求池。</p>      </div></main>
+    </section>
+    <section v-else class="ks-layout">
+      <split-pane name="management">
+        <nav class="ks-menu" aria-label="平台管理菜单">
+          <strong>平台管理</strong>
+          <template v-for="(entries,group) in groups" :key="group">
+            <small>{{group}}</small>
+            <button v-for="(label,key) in entries" :key="key" :aria-label="label" :class="{current:tab===key}" @click="key==='logs'?$emit('logs'):show(key)">{{label}}<em v-if="planned[key]">规划中</em></button>
+          </template>
+        </nav>
+      </split-pane>
+      <main class="ka-page antank-panel" :key="tab"><div>
+        <p>平台管理　/　{{titles[tab]}}</p>
+        <scheduler-panel v-if="user.role==='admin' && tab==='scheduler'" :api="api" :agents="user.agents"/>
+        <model-settings v-else-if="user.role==='admin' && tab==='model'" :api="api"/>
+        <execution-trace v-else-if="user.role==='admin' && tab==='traces'" :api="api"/>
+        <h1 v-else>{{titles[tab]}}</h1>
+        <slot v-if="user.role==='admin' && tab==='model'" name="model"></slot>
+        <article v-else-if="planned[tab]"><b>规划中</b><p>{{planned[tab]}}</p></article>
+        <template v-else-if="tab==='agents'">
+          <p>当前工作台注册的研发协作角色</p>
+          <article v-for="a in Object.entries(user.agents).filter(([k])=>!['customer','operation'].includes(k)).map(([,v])=>v)">
+            <b>{{a.name}}</b>　{{a.planned?'规划中':a.readonly?'已启用 · 只读':'已启用'}}
+          </article>
+        </template>
+        <template v-else-if="tab==='users'">
+          <p><el-button type="primary" @click="show('newUser')">创建账号</el-button></p>
+          <article v-for="u in staff?.users" :key="u.id"><b>{{u.name}} · {{u.username}}</b>　{{u.role==='admin'?'管理员':u.jobs.map(k=>staff.labels[k]).join('、')}}</article>
+        </template>
+        <usage-panel v-else-if="['metrics','tokens','cost'].includes(tab)" :key="user.role" :api="api" :tab="tab" :admin="user.role==='admin'"/>
+        <template v-else-if="['feedback','rate'].includes(tab) && stats">
+          <p>{{user.role==='admin'?'全团队':'仅本人'}} · 用例反馈</p>
+          <article v-if="tab==='rate'"><strong>{{decided?((accepted/decided)*100).toFixed(1)+'%':'暂无已处理记录'}}</strong><p>直接采纳与修改采纳共 {{accepted}} 条，已处理 {{decided}} 条（含丢弃）。</p></article>
+          <p>直接采纳 {{stats.feedback.accepted||0}}　修改采纳 {{stats.feedback.edited||0}}　丢弃 {{stats.feedback.rejected||0}}</p>
+        </template>
+        <template v-if="user.role==='admin' && tab==='staff'">
+          <p>一个账号可以拥有多个角色。管理员可查看全部 Agent。更改后，请成员刷新页面。</p>
+          <div class="kw-staff" v-for="u in staff?.users" :key="u.id">
+            <div><strong>{{u.name}}</strong><br><small>{{u.username}}</small></div>
+            <span v-if="u.role==='admin'">管理员 · 全部 Agent</span>
+            <template v-else>
+              <el-select v-model="u.jobs" multiple :aria-label="u.username+'的角色'">
+                <el-option v-for="k in staff.options" :key="k" :value="k" :label="staff.labels[k]"/>
+              </el-select>
+              <el-button @click="save(u)" :disabled="!u.jobs.length">保存</el-button>
+            </template>
+          </div>
+        </template>
+        <template v-if="user.role==='admin' && tab==='newUser'">
+          <el-form label-position="top" class="kw-account" @submit.prevent="createUser">
+            <el-form-item label="用户名"><el-input v-model="form.username" maxlength="64" placeholder="至少 2 个字符" autocomplete="off"/></el-form-item>
+            <el-form-item label="显示名称"><el-input v-model="form.display_name" maxlength="128" placeholder="例如 王小明"/></el-form-item>
+            <el-form-item label="初始密码"><el-input v-model="form.password" type="password" autocomplete="new-password" maxlength="256" show-password placeholder="至少 6 个字符"/></el-form-item>
+            <el-form-item label="业务角色（可多选）">
+              <el-checkbox-group v-model="form.jobs" class="kw-checks">
+                <el-checkbox v-for="k in staff?.options" :key="k" :value="k" :label="k" border>{{staff.labels[k]}}</el-checkbox>
+              </el-checkbox-group>
+            </el-form-item>
+            <p>测试角色可维护共享用例。产品与需求分析角色可查询已授权的产品文档。项目、研发、运维提供流程预览。运营、客服为保留角色，暂无独立工作区。</p>
+            <el-button type="primary" native-type="submit" :loading="saving" :disabled="form.username.trim().length<2 || form.password.length<6 || !form.jobs.length">创建账号</el-button>
+          </el-form>
+        </template>
+      
+      <p v-if="error" role="alert">{{error}}</p>
+    </div></main></section>`
+};

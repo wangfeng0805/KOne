@@ -1,27 +1,21 @@
 import io
 import json
-import os
-import tempfile
 from types import SimpleNamespace
 
-_tmp = tempfile.mkdtemp()
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/t.db"
-os.environ["DATA_DIR"] = _tmp
-os.environ["CHAT_API_KEY"] = ""
-os.environ["EMBED_API_KEY"] = ""
-os.environ["EMBED_PROVIDER"] = "local"
+import pytest
+from fastapi.testclient import TestClient
+from openpyxl import Workbook
 
-import pytest  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
-from openpyxl import Workbook  # noqa: E402
-
-from app.main import app  # noqa: E402
-from app.services.importer import parse_steps  # noqa: E402
+from app.config import require_test_database
+from app.db import engine
+from app.main import app
+from app.services.importer import parse_steps
 
 
 @pytest.fixture(scope="module")
 def client():
-    with TestClient(app) as c:
+    require_test_database(str(engine.url))
+    with TestClient(app, client=("127.0.0.1", 50000)) as c:
         token = c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).json()["token"]
         c.headers["Authorization"] = f"Bearer {token}"
         yield c
@@ -172,20 +166,27 @@ class FakeLLM:
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=calls))])
 
 
+def agent_events(message, session_id, library_id=1, **payload):
+    # Exercise the model tools directly. The public chat route is strictly Q&A.
+    from app.agent.loop import run_chat
+    from app.db import SessionLocal
+    with SessionLocal() as db:
+        return list(run_chat(db, "admin", message, session_id, library_id, None, **payload))
+
+
 def test_agent_generates_drafts_and_accept(client, monkeypatch):
     from app.agent import loop
     monkeypatch.setattr(loop, "chat_client", lambda: FakeLLM())
     lib_id = client.get("/api/libraries").json()[0]["id"]
-    with client.stream("POST", "/api/chat/stream", json={"message": "次卡支持转赠，生成用例", "library_id": lib_id}) as r:
-        events = [json.loads(line[5:]) for line in r.iter_lines() if line.startswith("data:")]
+    from test_jobs import story_fixture
+    events = agent_events("次卡支持转赠，生成用例", "gift", lib_id)
     labels = [e["label"] for e in events if e["type"] == "step"]
     assert "检索历史用例" in labels and "批量生成用例草稿" in labels
     assert "".join(e["text"] for e in events if e["type"] == "token") == "已生成 1 条用例草稿。"
     cards = [e["card"] for e in events if e["type"] == "card"]
     assert cards[0]["type"] == "case_drafts" and cards[0]["items"][0]["title"].startswith("次卡转赠")
-    assert events[-1]["type"] == "done"
-
-    created = client.post("/api/drafts/accept", json={"library_id": lib_id, "drafts": cards[0]["items"]}).json()["created"]
+    jid = story_fixture("次卡支持转赠", lib_id, cards[0]["items"])
+    created = client.post("/api/drafts/accept", json={"job_id": jid, "library_id": lib_id, "drafts": cards[0]["items"]}).json()["created"]
     case = client.get(f"/api/cases/{created[0]}").json()
     assert case["source"] == "ai" and case["module_path"] == "/会员卡/次卡" and len(case["steps"]) == 2
 
@@ -232,10 +233,7 @@ def test_prd_upload_decision_card_and_batch_generation(client, monkeypatch):
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=calls))])
 
     monkeypatch.setattr(loop, "chat_client", lambda: Phase1LLM())
-    with client.stream("POST", "/api/chat/stream", json={
-        "message": "", "session_id": "prd-s1", "attachment_ids": [up["id"]],
-    }) as r:
-        evs1 = [json.loads(line[5:]) for line in r.iter_lines() if line.startswith("data:")]
+    evs1 = agent_events("", "prd-s1", attachment_ids=[up["id"]])
     dcards = [e["card"] for e in evs1 if e["type"] == "card"]
     assert dcards and dcards[0]["type"] == "decision_card"
     assert dcards[0]["meta"]["prd_doc"] == "次卡续卡PRD.docx"
@@ -261,25 +259,23 @@ def test_prd_upload_decision_card_and_batch_generation(client, monkeypatch):
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=calls))])
 
     monkeypatch.setattr(loop, "chat_client", lambda: Phase2LLM())
-    with client.stream("POST", "/api/chat/stream", json={
-        "message": "", "session_id": "prd-s1", "attachment_ids": [up["id"]],
-        "card_action": {
+    evs2 = agent_events("", "prd-s1", attachment_ids=[up["id"]], card_action={
             "type": "confirm_generation",
             "hierarchy": dcards[0]["hierarchy"],
             "meta": dcards[0]["meta"],
             "selected_scopes": ["后台续卡天数配置"],
             "answers": [{"id": "q1", "question": "续卡后有效期起算点？", "answer": "原到期日顺延"}],
             "attachment_ids": [up["id"]],
-        },
-    }) as r:
-        evs2 = [json.loads(line[5:]) for line in r.iter_lines() if line.startswith("data:")]
+        })
     gcards = [e["card"] for e in evs2 if e["type"] == "card"]
     assert gcards and gcards[0]["type"] == "case_drafts"
     draft = gcards[0]["items"][0]
     assert draft["product"] == "会员卡" and draft["menu_l2"] == "续卡规则"
     assert draft["version"] == "v2.5" and draft["requirement_ids"] == "CR-2026-88"
 
-    accepted = client.post("/api/drafts/accept", json={
+    from test_jobs import story_fixture
+    jid = story_fixture("次卡续卡", drafts=gcards[0]["items"])
+    accepted = client.post("/api/drafts/accept", json={"job_id": jid,
         "drafts": gcards[0]["items"], "attachment_ids": [up["id"]],
     }).json()["created"]
     saved = client.get(f"/api/cases/{accepted[0]}").json()
@@ -399,11 +395,34 @@ def test_zentao_story_tasks_and_references(client, monkeypatch):
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=calls))])
 
     monkeypatch.setattr(loop, "chat_client", lambda: LLM())
-    with client.stream("POST", "/api/chat/stream", json={
-        "message": "直接生成", "session_id": "zt-1", "attachment_ids": all_ids,
-    }) as resp:
-        evs = [json.loads(line[5:]) for line in resp.iter_lines() if line.startswith("data:")]
+    evs = agent_events("直接生成", "zt-1", attachment_ids=all_ids)
     cards = {e["card"]["type"]: e["card"] for e in evs if e["type"] == "card"}
     refs = cards["references"]["items"]
     assert [x["source_type"] for x in refs] == ["zentao_story", "zentao_task", "yuque", "feishu"]
     assert refs[0]["url"].endswith("execution-storyView-4853-2.html")
+
+
+@pytest.mark.parametrize("origin,suffix", [
+    ("http://10.0.0.2:8000", "-1.3"),
+    ("https://qa.internal.example", ""),
+])
+def test_reader_download_is_bound_to_workbench(origin, suffix):
+    from zipfile import ZipFile
+
+    response = TestClient(app, base_url=origin).get(
+        f"/static/kasiqa-yuque-extension{suffix}.zip?origin=https://untrusted.invalid")
+    assert response.status_code == 200
+    with ZipFile(io.BytesIO(response.content)) as archive:
+        assert json.loads(archive.read("chrome-yuque/workbench.json")) == {"origin": origin}
+        manifest = json.loads(archive.read("chrome-yuque/manifest.json"))
+        assert manifest["version"] == "1.5.1"
+        assert not {"downloads","webRequest"} & set(manifest["permissions"] + manifest.get("optional_permissions", []))
+        assert "tabs" not in manifest["permissions"]
+        assert not any(origin in p for p in manifest["host_permissions"])
+    assert "no-store" in response.headers["cache-control"]
+
+
+def test_reader_download_rejects_unsafe_host():
+    response = TestClient(app).get("/static/kasiqa-yuque-extension.zip",
+                                   headers={"host": "wrong@untrusted.invalid"})
+    assert response.status_code == 400

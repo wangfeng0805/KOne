@@ -1,0 +1,45 @@
+.client-excel { max-height:90vh; display:flex; flex-direction:column; }
+.client-excel .el-dialog__body { min-height:0; overflow:auto; }
+.client-excel .cx-summary, .cx-actions, .cx-options, .cx-priority, .cx-heading, .cx-footer, .cx-values { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.client-excel .cx-summary { color:#546887; margin:0 0 16px; font-size:13px; overflow-wrap:anywhere; }
+.client-excel .cx-summary strong { color:#2056b1; background:#edf4ff; padding:5px 9px; border-radius:5px; }
+.client-excel .cx-editor { margin:0; padding:0; border:0; min-width:0; }
+.client-excel .el-button + .el-button { margin-left:0; }
+.cx-editor :is(input,select) { min-width:0; width:100%; border:1px solid #d5dfed; border-radius:6px; height:32px; background:#fff; padding:4px 9px; color:#1e365a; font:inherit; box-sizing:border-box; }
+.cx-editor :is(input,select):focus { outline:2px solid #4381e9; outline-offset:0; }
+.cx-presets, .cx-name { flex:1 1 200px; }
+.cx-options { margin:16px 0 12px; padding:12px; justify-content:space-between; background:#f5f8fc; border-radius:8px; }
+.cx-mode, .cx-ops { display:flex; }
+.cx-mode button, .cx-ops button { font:inherit; color:#375472; background:white; border:1px solid #d5dfed; height:32px; padding:0 9px; cursor:pointer; }
+.cx-mode button:first-child { border-radius:6px 0 0 6px; }
+.cx-mode button:last-child { border-radius:0 6px 6px 0; }
+.cx-mode button[aria-pressed=true] { border-color:#2658ce; color:white; background:#2658ce; }
+.cx-priority label { display:flex; align-items:center; gap:5px; font-size:13px; }
+.cx-priority label input { width:82px; }
+.cx-heading { justify-content:space-between; margin-bottom:8px; }
+.cx-columns, .cx-table { overflow:auto; border:1px solid #dee6f1; border-radius:8px; }
+.cx-columns { max-height:40vh; }
+.cx-column, .cx-legend { display:grid; grid-template-columns:24px minmax(114px, 26%) minmax(0,1fr) 110px; align-items:center; gap:8px; padding:6px 12px; }
+.cx-legend, .cx-table th { position:sticky; top:0; background:#f4f7fc; color:#536988; font-weight:600; }
+.cx-column { border-top:1px solid #ecf0f6; }
+.cx-column > span { color:#71819b; font-size:12px; }
+.cx-values input { flex:1 1 140px; }
+.cx-ops button { font-size:17px; border:0; border-radius:5px; width:36px; }
+.cx-ops button:not(:disabled):hover { color:#1b53b4; background:#ecf3ff; }
+.cx-ops button:last-child:not(:disabled):hover { color:#b32626; background:#fff0f0; }
+.cx-ops button:disabled { cursor:default; color:#c5ceda; }
+.cx-table { max-height:60vh; }
+.cx-table table { border-spacing:0; width:100%; color:#243a57; text-align:left; font-size:13px; }
+.cx-table :is(td,th) { min-width:85px; padding:9px 12px; white-space:pre-wrap; overflow-wrap:anywhere; vertical-align:top; line-height:1.5; border:1px solid #eef1f6; }
+.cx-footer > span:first-child { color:#68809c; margin-right:auto; text-align:left; font-size:13px; }
+.cx-footer .cx-error:first-child { color:#be3535; }
+@media(max-width:640px) {
+  .cx-column { grid-template-columns:20px minmax(0,1fr) 108px; }
+  .cx-legend { display:none; }
+  .cx-values { grid-column:2/-1; }
+  .cx-ops { grid-row:1; grid-column:3; }
+  .cx-footer > span:first-child { width:100%; }
+  .cx-priority b { width:100%; }
+  .cx-priority label { flex:1 0 42%; }
+  .cx-columns { max-height:unset; }
+}
