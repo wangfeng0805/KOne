@@ -122,6 +122,9 @@ def snapshot(db, job, label, detail, **options):
 def error_info(exc):
     # Provider exception strings can include headers or an entire request.
     info = {"type": type(exc).__name__}
+    from .gateway import CloudFailure
+    if isinstance(exc, CloudFailure):
+        info.update(reason=str(exc), cause=exc.chain, retries=exc.retries, status=exc.status)
     root = Path(__file__).resolve().parents[1]
     tb, locations = exc.__traceback__, []
     while tb:

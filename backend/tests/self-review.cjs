@@ -30,8 +30,19 @@ const detail=(item,cards)=>({...item,delegation:{employee:'kasiqa',sources:[]},l
     page.setDefaultTimeout(4500);
     const errors=[],admissions=[],actions=[],ack=[];
     page.on('pageerror',err=>errors.push(err.message));
+    const discarded=[];
     await page.route('**/*',async route=>{
       const request=route.request(), url=new URL(request.url()).pathname;
+      if(url.endsWith('/skip-missing')){
+        assert.deepEqual(request.postDataJSON(),{missing:['T02']});
+        Object.assign(jobs[0],{status:'drafts',retryable:false});
+        delete drafts.recovery;
+        return route.fulfill({json:{}});
+      }
+      if(url.endsWith('/discard')){
+        discarded.push(request.postDataJSON());
+        return route.fulfill({json:{}});
+      }
       if(url==='/' || url.startsWith('/static/'))
         return route.fulfill({path:path.join(root,url==='/'?'index.html':url.slice(8))});
       const report={generated:2,reused:0,analyses:2,reviews:2,conflicts:0,clarifications:2,tasks:jobs.slice(0,2),
@@ -119,11 +130,39 @@ const detail=(item,cards)=>({...item,delegation:{employee:'kasiqa',sources:[]},l
     await draft.getByText('已入库').waitFor();
     assert.equal(admissions.length,1);
     assert.equal(admissions[0].drafts[0].draft_id,'a');
+    await btn('反选').click();
+    assert.ok(await page.getByRole('button',{name:/采纳已勾选/}).isDisabled());
+    assert.equal(await btn('全部丢弃').count(),0);
+    await btn('丢弃').click();
+    await btn('取消').click();
+    assert.deepEqual(discarded,[]);
+    await btn('丢弃').click();
+    await btn('确认执行').click();
+    await page.getByText('已丢弃',{exact:true}).first().waitFor();
+    assert.deepEqual(discarded,[{draft_id:'b'}]);
+    assert.ok(await btn('反选').isDisabled());
     Object.assign(review,{status:'unavailable',issues:[],acknowledged:false});
     await page.reload();
     await report.getByText('退票规则').click();
     await summary.getByText(/人工复核/).waitFor();
     assert.ok(await btn('采纳',draft).isEnabled());
+    Object.assign(jobs[0],{status:'failed',retryable:true});
+    delete drafts.self_review;
+    drafts.recovery={missing:['T02'],total:2};
+    await page.reload();
+    await report.getByText('退票规则').click();
+    const inline=page.locator('.generation-recovery');
+    await btn('继续生成剩余 1 个测试点',inline).waitFor();
+    assert.equal(await btn('重试').count(),0);
+    assert.ok(await btn('采纳',draft).isEnabled());
+    await btn('继续生成剩余 1 个测试点',inline).click();
+    await btn('确认执行').click();
+    await inline.waitFor();
+    assert.equal(actions.at(-1).type,'retry');
+    await btn('跳过失败项',inline).click();
+    await btn('确认跳过').click();
+    await inline.waitFor({state:'detached'});
+    await btn('采纳',draft).waitFor();
     assert.deepEqual(errors,[]);
     console.log('PASS: delegated decisions, review status, risk acknowledgement, editing, acceptance and model fallback');
   } finally {await browser.close();}

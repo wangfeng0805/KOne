@@ -266,3 +266,16 @@
   .apu-toggle button{padding:3px 7px}
   .apu-entry{font-size:13px}
 }
+
+.runtime-log form,.runtime-log footer{display:flex;align-items:end;gap:10px;flex-wrap:wrap}
+.runtime-log label{display:grid;gap:6px;color:#425c7e;font-size:13px;flex:1 1 125px}
+.runtime-log label.rt-key{flex:2 1 205px}
+.runtime-log form :is(input,select){box-sizing:border-box;width:100%;min-width:0;background:white;color:#233c61;border:1px solid #ccdaee;border-radius:6px;padding:6px;height:33px}
+.runtime-log .rt-scroll{overflow:auto}
+.runtime-log table{width:100%;border-collapse:collapse;font-size:13px;text-align:left;min-width:815px}
+.runtime-log :is(td,th){padding:12px 9px;border-bottom:1px solid #e0e8f5;overflow-wrap:anywhere;max-width:310px}
+.runtime-log th{background:#f3f7ff;color:#435e81}
+.runtime-log small{display:block;color:#617798;margin-top:4px;font-size:12px}
+.runtime-log footer{justify-content:flex-end;align-items:center;margin-top:12px}
+.runtime-log :is(.rt-bad,b,[role=alert]){color:#b33127}
+.runtime-log :is(.rt-slow,strong){color:#a25108;font-weight:600}

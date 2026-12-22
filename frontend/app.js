@@ -902,7 +902,7 @@ const workbenchApp = createApp({
       if (path.startsWith('/api/zentao/') || path === '/api/documents/read' || path.endsWith('/read-yuque'))
         Object.assign(headers, await readerHeader());
       if (opts.json !== undefined) { headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(opts.json); }
-      const res = await fetch(path, { ...opts, headers });
+      const res = await (window.workspaceFetch || window.fetch)(path, { ...opts, headers });
       observeMode(res.headers.get('X-AI-Default-Mode'),request);
       if (res.status === 401) { logout(); throw new Error('请重新登录'); }
       if (!res.ok) {
@@ -1161,6 +1161,7 @@ const workbenchApp = createApp({
         else if (job.status==='coverage' && latestCoverage.value?.refinement && !latestCoverage.value._submitted) {
           nextTick(()=>Array.from(msgBox.value?.querySelectorAll('.cr-refine')||[]).at(-1)?.scrollIntoView({block:'start'}));
         } else scrollDown();
+        if (job.retryable) showRecovery();
         if (job.status === 'tasks') {
           const card = messages.value.flatMap(m=>m.cards).find(c=>c.type==='zentao_story');
           if (card && [...card.sources,...card.taskSources].some(s=>s.source_type==='yuque' &&
@@ -1171,16 +1172,44 @@ const workbenchApp = createApp({
         }
       } finally { taskBusy.value = false; }
     }
+    function showRecovery() {
+      nextTick(() => msgBox.value?.querySelector('.generation-recovery')?.scrollIntoView({block:'center'}));
+    }
+
+    async function skipMissing(card) {
+      const id = card.job_id;
+      const missing = card.recovery.missing;
+      if (busy.value || !await confirmWrite(
+        `跳过 ${missing.join('、')}？本次任务将停止补生成，跳过项不计入正式覆盖，已有草稿和审核结果保留。`,
+        '跳过失败项', '确认跳过')) return;
+      if (busy.value || jobId.value !== id) return;
+      taskBusy.value = true;
+      try {
+        await api('/api/jobs/' + encodeURIComponent(id) + '/skip-missing', {method:'POST', json:{missing}});
+        await loadJobs();
+      } finally { taskBusy.value = false; }
+      if (jobId.value === id) {
+        await resumeJob(id, null, true);
+        msgBox.value?.querySelector('[data-draft-id]')?.scrollIntoView({block:'center'});
+      }
+    }
+
     async function retryJob() {
       if (busy.value || !jobId.value) return;
-      if(assignment.value && !currentStory.value){
+      if(!draftCard.value?.recovery && assignment.value && !currentStory.value){
         const id=await delegateStory(jobId.value);
         if(id && id===jobId.value){await loadJobs();await resumeJob(id);}
         return;
       }
-      if (!await confirmWrite('继续上次分析并更新任务？')) return;
+      const recovery = draftCard.value?.recovery;
+      const id = jobId.value;
+      if (!await confirmWrite(recovery ? '仅补生成 ' + recovery.missing.join('、') + '，保留已有草稿和审核结果？' : '继续上次分析并更新任务？')) return;
+      if (busy.value || jobId.value !== id) return;
+      if (recovery) {
+        for (const m of messages.value) m.cards = m.cards.filter(c => !c.recovery);
+      }
       streamChatRequest({ job_id: jobId.value, card_action: { type: 'retry' } },
-        { role: 'user', text: '继续上次分析', cards: [] });
+        { role: 'user', text: recovery ? '继续生成剩余测试点' : '继续上次分析', cards: [] });
     }
 
     async function init() {
@@ -2464,7 +2493,7 @@ const workbenchApp = createApp({
       messages.value.push(bot); scrollDown();
       try {
         const request=++issued;
-        const res = await fetch('/api/chat/stream', {
+        const res = await (window.workspaceFetch || window.fetch)('/api/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHeader.value, ...await readerHeader() },
           body: JSON.stringify({project:taskProject.value || "", ...payload}),
@@ -2504,11 +2533,13 @@ const workbenchApp = createApp({
           }
         }
         if (!succeeded && !failed) bot.text += '\n连接中断，请从任务历史检查进度。';
-      } catch (e) { bot.text += '\n[请求失败] ' + e.message; }
+      } catch (e) { bot.text += e.name==='TypeError' && /fetch|network|load failed/i.test(e.message)
+          ? '\n浏览器与工作台连接中断，任务可能仍在执行。请先从对话列表查看进度，避免重复提交。'
+          : '\n[请求失败] ' + e.message; }
       finally {
         bot.loading = false;
         owner.state.chatting = false;
-        owner.progress = owner.state.awaitingResult ? '排队中' : succeeded && !failed ? '等待确认 / 已回复' : '请求中断，请检查任务';
+        owner.progress = owner.state.awaitingResult ? '排队中' : failed ? '执行失败，请查看原因' : succeeded ? '等待确认 / 已回复' : '请求中断，请检查任务';
         if (user.value && employees.includes(owner) && owner.state.jobId) {
           await loadJobs();
           if (employee.value === owner) watchRunningJob(owner.state.jobId);
@@ -2517,6 +2548,10 @@ const workbenchApp = createApp({
           owner.state.canRetry = !!entry?.retryable || entry?.status === 'failed';
         }
         if (employee.value !== owner) return succeeded && !failed;
+        if (canRetry.value && ['confirm_coverage','retry','confirm_generation'].includes(payload.card_action?.type)) {
+          await resumeJob(owner.state.jobId, null, true);
+          return true;
+        }
         if (bot.cards.some(c=>c.type==='coverage' && !c._submitted)) {
           await nextTick();
           msgBox.value?.querySelector('.cr-review')?.scrollIntoView({block:'start'});
@@ -2661,18 +2696,28 @@ const workbenchApp = createApp({
         return acceptedIds;
       } finally { accepting.value = false; }
     }
+    function invertDrafts(items) {
+      if (busy.value) return;
+      for (const draft of items) {
+        if (!draft._state) draft._checked = !draft._checked;
+      }
+    }
+
     async function discardDraft(draft) {
+      const id = jobId.value;
       if (busy.value || !await confirmWrite(`丢弃草稿「${draft.title}」？`)) return;
+      if (busy.value || id !== jobId.value) return;
       accepting.value = true;
       try {
-        if (jobId.value) {
-          await api('/api/jobs/' + encodeURIComponent(jobId.value) + '/discard', {
+        if (id) {
+          await api('/api/jobs/' + encodeURIComponent(id) + '/discard', {
             method: 'POST', json: { draft_id: draft.draft_id },
           });
           loadJobs();
         }
         draft.discarded = true;
         draft._state = 'discarded';
+        draft._checked = false;
       } finally { accepting.value = false; }
     }
 
@@ -2805,7 +2850,7 @@ const workbenchApp = createApp({
       ratingPhotos, ratingPicker, addPhotos, removePhoto, pastePhoto, hasReview,
       latestCoverage, allDrafts, matrixRows, matrixStats, visibleMatrix, matrixFilter, matrixSearch, showMatrix, reviewPoints, coverageLabel, selectedCount, confirmCoverage,
       refreshMatrix, refineMatrix, pauseMatrix, api, editorRules, taskProject, designSources, designLocked, bugIntake, startBug, quality, trace, citations,
-      busy, canRetry, retryJob, accepting, discardDraft, pendingDraft,
+      busy, canRetry, retryJob, skipMissing, accepting, invertDrafts, discardDraft, pendingDraft,
       knowledge, knowledgeInput, filePicker, pickKnowledge, searchKnowledge, searchKinds,
       guideOpen, modelMode, platformMode, personalMode, setModelMode,
       token, user, loginForm, loggingIn, login, logout, meta, libraryId, tree, treeRef, treeFilter, filterTreeNode, moduleId, totalAll,
@@ -2857,4 +2902,5 @@ workbenchApp.config.globalProperties.$enter = (event, action) => {
   event.preventDefault();
   if (!event.repeat) return action();
 };
+workbenchApp.config.errorHandler = error => { window.reportVueError?.(error); console.error(error); };
 workbenchApp.mount('#app');

@@ -17,6 +17,7 @@ import jwt
 from fastapi import Header, WebSocket, WebSocketDisconnect
 
 from ..config import settings
+from .uploads import max_upload_bytes
 from ..db import SessionLocal
 from ..models import User
 from .external_docs import SourceError
@@ -79,7 +80,9 @@ class Reader:
         reply = self.loop.create_future()
         self.pending[nonce] = reply
         try:
-            await self.socket.send_json({"id": nonce, "url": url, "file": file, "max_bytes": settings.MAX_UPLOAD_MB * 1024**2})
+            limit = await asyncio.to_thread(max_upload_bytes)
+            self.transfers[nonce] = {"next": 0, "data": bytearray(), "limit": limit}
+            await self.socket.send_json({"id": nonce, "url": url, "file": file, "max_bytes": limit})
             return await asyncio.wait_for(reply, 105)
         finally:
             self.pending.pop(nonce, None)
@@ -118,10 +121,10 @@ async def connect(socket: WebSocket):
                 if msg.get("type") == "file_chunk":
                     try:
                         chunk = base64.b64decode(msg.get("data", ""), validate=True)
-                        transfer = reader.transfers.setdefault(msg["id"], {"next":0,"data":bytearray()})
+                        transfer = reader.transfers[msg["id"]]
                         if (type(msg.get("seq")) is not int or msg["seq"] != transfer["next"]
                                 or not chunk or len(chunk) > 192 * 1024
-                                or len(transfer["data"]) + len(chunk) > settings.MAX_UPLOAD_MB * 1024**2):
+                                or len(transfer["data"]) + len(chunk) > transfer["limit"]):
                             raise ValueError("invalid chunk")
                         transfer["data"].extend(chunk)
                         transfer["next"] += 1
@@ -201,6 +204,7 @@ def _candidate_paths(root, name):
 
 
 def _completed(paths, since, expected, timeout=90):
+    limit = max_upload_bytes()
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         found = []
@@ -219,7 +223,7 @@ def _completed(paths, since, expected, timeout=90):
             time.sleep(.4)
             continue
         path, info = found[0]
-        if info.st_size > settings.MAX_UPLOAD_MB * 1024**2:
+        if info.st_size > limit:
             raise SourceError("语雀文件超过大小限制，未导入")
         if not info.st_size or time.time() - info.st_mtime < .5:
             time.sleep(.3)
@@ -250,7 +254,7 @@ def download(owner, url, item):
         except (ValueError, binascii.Error):
             raise SourceError("附件编码无效") from None
     expected = item.get("bytes")
-    if (not isinstance(data, bytes) or not data or len(data) > settings.MAX_UPLOAD_MB * 1024**2
+    if (not isinstance(data, bytes) or not data or len(data) > max_upload_bytes()
             or (expected and not expected * .98 <= len(data) <= expected * 1.12)):
         raise SourceError("附件为空、大小已变化或超过上传限制")
     return data

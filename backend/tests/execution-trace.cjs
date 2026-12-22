@@ -33,6 +33,7 @@ const timeline = {
         assert.ok(req.headers().authorization);
         return route.fulfill({contentType:'image/png',body:png});
       }
+      if(p==='/api/platform/runtime-logs')return route.fulfill({json:{items:[{time:'2026-12-21T12:00:00',kind:'http',path:'/api/guide',ms:3201,slow:true,status:200,actor:'qa',ip:'127.0.0.1'}],total:1,slow:1,errors:0,page:1}});
       if(p.startsWith(base)){
         calls.push(url);
         if(revoked)return route.fulfill({status:403,json:{detail:'权限已变更'}});
@@ -70,7 +71,13 @@ const timeline = {
     await open();
     assert.equal(await button('AI 执行追踪').count(),0);
     assert.equal(calls.length,0);
-    role='admin';await open();await button('AI 执行追踪').click();
+    assert.equal(await button('系统运行日志').count(),0);
+    role='admin';await open();await button('系统运行日志').click();
+    await page.locator('.runtime-log td.rt-slow').filter({hasText:'3201'}).waitFor();
+    const event=page.waitForRequest(r=>r.url().endsWith('/runtime-logs/browser'));
+    await page.evaluate(()=>window.dispatchEvent(new ErrorEvent('error',{filename:location.origin+'/static/app.js?secret=abc',lineno:42,error:new TypeError('secret')})));
+    assert.deepEqual((await event).postDataJSON(),{kind:'script',source:'app.js',line:42,error:'TypeError'});
+    await button('AI 执行追踪').click();
     await view.getByText('test01',{exact:true}).waitFor();
     assert.match(await view.innerText(),/02:35/);
     const score=view.getByLabel('结果评分',{exact:true});

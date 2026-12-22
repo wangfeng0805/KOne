@@ -125,6 +125,7 @@ def _fail_read(job_id, owner, exc, started):
         if job.status != "reading":
             return
         job.status = "failed"
+        chat.log_job_failure(job, "委派需求读取失败", started, type(exc).__name__)
         reason = "读取未完成，请检查禅道编号、权限和连接后重试。"
         job.state["delegation"]["reason"] = reason
         jobs.append(job, reason)
@@ -181,6 +182,7 @@ def _failed_turn(job) -> None:
         return
     if not matrix_batches.recover(job, "后台处理暂时中断，已保留进度，请继续分析。"):
         job.status = "failed"
+        chat.log_job_failure(job, "后台执行中断", monotonic())
         reason = "后台处理暂时中断，请重试。"
         if job.state.get("delegation"):
             job.state["delegation"]["reason"] = reason

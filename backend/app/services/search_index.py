@@ -288,8 +288,6 @@ class SearchIndex:
             return False
         if f.get("version") and d.version != f["version"]:
             return False
-        if f.get("requirement_ids") and f["requirement_ids"].lower() not in d.req_bug.lower():
-            return False
         if f.get("exclude_id") and d.id == f["exclude_id"]:
             return False
         return True

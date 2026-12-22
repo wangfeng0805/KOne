@@ -4,6 +4,7 @@ from io import BytesIO
 from fastapi import HTTPException, UploadFile
 from PIL import Image
 
+from ..config import settings
 from ..db import SessionLocal
 from ..models import SystemParameter
 
@@ -11,7 +12,11 @@ from ..models import SystemParameter
 def max_upload_mb():
     with SessionLocal() as db:
         row = db.get(SystemParameter, "max_upload_mb")
-        return row.value if row else 10
+        return row.value if row else settings.MAX_UPLOAD_MB
+
+
+def max_upload_bytes():
+    return max_upload_mb() * 1024**2
 
 
 def read_upload(file):

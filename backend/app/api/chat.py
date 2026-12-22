@@ -13,7 +13,10 @@ from sqlalchemy.orm import Session
 
 from ..ai_platform import dispatch, work_report, tracing
 from ..ai_platform.workforce import Assignment, Worker
-from ..ai_platform.gateway import track
+from ..ai_platform.gateway import track, CloudFailure, job_retries
+from ..ai_platform.model_mode import current_mode
+from . import runtime_logs
+from time import monotonic
 from ..ai_platform.model_mode import use_mode
 from ..ai_platform.records import feedback
 from ..agent.loop import run_chat
@@ -42,6 +45,7 @@ def recover_interrupted(db):
         elif job.status == "reviewing" and job.state.get("delegation"):
             job.state["delegation"]["reason"] = "自检中断，草稿已保留，请重试"
         job.status = "failed"
+        log_job_failure(job, "服务重启中断", monotonic())
         jobs.append(job, "服务重启中断了本次处理，可从上次保存的位置重试。")
         tracing.snapshot(db, job, "服务重启中断", {"result":job.status}, kind="error", status="error")
     dispatch.recover(db)
@@ -77,6 +81,11 @@ def get_job(job_id: str, user: User = Depends(require_qa)):
         job = jobs.load(db, user.username, job_id)
         messages = [dict(m, cards=[matrix.display(db,job,c) if c["type"]=="coverage" else c
                                     for c in m["cards"]]) for m in job.state["messages"]]
+        checkpoint = jobs.recovery_card(job)
+        if checkpoint:
+            if not messages or messages[-1]["role"] != "bot":
+                messages.append(dict(role="bot", text="生成中断", cards=[], files=[], steps=[]))
+            messages[-1]["cards"].append(checkpoint)
         for message in messages:
             for card in message["cards"]:
                 review = card.get("self_review")
@@ -337,22 +346,58 @@ def trace(case_id: int, user: User = Depends(require_qa)):
                                for k in p.get("evidence_ids",[])]) for p in rows]
 
 
+class SkipMissing(BaseModel):
+    missing: list[str] = Field(min_length=1)
+
+
+@router.post("/jobs/{job_id}/skip-missing")
+def skip_missing(job_id: str, body: SkipMissing, user: User = Depends(require_qa)):
+    with SessionLocal() as db:
+        job = jobs.load(db, user.username, job_id, lock=True)
+        card = jobs.recovery_card(job)
+        if not card or card["recovery"]["missing"] != body.missing:
+            raise HTTPException(409, "剩余测试点已变化，请重新打开任务")
+        jobs.require_source(job)
+        card.pop("recovery")
+        job.state.pop("generated")
+        job.state["skipped_points"] = body.missing
+        if job.state.get("delegation"):
+            job.state["delegation"].pop("reason", None)
+        job.status = "drafts"
+        note = "已跳过未生成的测试点（不计入正式覆盖）：" + "、".join(body.missing) + "。请人工核对草稿。"
+        jobs.append(job, note, [card])
+        if any(d.get("accepted_case_id") or d.get("discarded") for d in card["items"]):
+            jobs.reviewed(job)
+        jobs.record_generation(db, job, jobs.card_of(job, "coverage")["items"], card["items"])
+        record(db, user.username, "跳过失败项", job.id)
+        tracing.snapshot(db, job, "跳过失败项", {"points":body.missing}, kind="action")
+        db.commit()
+        return summary(job)
+
+
 class Discard(BaseModel):
-    draft_id: str
+    draft_id: str | None = None
+    draft_ids: list[str] | None = Field(default=None, min_length=1)
 
 
 @router.post("/jobs/{job_id}/discard")
 def discard(job_id: str, body: Discard, user: User = Depends(require_qa)):
     with SessionLocal() as db:
         job = jobs.load(db, user.username, job_id, lock=True)
-        draft = jobs.draft_map(job).get(body.draft_id)
-        if not draft or draft.get("accepted_case_id"):
-            raise HTTPException(409, "此草稿无法放弃")
-        if not draft.get("discarded"):
-            feedback(db, job, draft)
-        draft["discarded"] = True
+        if (body.draft_id is None) == (body.draft_ids is None):
+            raise HTTPException(422, "请指定单条或一组草稿")
+        ids = list(dict.fromkeys(body.draft_ids or [body.draft_id]))
+        drafts = jobs.draft_map(job)
+        if any(key not in drafts or drafts[key].get("accepted_case_id") for key in ids):
+            raise HTTPException(409, "草稿已变化，请刷新后再丢弃")
+        for key in ids:
+            draft = drafts[key]
+            if not draft.get("discarded"):
+                feedback(db, job, draft)
+                draft["discarded"] = True
         jobs.reviewed(job)
-        record(db, user.username, "丢弃草稿", f"任务 {job_id} · {body.draft_id}")
+        detail = ids[0] if len(ids) == 1 else f"{len(ids)} 条"
+        record(db, user.username, "丢弃草稿", f"任务 {job_id} · {detail}")
         db.commit()
         return summary(job)
 
@@ -374,9 +419,19 @@ def acknowledge_review(job_id: str, user: User = Depends(require_qa)):
         return {"acknowledged": True}
 
 
+def log_job_failure(job, reason, started, cause=""):
+    elapsed = int((monotonic()-started)*1000)
+    stage = {"analyze":"需求分析", "confirm_generation":"测试点提取",
+             "confirm_coverage":"生成与自检"}.get(job.state.get("stage"), "读取或调度")
+    runtime_logs.write(dict(kind="business", actor=job.owner, ip="", rid=job.id, mode=current_mode(),
+        path=f"任务 #{tracing.story_number(job) or '-'} · {stage}", ms=elapsed,
+        slow=elapsed>runtime_logs.SLOW_MS, status=0, error=reason, location=cause))
+
+
 def process(job_id, owner, queue, *, close_stream=True):
     emit = queue.put if queue is not None else lambda event: None
-    with track(owner, job_id), SessionLocal() as db:
+    started = monotonic()
+    with track(owner, job_id), SessionLocal() as db, job_retries(emit):
         try:
             jobs.execute(db, jobs.load(db, owner, job_id), emit)
         except Exception as exc:
@@ -386,6 +441,25 @@ def process(job_id, owner, queue, *, close_stream=True):
             if isinstance(exc, HTTPException):
                 message = str(exc.detail)
             job = jobs.load(db, owner, job_id)
+            reason = type(exc).__name__
+            stage = job.state.get("stage", "")
+            if isinstance(exc, CloudFailure):
+                reason = str(exc)
+                message = reason + ("。请稍后点击「重试」。" if exc.retryable else "。请管理员检查模型配置后再重试。")
+            elif isinstance(exc, jobs.MissingPoints):
+                reason = "模型返回的有效草稿覆盖不完整"
+                message = reason + "。" + message
+            if stage == "confirm_coverage":
+                points = (jobs.card_of(job, "coverage") or {}).get("items", [])
+                requested = [p["id"] for p in points if p.get("selected") and p.get("action") in ("新增", "补充")]
+                drafts = job.state.get("generated", [])
+                covered = {pid for d in drafts for pid in d.get("point_ids", [])}
+                remaining = [pid for pid in requested if pid not in covered]
+                if requested:
+                    message += f" 已覆盖 {len(requested)-len(remaining)}/{len(requested)} 个测试点，已保留 {len(drafts)} 条草稿。"
+                    if remaining and not isinstance(exc, jobs.MissingPoints):
+                        message += "重试只补未完成的测试点：" + "、".join(remaining)
+            log_job_failure(job, reason, started, exc.chain if isinstance(exc, CloudFailure) else "")
             job.status = "failed"
             tracing.snapshot(db, job, "阶段执行失败", {"error":tracing.error_info(exc),
                              "result":message,"stage":job.state.get("stage")}, kind="error",

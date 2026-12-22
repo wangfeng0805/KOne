@@ -2,7 +2,7 @@
 from time import monotonic
 from uuid import uuid4
 
-from ..ai_platform import tracing
+from ..ai_platform import gateway, tracing
 
 from fastapi import HTTPException
 from sqlalchemy.orm.attributes import flag_modified
@@ -331,11 +331,12 @@ def chat_cards(db, job, action, message, emit):
                 emit(event)
             elif event["type"] == "card":
                 cards.append(event["card"])
+    except gateway.CloudFailure as failure:
+        if not any(c["type"] == "case_drafts" for c in cards):
+            raise
+        cards.append({"type":"cloud_failure", "failure":failure})
     finally:
-        with loop._mem_lock:
-            key = f"{job.owner}:{sid}"
-            loop._memory.pop(key, None)
-            loop._session_files.pop(key, None)
+        loop.clear_session(job.owner, sid)
     return cards
 
 
@@ -471,6 +472,8 @@ def generate(db, job, emit, *, retry_missing=True):
                 covered.update(ids)
         save(job)
         db.commit()
+        if cards and cards[-1]["type"]=="cloud_failure":
+            raise cards[-1]["failure"]
     missing = [p["id"] for p in pending if p["id"] not in covered]
     if missing and state.get("delegation") and retry_missing:
         emit({"type": "step", "label": f"小卡正在补齐 {len(missing)} 个遗漏的测试点"})
@@ -482,7 +485,11 @@ def generate(db, job, emit, *, retry_missing=True):
     if drafts:
         card = {"type": "case_drafts", "items": drafts, "attachment_ids": attachments}
         if state.get("delegation"):
-            card["self_review"] = _review(db, job, emit, requested, drafts)
+            pending_review = [d for d in drafts if not d.get("accepted_case_id") and not d.get("discarded")]
+            card["self_review"] = _review(db, job, emit, requested, pending_review)
+            # Self-review deduplicates in place. Never rework a human decision.
+            kept = {d["draft_id"] for d in pending_review}
+            drafts[:] = [d for d in drafts if d.get("accepted_case_id") or d.get("discarded") or d["draft_id"] in kept]
         state.pop("generated")
         cards.append(card)
     if state.get("delegation"):
@@ -492,13 +499,19 @@ def generate(db, job, emit, *, retry_missing=True):
     refs = loop._references_card(db, attachments)
     if refs:
         cards.append(refs)
+    reused = record_generation(db, job, points, drafts)
+    count = sum(not d.get("accepted_case_id") and not d.get("discarded") for d in drafts)
+    return ("partial" if count < len(drafts) else "drafts" if drafts else "completed",
+            f"已生成 {count} 条待审核草稿，复用 {reused} 个测试点。", cards)
+
+
+def record_generation(db, job, points, drafts):
     from ..ai_platform.work_report import record_work
+    state = job.state
     reused_points = [p for p in points if p["selected"] and p["action"] == "复用"]
     reused_ids = {key for p in reused_points for key in (p.get("case_ids") or [p.get("case_id")]) if key}
     record_work(db, job.owner, job=job, delegated=bool(state.get("delegation")), generated=len(drafts), reused=len(reused_ids))
-    reused = len(reused_points)
-    return ("drafts" if drafts else "completed",
-            f"已生成 {len(drafts)} 条待审核草稿，复用 {reused} 个测试点。", cards)
+    return len(reused_points)
 
 
 def _step(db, job, emit):
@@ -642,7 +655,26 @@ def draft_review(job):
     return (card_of(job, "case_drafts") or {}).get("self_review", {})
 
 
+def recovery_card(job):
+    """Project a failed checkpoint without duplicating drafts in persisted messages."""
+    state = job.state
+    drafts = state.get("generated")
+    if job.status != "failed" or state.get("stage") != "confirm_coverage" or not drafts:
+        return None
+    points = (card_of(job, "coverage") or {}).get("items", [])
+    requested = [p["id"] for p in points if p.get("selected") and p.get("action") in ("新增", "补充")]
+    covered = {pid for d in drafts for pid in d["point_ids"]}
+    missing = [pid for pid in requested if pid not in covered]
+    if not missing:
+        return None
+    return dict(type="case_drafts", job_id=job.id, items=drafts, attachment_ids=admission_ids(job),
+                recovery=dict(missing=missing, total=len(requested)))
+
+
 def draft_map(job):
+    checkpoint = recovery_card(job)
+    if checkpoint:
+        return {d["draft_id"]: d for d in checkpoint["items"]}
     if job.status not in ("drafts", "partial", "completed"):
         raise HTTPException(409, "当前任务没有可审核的草稿")
     card = card_of(job, "case_drafts")
@@ -651,5 +683,6 @@ def draft_map(job):
 
 def reviewed(job):
     remaining = any(not d.get("accepted_case_id") and not d.get("discarded") for d in draft_map(job).values())
-    job.status = "partial" if remaining else "completed"
+    if job.status != "failed":
+        job.status = "partial" if remaining else "completed"
     save(job)

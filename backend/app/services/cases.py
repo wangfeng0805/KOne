@@ -287,6 +287,9 @@ def search(db: Session, query: str, filters: dict, top_k: int = 50, mode: str = 
     if mode == "exact":
         q = field_search.query_cases(db, f, query, []).filter(*conditions)
         return literal_results(db, q, query, [], 0, top_k)
+    requirement = f.pop("requirement_ids", None)
+    if requirement:
+        conditions = [*conditions, field_search.requirement_filter(db, requirement)]
     if conditions:
         # Restrict both retrieval channels before ranking so a rare match cannot
         # be crowded out by unrelated results in the top-k window.

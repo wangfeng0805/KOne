@@ -244,3 +244,66 @@ def test_long_assignment_runs_through_final_segment(client,queue,monkeypatch):
     coverage=card(data,"coverage")
     assert coverage["cursor"]==coverage["total_parts"]>10
     assert data["status"]=="drafts"
+
+
+def test_cloud_outage_saves_partial_and_skips_missing_pass(client,queue,monkeypatch):
+    from app.ai_platform import gateway
+    original=jobs.build_coverage
+    monkeypatch.setattr(jobs,"build_coverage",lambda *a,**kw:[original()[0],dict(original()[0],id="T02",point="查看场地")])
+    calls=[]
+    def partial(*args,**kw):
+        if kw["card_action"]["type"]=="confirm_generation":
+            calls.append(1)
+            yield dict(type="card",card=dict(type="case_drafts",items=[
+                dict(title="检查",steps=[dict(step="查询",expected="显示")],point_ids=["T01"])]))
+            raise gateway.CloudFailure(TimeoutError("private"),3)
+    monkeypatch.setattr(loop,"run_chat",partial)
+    key=assign(client)
+    queue.pop()()
+    item=detail(client,key)
+    message=item["messages"][-1]["text"]
+    assert calls==[1] and item["status"]=="failed"
+    assert all(x in message for x in ("超时","1/2","T02","3 次")) and "private" not in message
+    rows=client.get("/api/platform/runtime-logs",params={"kind":"business","q":key}).json()["items"]
+    assert rows and "超时" in rows[0]["error"]
+
+
+@pytest.mark.parametrize("skip", [True, False])
+def test_partial_drafts_resumable(client, queue, monkeypatch, skip):
+    original = jobs.build_coverage
+    monkeypatch.setattr(jobs, "build_coverage", lambda *a, **kw: [
+        original()[0], dict(original()[0], id="T02", point="查看场地")])
+    calls = []
+    def generate(*args, **kw):
+        if kw["card_action"]["type"] == "confirm_generation":
+            pid = "T01" if not calls else "T02"
+            calls.append(pid)
+            if len(calls) == 2:
+                return
+            yield dict(type="card", card=dict(type="case_drafts", items=[
+                dict(title="检查"+pid, steps=[dict(step="查询"+pid, expected="显示"+pid)], point_ids=[pid])]))
+    monkeypatch.setattr(loop, "run_chat", generate)
+    monkeypatch.setattr(qa_model, "ask", lambda task, payload: verdict(payload))
+    key = assign(client)
+    queue.pop()()
+    data = detail(client, key)
+    assert data["retryable"]
+    first = card(data)
+    assert first["recovery"] == {"missing":["T02"], "total":2}
+    draft = first["items"][0]
+    assert client.post("/api/drafts/accept", json=dict(job_id=key, drafts=[draft])).is_success
+    assert detail(client, key)["retryable"]
+    url = f"/api/jobs/{key}/skip-missing"
+    if skip:
+        assert client.post(url, json={"missing":["T01"]}).status_code == 409
+        assert client.post(url, json={"missing":["T02"]}).is_success
+        assert detail(client, key)["status"] == "completed"
+        assert calls == ["T01", "T02"]
+    else:
+        monkeypatch.setattr(chat.workers, "submit", lambda fn,*args:fn(*args))
+        turn(client, job_id=key, card_action=dict(type="retry"))
+        assert len(card(detail(client,key))["items"]) == 2
+    data = detail(client,key)
+    assert not data["retryable"]
+    assert card(data)["items"][0]["accepted_case_id"]
+    assert client.post(url, json={"missing":["T02"]}).status_code == 409

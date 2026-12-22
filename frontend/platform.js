@@ -425,7 +425,7 @@ const UsagePanel = {
 };
 
 window.PlatformPanel = {
-  components: { ExecutionTrace: window.ExecutionTrace, UsagePanel, RequirementPool: window.RequirementPool, SchedulerPanel, ModelSettings: window.ModelSettings },
+  components: { RuntimeLogs:window.RuntimeLogs, ExecutionTrace: window.ExecutionTrace, UsagePanel, RequirementPool: window.RequirementPool, SchedulerPanel, ModelSettings: window.ModelSettings },
   props: ['api','user','embedded','requirements','cases','libraryId','jobBusy'], emits:['logs','view-case','home','resume'],
   setup(props) {
     const {ref, reactive, computed, onMounted, nextTick} = Vue;
@@ -453,7 +453,7 @@ window.PlatformPanel = {
       }
       menus['AI 使用分析']={metrics:'调用统计',...(props.user.role==='admin'?{traces:'AI 执行追踪'}:{}),tokens:'Token 消耗',cost:'成本统计',feedback:'用户反馈',rate:'采纳率'};
       if(props.user.role==='admin') menus['集成管理']={yuque:'语雀',feishu:'飞书',zentao:'禅道',git:'Git',ci:'CI/CD'};
-      if(props.user.agents.kasiqa) menus['系统管理']={logs:'操作日志',...(props.user.role==='admin'?{settings:'系统配置',backup:'数据备份'}:{})};
+      if(props.user.agents.kasiqa || props.user.role==='admin') menus['系统管理']={...(props.user.agents.kasiqa?{logs:'操作日志'}:{}),...(props.user.role==='admin'?{runtime:'系统运行日志',settings:'系统配置',backup:'数据备份'}:{})};
       return menus;
     });
     const titles=computed(()=>Object.assign({},...Object.values(groups.value)));
@@ -627,6 +627,7 @@ window.PlatformPanel = {
         <p>平台管理　/　{{titles[tab]}}</p>
         <scheduler-panel v-if="user.role==='admin' && tab==='scheduler'" :api="api" :agents="user.agents"/>
         <model-settings v-else-if="user.role==='admin' && tab==='model'" :api="api"/>
+        <runtime-logs v-else-if="user.role==='admin' && tab==='runtime'" :api="api"/>
         <execution-trace v-else-if="user.role==='admin' && tab==='traces'" :api="api"/>
         <h1 v-else>{{titles[tab]}}</h1>
         <slot v-if="user.role==='admin' && tab==='model'" name="model"></slot>

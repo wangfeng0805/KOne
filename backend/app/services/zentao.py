@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 import httpx
 
 from ..config import settings
+from .uploads import max_upload_bytes
 from . import external_docs as ext
 
 log = logging.getLogger(__name__)
@@ -430,7 +431,7 @@ class ZentaoClient:
                 ctype = r.headers.get("content-type", "").lower()
                 if r.status_code != 200 or "text/html" in ctype or "json" in ctype:
                     return None
-                limit = max_bytes or settings.MAX_UPLOAD_MB * 1024**2
+                limit = max_upload_bytes() if max_bytes is None else max_bytes
                 data = bytearray()
                 for chunk in r.iter_bytes(65536):
                     if len(data) + len(chunk) > limit:

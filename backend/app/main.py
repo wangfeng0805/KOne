@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .api import deletions, platform, enterprise, bugs, operations, knowledge, auth, cases, catalog, chat, zentao
-from .api import export_templates, delegation, support, guide, traces
+from .api import export_templates, delegation, support, guide, traces, runtime_logs
 from .ai_platform import dispatch, model_settings, tracing, gateway
 from .api.model_settings import router as model_router
 from .ai_platform.model_mode import MODES, use_mode
@@ -36,6 +36,7 @@ STATIC = Path(__file__).resolve().parent.parent.parent / "frontend"
 async def _trace_cleanup():
     while True:
         await asyncio.sleep(3600)
+        await asyncio.to_thread(runtime_logs.cleanup)
         await asyncio.to_thread(tracing.maintain)
 
 
@@ -67,6 +68,7 @@ async def lifespan(_: FastAPI):
     tracing.version()
     tracing.maintain()
     dispatch.pump()
+    await asyncio.to_thread(runtime_logs.cleanup)
     cleanup = asyncio.create_task(_trace_cleanup())
     try:
         yield
@@ -98,6 +100,7 @@ app.include_router(support.router)
 app.include_router(model_router)
 app.include_router(guide.router)
 app.include_router(traces.router)
+app.include_router(runtime_logs.router)
 
 
 @app.get("/healthz")
@@ -115,6 +118,7 @@ async def no_stale_frontend(request, call_next):
         return JSONResponse({"detail": "请选择本地、混合或云端模式"}, status_code=400)
     default = model_settings.snapshot().mode
     mode = values[0] if values and default != "local" else default
+    request.state.runtime_mode = mode
     with use_mode(mode):
         resp = await call_next(request)
     p = request.scope["path"]
@@ -151,13 +155,14 @@ def download_yuque_extension(request: Request):
     })
 
 
+app.add_middleware(runtime_logs.Monitor)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
 @app.get("/")
 def home():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
-    for name in ("model-settings.js", "model-settings.css", "model-modes.css", "operation-guide.js", "operation-guide.css", "support.js", "support.css", "workbench.js", "workbench.css", "work-report.js", "requirement-pool.js", "execution-trace.js", "execution-trace.css", "platform.js", "platform.css", "app.js", "app.css", "yuque-reader.js", "matrix.js", "matrix.css",
+    for name in ("runtime-logs.js", "model-settings.js", "model-settings.css", "model-modes.css", "operation-guide.js", "operation-guide.css", "support.js", "support.css", "workbench.js", "workbench.css", "work-report.js", "requirement-pool.js", "execution-trace.js", "execution-trace.css", "platform.js", "platform.css", "app.js", "app.css", "yuque-reader.js", "matrix.js", "matrix.css",
                  "enterprise.js", "enterprise.css", "bugs.js", "bugs.css", "client-excel.js", "client-excel.css", "step-files.js"):
         ver = int((STATIC / name).stat().st_mtime)
         html = html.replace(f"/static/{name}\"", f"/static/{name}?v={ver}\"")

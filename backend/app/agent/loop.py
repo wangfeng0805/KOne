@@ -35,6 +35,20 @@ _session_files: dict[str, list[int]] = defaultdict(list)  # 仅保留最近一�
 _mem_lock = threading.Lock()
 
 
+def _session_key(mode, user, session_id):
+    return f"{mode}:{user}:{session_id}"
+
+
+def clear_session(user, session_id):
+    """A temporary turn may finish after the platform mode has changed."""
+    from ..ai_platform.model_mode import MODES
+    with _mem_lock:
+        for mode in MODES:
+            key = _session_key(mode, user, session_id)
+            _memory.pop(key, None)
+            _session_files.pop(key, None)
+
+
 def _default_lib_id(db: Session, library_id: int | None) -> int:
     if library_id:
         return library_id
@@ -200,7 +214,7 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
              card_action: dict | None = None) -> Iterator[dict]:
     lib_id = _default_lib_id(db, library_id)
     from ..ai_platform.model_mode import current_mode
-    session_key = f"{current_mode()}:{user}:{session_id}"
+    session_key = _session_key(current_mode(), user, session_id)
     incoming_atts = list(attachment_ids or (card_action or {}).get("attachment_ids") or [])
     all_att_ids = _merge_session_attachments(session_key, incoming_atts)
 
@@ -310,6 +324,13 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
             message = str(e) if isinstance(e, LocalModelError) else "请检查当前模型、密钥及服务状态"
             answer = f"模型调用失败，{message}。已保留本轮已获取的结果。"
             card_intent = "case_drafts" if ctx.drafts else ("case_list" if ctx.seen else "none")
+
+            if isinstance(e, gateway.CloudFailure) and (confirmed_turn or scene=="kasiqa.analyze"):
+                # Deliver already validated tool outputs before propagating the transport failure.
+                if ctx.drafts:
+                    for card in _compose_cards(ctx, "case_drafts", []):
+                        yield {"type":"card", "card":card}
+                raise
 
     # 模型偶发把工具调用标记当正文输出时，清理掉，避免展示乱码
     answer = _clean_answer(answer)

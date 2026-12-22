@@ -1,4 +1,5 @@
 from ..services.uploads import read_upload
+from ..services.field_search import requirement_filter
 """用例 CRUD、批量、历史、多模态附件解析、检索、导入导出、AI 草稿采纳。"""
 import mimetypes
 import uuid
@@ -65,7 +66,7 @@ def _query(db: Session, library_id: int | None, module_id: int | None, status: s
     if version:
         q = q.filter(TestCase.version == version)
     if requirement_ids:
-        q = q.filter(TestCase.requirement_ids.like(f"%{requirement_ids}%"))
+        q = q.filter(requirement_filter(db, requirement_ids))
     if kw:
         like = f"%{kw}%"
         q = q.filter(or_(TestCase.title.like(like), TestCase.keywords.like(like)))

@@ -77,18 +77,22 @@ def test_review_events(client,monkeypatch):
     def drafts(*args,**kwargs):
         yield dict(type="card",card=dict(type="case_drafts",items=[
             dict(title="核验"+str(i),steps=[dict(step="查票",expected="显示场次")],point_ids=["T01"])
-            for i in range(3)]))
+            for i in range(4)]))
     monkeypatch.setattr(loop,"run_chat",drafts)
     _,cards=turn(client,job_id=jid,card_action={"type":"confirm_coverage","items":cards[0]["items"]})
-    a,b,c=cards[0]["items"]
+    a,b,c,d=cards[0]["items"]
     b["title"]="核验实名"
     assert client.post(f"/api/jobs/{jid}/discard",json={"draft_id":c["draft_id"]}).is_success
+    url=f"/api/jobs/{jid}/discard"
+    assert client.post(url,json={"draft_ids":[a["draft_id"],"missing"]}).status_code==409
+    for _ in range(2):
+        assert client.post(url,json={"draft_ids":[c["draft_id"],d["draft_id"]]}).is_success
     payload=dict(job_id=jid,drafts=[a,b])
     for _ in range(2):
         assert client.post("/api/drafts/accept",json=payload).is_success
     with SessionLocal() as db:
         rows=db.query(Feedback).filter_by(job_id=jid).all()
-        assert sorted(r.decision for r in rows)==["accepted","edited","rejected"]
+        assert sorted(r.decision for r in rows)==["accepted","edited","rejected","rejected"]
         assert next(r for r in rows if r.decision=="edited").fields==["title"]
 
 

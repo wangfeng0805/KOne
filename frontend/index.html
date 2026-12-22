@@ -606,7 +606,6 @@
             <el-button size="small" @click="enterQA('cases')">用例库</el-button>
             <el-button size="small" @click="enterQA('matrix')">测试点覆盖矩阵</el-button>
           </div>
-          <el-button v-if="canRetry" type="warning" :disabled="busy" @click="retryJob">重试</el-button>
           <el-button link :disabled="busy" @click="resetChat()">新对话</el-button>
         </div>
         <div class="employee-bar" aria-label="本页助手会话">
@@ -980,6 +979,12 @@
                 @flows="(target,undo)=>refineMatrix(target,undo,'flows')" @risk="(target,undo)=>refineMatrix(target,undo,'risk')"
                 @impact="(target,undo)=>refineMatrix(target,undo,'impact')"
                 @pause="pauseMatrix" @submit="confirmCoverage" @open="openCase"><auto-decisions :card="card"></auto-decisions></coverage-review>
+              <div v-if="card.recovery && canRetry" class="card generation-recovery">
+                <strong>已生成 {{ card.items.length }} 条草稿，完成 {{ card.recovery.total - card.recovery.missing.length }}/{{ card.recovery.total }} 个测试点</strong>
+                <p>待生成 {{ card.recovery.missing.join('、') }}。可先人工审核下方草稿，已采纳和已丢弃的决定会保留。</p>
+                <el-button type="primary" :disabled="busy" @click="retryJob">继续生成剩余 {{ card.recovery.missing.length }} 个测试点</el-button>
+                <el-button :disabled="busy" @click="skipMissing(card)">跳过失败项</el-button>
+              </div>
               <!-- 批量用例草稿卡 -->
               <div v-if="card.type==='case_drafts'" class="card">
                 <draft-review v-if="card.self_review" :card="card" :busy="busy" @ack="acknowledgeReview"></draft-review>
@@ -995,6 +1000,8 @@
                                :disabled="busy || reviewRequired(card) || !card.items.some(d => !d._state)" @click="acceptDrafts(card.items.filter(d => !d._state), card.attachment_ids)">
                       全部采纳
                     </el-button>
+                    <el-button size="small" type="primary" link :disabled="busy || !card.items.some(d => !d._state)"
+                               @click="invertDrafts(card.items)">反选</el-button>
                   </span>
                 </div>
                 <div v-for="d in card.items" :key="d.draft_id" :data-draft-id="d.draft_id" tabindex="-1" :class="['draft', d._state]">
@@ -1037,6 +1044,9 @@
                 </div>
               </div>
             </template>
+          </div>
+          <div v-if="canRetry && !draftCard?.recovery" class="msg bot generation-recovery">
+            <el-button type="warning" :disabled="busy" @click="retryJob">重试</el-button>
           </div>
           <div v-if="activeJob" :key="activeJob.id" class="job-rating" @paste.stop="pastePhoto"
                @dragover.stop.prevent @drop.stop.prevent="addPhotos($event.dataTransfer.files)" role="group" aria-label="对话结果评分">
@@ -1531,6 +1541,7 @@
 </div>
 </script>
 
+<script src="/static/runtime-logs.js"></script>
 <script src="/static/vendor/vue.global.prod.js"></script>
 <script src="/static/vendor/index.full.min.js"></script>
 <script src="/static/vendor/zh-cn.min.js"></script>

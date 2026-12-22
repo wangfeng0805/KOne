@@ -103,6 +103,18 @@ def matching(db, term, field=None, equal=False):
     return select(v.case_id).where(clause)
 
 
+def requirement_filter(db, value):
+    term = value.strip().lower()
+    bare = term.removeprefix("#")
+    if bare and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", bare):
+        clause = and_(v.field == "requirement_ids", v.value.in_((bare, "#" + bare)))
+        if len(bare) == 2 and db.get_bind().dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import ARRAY, array
+            clause = and_(func.kasi_search_pairs(v.value).op("@>")(array([bare]).cast(ARRAY(Text))), clause)
+        return C.id.in_(select(v.case_id).where(clause))
+    return C.id.in_(matching(db, term, "requirement_ids", equal=True))
+
+
 def query_cases(db, filters, query, rules):
     q = apply_filters(db.query(C).filter(C.status != "deleted"), filters.get("project"), filters.get("customer"), filters.get("tags"))
     for key in ('library_id','source','version','case_type'):
@@ -114,7 +126,7 @@ def query_cases(db, filters, query, rules):
     if filters.get('stage'):
         q = q.filter((',' + C.stage + ',').contains(',' + filters['stage'] + ',', autoescape=True))
     if filters.get('requirement_ids'):
-        q = q.filter(C.id.in_(matching(db, filters['requirement_ids'], 'requirement_ids')))
+        q = q.filter(requirement_filter(db, filters['requirement_ids']))
     if filters.get('exclude_id'):
         q = q.filter(C.id != filters['exclude_id'])
     if rules:
