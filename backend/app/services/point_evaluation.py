@@ -164,7 +164,7 @@ def _vectors(texts):
         return None
     from . import llm
     try:
-        model = llm._get_local_embedder(offline_only=True)
+        model = llm.local_embedder(offline_only=True)
         if model is None:
             return None
         vectors = model.encode([s[:2000] for s in texts], batch_size=32,

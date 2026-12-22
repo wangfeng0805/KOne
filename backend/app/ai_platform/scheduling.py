@@ -3,13 +3,15 @@ from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import BigInteger, String, func, update
+from sqlalchemy import func, update
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..db import Base
-from ..models import User
+from ..models import DailyTurns, ResourceEvent, SchedulerPolicy, User
+
+# Backward-compatible alias for tests referencing scheduling.Policy
+Policy = SchedulerPolicy
 
 _LOCAL = ZoneInfo("Asia/Shanghai")
 TURN_FIELDS = ("priority", "effective_priority", "wait_seconds", "run_seconds", "reason")
@@ -37,33 +39,6 @@ class Config(ConfigUpdate):
         return self
 
 
-class Policy(Base):
-    __tablename__ = "ai_scheduler_policy"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    global_limit: Mapped[int]
-    resident_count: Mapped[int] = mapped_column(default=5)
-    user_limit: Mapped[int]
-    burst_limit: Mapped[int] = mapped_column(default=10)
-    borrowing_enabled: Mapped[bool] = mapped_column(default=True)
-    queue_limit: Mapped[int]
-    aging_minutes: Mapped[int]
-    revision: Mapped[int]
-
-
-class ResourceEvent(Base):
-    """Immutable, minimal snapshot. A task or temporary worker can outlive its ticket."""
-    __tablename__ = "ai_scheduler_resource_events"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    actor: Mapped[str] = mapped_column(String(64))
-    role: Mapped[str] = mapped_column(String(32))
-    worker_name: Mapped[str] = mapped_column(String(32))
-    job_id: Mapped[str] = mapped_column(String(64))
-    action: Mapped[str] = mapped_column(String(12))
-    at: Mapped[datetime]  # UTC, matching queue timestamps
-    temporary: Mapped[bool]
-    borrowed: Mapped[bool]
-
-
 def record_resource(db: Session, ticket, worker, action: str, now: datetime) -> None:
     """Record in the same transaction as the reservation or release."""
     if action not in ("borrow", "return", "recover"):
@@ -73,16 +48,6 @@ def record_resource(db: Session, ticket, worker, action: str, now: datetime) -> 
                          worker_name=worker.name if worker else "本人操作",
                          temporary=bool(worker and worker.temporary), borrowed=ticket.borrowed,
                          action=action, at=at))
-
-
-class DailyTurns(Base):
-    __tablename__ = "ai_scheduler_daily_turns"
-    day: Mapped[date] = mapped_column(primary_key=True)
-    actor: Mapped[str] = mapped_column(String(64), primary_key=True)
-    finished: Mapped[int]
-    waits: Mapped[int]
-    wait_ms: Mapped[int] = mapped_column(BigInteger)
-    run_ms: Mapped[int] = mapped_column(BigInteger)
 
 
 def get_config(db: Session) -> Config:

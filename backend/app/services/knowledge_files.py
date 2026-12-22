@@ -36,7 +36,7 @@ def visual_similarity(left: np.ndarray, right: np.ndarray) -> float:
 def _word(path):
     heading = ""
     # Reuse the existing parser's embedded screenshot OCR, preserving body/table order.
-    for line in doc_parser._parse_docx(str(path)).splitlines():
+    for line in doc_parser.parse_docx(str(path)).splitlines():
         if line.startswith("#"):
             heading = line.lstrip("# ").strip()[:180]
         if line.strip() and not line.startswith("| ---"):

@@ -4,12 +4,10 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import HTTPException
-from sqlalchemy import ForeignKey, String, Text
-from sqlalchemy.orm import Mapped, Session, mapped_column, lazyload
+from sqlalchemy.orm import Session, lazyload
 
 from ..config import settings
-from ..db import Base
-from ..models import Attachment, GenerationJob, Library, TestCase, User
+from ..models import Attachment, BugEvidence, GenerationJob, Library, TestCase, User
 from . import advice, cases, external_docs as ext, review_files, scope
 from .audit import case_change
 from .zentao import ZentaoClient, ZentaoError
@@ -18,19 +16,6 @@ from .zentao import ZentaoClient, ZentaoError
 _PATH = re.compile(r"bug-view-([1-9]\d{0,9})(?:-[\w-]+)?(?:\.html?)?", re.I)
 _NUMBER = re.compile(r"(?:bug[\s-]*)?#?([1-9]\d{0,9})", re.I)
 _REGRESSION = "线上漏测"
-
-
-class BugEvidence(Base):
-    """Pinned input for a single review. The model sees only the verified rule."""
-
-    __tablename__ = "bug_evidence"
-    attachment_id: Mapped[int] = mapped_column(
-        ForeignKey("attachments.id", ondelete="CASCADE"), primary_key=True
-    )
-    library_id: Mapped[int] = mapped_column(ForeignKey("libraries.id", ondelete="CASCADE"))
-    project: Mapped[str] = mapped_column(String(96))
-    story_id: Mapped[str] = mapped_column(String(10))
-    actual: Mapped[str] = mapped_column(Text)
 
 
 def reference(raw: str) -> tuple[int, str]:
@@ -213,7 +198,7 @@ def add_link(
         return case
     if case.revision != revision:
         raise HTTPException(409, "用例修订已变化，请重新核对并关联")
-    before = cases._snapshot(case)
+    before = cases.snapshot_case(case)
     note = f"关联禅道 Bug #{bug_id} {url}"
     cases.update_case(db, case, changes, user.display_name or user.username, note[:256])
     case_change(db, user.username, "缺陷回归关联", case, before, f"BUG-{bug_id}")

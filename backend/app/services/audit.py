@@ -1,5 +1,5 @@
 """Write summaries in the same transaction as the change. Never serialize request bodies."""
-from ..models import Operation, STATUSES as CASE_STATUSES
+from ..models import BatchChange, Operation, STATUSES as CASE_STATUSES
 
 STATUSES = {**CASE_STATUSES, "deleted": "已删除"}
 
@@ -34,9 +34,13 @@ def case_change(db, actor, action, case, before, description=""):
 
 
         if changes:
-            from .undo import attach
             db.flush()
             attach(db, op, [batch_item(case, before)])
+
+
+def attach(db, op, changes):
+    db.add(BatchChange(operation_id=op.id, changes=changes,
+                       search_text="\n".join(f"#{i['id']} {i['title']}" for i in changes)))
 
 
 def batch_item(case, before):
@@ -66,7 +70,6 @@ def describe(values):
 
 
 def batch_record(db, actor, changes, selected=None, *, legacy_key=None, created_at=None):
-    from ..models import BatchChange
     if not changes:
         return None
     summary = '；'.join(dict.fromkeys(describe(item['after']) for item in changes))

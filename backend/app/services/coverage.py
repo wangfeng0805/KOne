@@ -8,6 +8,17 @@ from sqlalchemy.orm import Session
 from ..ai_platform import gateway, tracing
 from ..ai_platform.registry import prompt
 from ..config import settings
+from ..domain.enums import MatrixAction
+from ..domain.text_rules import (
+    ADDRESS_RE as _ADDRESS,
+    NUMBER_RE as _NUMBER,
+    OCR_MARK as _OCR_MARK,
+    SOURCE_BUDGET as _SOURCE_BUDGET,
+    has_unverified_address as _unverified_address,
+    image_addresses,
+    mask_image_addresses,
+    split_lines as _lines,
+)
 from ..models import Attachment
 from . import advice, decision_scope, design_assist, llm
 from . import cases as cases  # retained for coverage search integrations
@@ -15,8 +26,6 @@ from . import cases as cases  # retained for coverage search integrations
 log = logging.getLogger(__name__)
 
 _MAX_POINTS = 40
-_SOURCE_BUDGET = 36000
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _DIMENSIONS = {
     "权限": r"授权|权限|登录|角色|管理员|访问控制",
     "边界值": r"至少|最多|最少|大于|小于|超过|上限|下限|不得低于|不低于|不高于|限制|[<>=≤≥]",
@@ -26,14 +35,10 @@ _DIMENSIONS = {
     "兼容性": r"浏览器|终端|安卓|iOS|机型|系统版本|兼容",
     "数据一致性": r"库存|余额|金额|积分|同步|扣减|回滚",
 }
-_METADATA = re.compile(
-    r"^(?:禅道需求|禅道研发任务|所属产品|所属模块|需求状态|所处阶段|优先级|关键词|类别|"
-    r"任务类型|关联需求|（空）|暂无描述|https?://|#{1,6}\s)"
-)
 _EXTRACT = prompt("kasiqa.coverage")[0]
 
 
-def _sources(db, username, attachment_ids, confirmed, message, *, original=False):
+def collect_sources(db, username, attachment_ids, confirmed, message, *, original=False):
     docs = {}
     if attachment_ids:
         rows = db.query(Attachment).filter(
@@ -58,36 +63,7 @@ def _sources(db, username, attachment_ids, confirmed, message, *, original=False
     return docs
 
 
-_OCR_MARK = re.compile(r"\[正文图片\d+ 识别文字\]")
-_ADDRESS = re.compile(r"(?<![a-zA-Z0-9_.-])(?:[a-zA-Z0-9-]+\.){2,}[a-zA-Z0-9-]+(?![a-zA-Z0-9-])")
-
-
-def image_addresses(docs):
-    """Pin addresses across windows, including generated points based on scope labels."""
-    addresses = set()
-    for _, body in docs.values():
-        split = _OCR_MARK.split(body, maxsplit=1)
-        if len(split) == 2:
-            addresses.update(_ADDRESS.findall(split[1].lower()))
-    return addresses
-
-
-def mask_image_addresses(body):
-    """Do not feed unverified addresses from OCR back into unrelated generation batches."""
-    match = _OCR_MARK.search(body)
-    if not match:
-        return body
-    return body[:match.end()] + _ADDRESS.sub("〔图片地址待核原图〕", body[match.end():])
-
-
-def _unverified_address(body, quote):
-    split = _OCR_MARK.split(body, maxsplit=1)
-    if len(split) == 1 or quote not in split[1] or quote in split[0]:
-        return False
-    return bool(_ADDRESS.search(quote)) or any(
-        quote in line and re.search(r"主机名|服务器地址|\bhost(?:name)?\b", line, re.I)
-        for line in split[1].splitlines()
-    )
+_sources = collect_sources
 
 
 def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on_error=False):
@@ -165,14 +141,6 @@ def _dimension(text):
     return next((label for label, pattern in _DIMENSIONS.items() if re.search(pattern, text)), "功能")
 
 
-def _lines(body):
-    for line in re.split(r"[\n。；;！]+", body):
-        text = line.strip(" \t|•-*")
-        if len(text) > 2 and not _METADATA.match(text):
-            for i in range(0,len(text),1500):
-                yield text[i:i+1500]
-
-
 def _fallback(docs, scopes):
     # Preserve the confirmed scope when no model is available. Only expand with
     # related document rules, rather than silently re-selecting other features.
@@ -216,13 +184,13 @@ def match_point(db, library_id, row, confirmed, *, database=True):
     if database and not row.get("unclear"):
         candidates = advice.compare(db, library_id, data, project=confirmed.get("project",""))
     hit = candidates[0] if candidates else {}
-    action = "待确认" if row.get("unclear") else hit.get("action", "新增")
-    if action == "复用" and row.get("expected") and not any(
+    action = MatrixAction.PENDING if row.get("unclear") else hit.get("action", MatrixAction.CREATE)
+    if action == MatrixAction.REUSE and row.get("expected") and not any(
             advice.norm(row["expected"]) == advice.norm(s["expected"]) for s in hit["steps"]):
-        action = "补充"
-    linked = hit if action in ("补充","复用") else {}
+        action = MatrixAction.SUPPLEMENT
+    linked = hit if action in (MatrixAction.SUPPLEMENT, MatrixAction.REUSE) else {}
     row.update(candidates=candidates, action=action, case_id=linked.get("id"),
-               case_title=linked.get("title",""), selected=action in ("新增","补充"),
+               case_title=linked.get("title",""), selected=action in (MatrixAction.CREATE, MatrixAction.SUPPLEMENT),
                case_revision=linked.get("revision"), suggested=action,
                reason=hit.get("reason") or ("请补充依据" if row.get("unclear") else
                                            "未找到可用历史用例" if database else "本次委派未使用历史用例库"))
@@ -233,7 +201,7 @@ def build_coverage(db: Session, user, library_id, attachment_ids, confirmed_meta
     """Produce a fresh matrix. The caller stores this snapshot on the owning job."""
     confirmed = confirmed_meta or {}
     scopes = [str(s).strip() for s in confirmed.get("selected_scopes") or [] if str(s).strip()]
-    docs = documents if documents is not None else _sources(db, getattr(user, "username", user), attachment_ids, confirmed, message)
+    docs = documents if documents is not None else collect_sources(db, getattr(user, "username", user), attachment_ids, confirmed, message)
     rows = [("业务规则", item["question"], "确认卡", True)
             for item in confirmed.get("answers") or [] if item.get("question") and not item.get("answer")]
     rows.extend(("资料缺失", f"请补充可读取的内容：{title}", title, True)
@@ -282,7 +250,7 @@ def coverage_prompt(points: list[dict]) -> str:
     selected = [
         {k: p.get(k) for k in ("id", "dimension", "point", "source", "action", "case_id", "case_title", "references",
                                       "clarification", "gap", "business_object", "precondition", "operation", "expected", "evidence")}
-        for p in points if p.get("selected", True) and p.get("action") in ("新增", "补充")
+        for p in points if p.get("selected", True) and p.get("action") in (MatrixAction.CREATE, MatrixAction.SUPPLEMENT)
     ]
     if not selected:
         return ""

@@ -9,13 +9,15 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from ..agent import loop
 from ..agent.tools import TurnContext, ask_user_decision
+from ..domain.cards import card_of
+from ..domain.enums import JobStatus, MatrixAction, RUNNING_JOB_STATUSES
 from ..models import Attachment, GenerationJob, RatingImage, User
 from . import advice, bugs, cases, decision_scope, design_assist, matrix, scope
 from . import delegation as delegated_work
 from . import review_files, zentao
 from .coverage import build_coverage, coverage_prompt
 
-RUNNING = ("reading", "analysis", "generating", "reviewing")
+RUNNING = RUNNING_JOB_STATUSES
 
 
 def rating_images(db, job_ids):
@@ -122,14 +124,6 @@ def append(job, text, cards=(), role="bot"):
         card["job_id"] = job.id
     job.state.setdefault("messages", []).append({"role": role, "text": text, "cards": list(cards), "files": [], "steps": []})
     save(job)
-
-
-def card_of(job, kind):
-    for msg in reversed(job.state.get("messages", [])):
-        for card in msg["cards"]:
-            if card["type"] == kind:
-                return card
-    return None
 
 
 def story_job(db, owner, result, job=None):
@@ -264,13 +258,13 @@ def prepare(db, owner, body, *, automatic=False):
         card = card_of(job,"coverage")
         points = matrix.review(db, job, card, action.get("items", []), action.get("revision"))
         if card.get("cursor",0) < card.get("total_parts",0):
-            card["skipped_reason"] = matrix._text(action,"skipped_reason")
+            card["skipped_reason"] = matrix.validate_text(action,"skipped_reason")
             if not card["skipped_reason"]:
                 raise HTTPException(422,"请先分析剩余资料，或明确说明跳过原因")
         if state.get("bug_id"):
             actor = db.query(User).filter_by(username=owner).one()
             for point in points:
-                if point["selected"] and point["action"] == "复用":
+                if point["selected"] and point["action"] == MatrixAction.REUSE:
                     for ref in point["references"]:
                         if ref["id"] not in linked:
                             case = bugs.link_reuse(db,job,ref["id"],ref["revision"],actor)
@@ -280,7 +274,7 @@ def prepare(db, owner, body, *, automatic=False):
                     ref["revision"] = linked.get(ref["id"],ref["revision"])
         card.update(items=points, _submitted=True)
     state["stage"] = kind
-    job.status = "generating" if kind == "confirm_coverage" else "analysis"
+    job.status = JobStatus.GENERATING if kind == "confirm_coverage" else JobStatus.ANALYSIS
     label = {"analyze": state["message"], "confirm_generation": "确认需求，分析测试点",
              "confirm_coverage": "确认测试范围，生成草稿"}
     if kind == "confirm_generation" and decision_scope.all_ignored(card_of(job, "decision_card"), state["confirmed"]):
@@ -496,19 +490,19 @@ def generate(db, job, emit, *, retry_missing=True):
         # Revalidate even the reuse-only points after the final model call.
         matrix.attach_context(db, job, [p for p in points if p["selected"] and
                                         (p.get("references") or p.get("evidence_ids"))])
-    refs = loop._references_card(db, attachments)
+    refs = loop.references_card(db, attachments)
     if refs:
         cards.append(refs)
     reused = record_generation(db, job, points, drafts)
     count = sum(not d.get("accepted_case_id") and not d.get("discarded") for d in drafts)
-    return ("partial" if count < len(drafts) else "drafts" if drafts else "completed",
+    return (JobStatus.PARTIAL if count < len(drafts) else JobStatus.DRAFTS if drafts else JobStatus.COMPLETED,
             f"已生成 {count} 条待审核草稿，复用 {reused} 个测试点。", cards)
 
 
 def record_generation(db, job, points, drafts):
     from ..ai_platform.work_report import record_work
     state = job.state
-    reused_points = [p for p in points if p["selected"] and p["action"] == "复用"]
+    reused_points = [p for p in points if p["selected"] and p["action"] == MatrixAction.REUSE]
     reused_ids = {key for p in reused_points for key in (p.get("case_ids") or [p.get("case_id")]) if key}
     record_work(db, job.owner, job=job, delegated=bool(state.get("delegation")), generated=len(drafts), reused=len(reused_ids))
     return len(reused_points)

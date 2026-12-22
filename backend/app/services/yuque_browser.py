@@ -9,6 +9,7 @@ import subprocess
 import threading
 
 from ..config import settings
+from ..domain.errors import SourceError
 
 _SCRIPT = Path(__file__).with_name("yuque_reader.cjs")
 _lock = threading.Lock()
@@ -24,8 +25,6 @@ def enabled(user):
 
 
 def _start(user, url=None):
-    from .external_docs import SourceError
-
     node = shutil.which("node", path=os.environ.get("PATH", "") + ":/usr/local/bin:/opt/homebrew/bin")
     if not node or not (_SCRIPT.parents[2] / "node_modules/playwright").is_dir():
         raise SourceError("语雀浏览器组件未安装，请在 backend 目录执行 npm install")
@@ -50,8 +49,6 @@ def _busy(user):
 
 
 def login(user):
-    from .external_docs import SourceError
-
     with _lock:
         if _busy(user):
             raise SourceError("请先关闭正在使用的语雀专用窗口，再重试")
@@ -67,8 +64,6 @@ def login(user):
 
 
 def read(user, url):
-    from .external_docs import SourceError
-
     with _lock:
         if _busy(user):
             raise SourceError("请在专用窗口登录语雀并关闭该窗口，再重新读取")

@@ -1,18 +1,12 @@
 """Literal search. Each step, expectation and requirement ID has its own searchable value."""
 import re
 
-from sqlalchemy import Column, ForeignKey, Integer, Table, Text, and_, case, delete, func, or_, select, text
+from sqlalchemy import Text, and_, case, delete, func, or_, select, text
 
-from ..db import Base
-from ..models import TestCase as C
+from ..models import TestCase as C, case_search_values as values
 from .modules import split_hierarchy
 from .scope import apply_filters
 
-values = Table("case_search_values", Base.metadata,
-               Column("case_id", ForeignKey("test_cases.id", ondelete="CASCADE"), primary_key=True),
-               Column("field", Text, primary_key=True),
-               Column("position", Integer, primary_key=True),
-               Column("value", Text, nullable=False))
 v = values.c
 
 

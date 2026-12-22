@@ -105,8 +105,11 @@ def brief(case: TestCase, path: str) -> dict:
     }
 
 
-def _snapshot(case: TestCase) -> dict:
+def snapshot_case(case: TestCase) -> dict:
     return {f: getattr(case, f) for f in _FIELDS}
+
+
+_snapshot = snapshot_case
 
 
 # 与本地编辑同一事务标记，避免早前排队或重启后的云端任务读取新内容。
@@ -130,7 +133,7 @@ def create_case(db: Session, data: dict, user: str, source: str = "manual",
     db.flush()
     from ..ai_platform.records import link_case
     link_case(db, case)
-    db.add(CaseHistory(case_id=case.id, revision=1, snapshot=_snapshot(case),
+    db.add(CaseHistory(case_id=case.id, revision=1, snapshot=snapshot_case(case),
                        changed_by=changed_by or user, note="创建"))
     return case
 
@@ -167,7 +170,7 @@ def update_case(db: Session, case: TestCase, data: dict, user: str, note: str = 
         case.revision += 1
         from ..ai_platform.records import link_case
         link_case(db, case)
-        db.add(CaseHistory(case_id=case.id, revision=case.revision, snapshot=_snapshot(case),
+        db.add(CaseHistory(case_id=case.id, revision=case.revision, snapshot=snapshot_case(case),
                            changed_by=user, note=note or "编辑"))
     return case
 
@@ -317,13 +320,6 @@ def search(db: Session, query: str, filters: dict, top_k: int = 50, mode: str = 
                         steps_preview=h["snippet"])
             out.append(item)
     return out
-
-
-def similar(db: Session, title: str, precondition: str, steps: list[dict],
-            library_id: int | None, exclude_id: int | None = None, top_k: int = 5) -> list[dict]:
-    from .advice import compare
-    return compare(db, library_id, dict(title=title, precondition=precondition, steps=steps),
-                   exclude_id=exclude_id, limit=top_k)
 
 
 def literal_query(db, body, filters):

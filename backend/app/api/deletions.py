@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session, lazyload
 
 from ..db import get_db
 from ..ai_platform.tracing import TraceEvent
+from ..domain.enums import JobStatus
 from ..models import DraftReceipt, TestCase
 from ..services import cases, jobs, matrix_batches, undo
 from ..services.audit import batch_item, record
@@ -33,7 +34,7 @@ def remove_cases(db, user, rows, body, origin=""):
         raise HTTPException(409, "用例范围或版本已变化，请刷新后重新确认")
     changes = []
     for case in rows:
-        before = cases._snapshot(case)
+        before = cases.snapshot_case(case)
         cases.update_case(db, case, {"status":"deleted"}, user.display_name or user.username,
                           "删除用例 · " + reason, lifecycle=True)
         changes.append(batch_item(case, before))
@@ -64,7 +65,7 @@ def generated(db, job):
 
 
 def check_idle(job):
-    if job.status in (*jobs.RUNNING, "queued"):
+    if job.status in (*jobs.RUNNING, JobStatus.QUEUED):
         raise HTTPException(409,"任务处理中，请等待完成后再删除")
 
 

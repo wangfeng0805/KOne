@@ -8,15 +8,17 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import HTTPException
-from sqlalchemy import JSON, String, update
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, mapped_column
 
 from ..config import settings
-from ..db import Base
+from ..models import ModelPolicy
 from ..services import ollama
 from ..services.audit import record
 from .model_mode import MODES
+
+# Backward-compatible alias for tests referencing model_settings.Policy
+Policy = ModelPolicy
 
 SCENES = {
     "kasiqa.coverage": "测试点提取", "kasiqa.analyze": "需求分析", "kasiqa.generate": "用例生成",
@@ -29,15 +31,6 @@ PREFER_LOCAL = {"kasiqa.coverage", "kasiqa.vision", "product.answer", "guide.ans
 CREDENTIALS = ("chat", "vision", "embed")
 LOCAL_NAMES = {"qwen3.8:27b-q4_K_M": "Qwen3.8 27B", "qwen3:8b": "Qwen3 8B"}
 _lock = threading.Lock()
-
-
-class Policy(Base):
-    __tablename__ = "ai_model_policy"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    revision: Mapped[int]
-    mode: Mapped[str] = mapped_column(String(12))
-    choices: Mapped[dict] = mapped_column(JSON)
-    sealed: Mapped[dict] = mapped_column(JSON)
 
 
 @dataclass(frozen=True)

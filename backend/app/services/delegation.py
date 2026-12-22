@@ -1,6 +1,8 @@
 """Automatic steps for a manually assigned test design. No case acceptance here."""
 from fastapi import HTTPException
 
+from ..domain.cards import card_of
+from ..domain.enums import JobStatus
 from ..models import User
 from . import resolution
 from .auth import require_qa
@@ -15,7 +17,7 @@ def check_access(db, job):
 
 def next_action(db, job, card, *, verify_access=None):
     """Only advance unambiguous work. Run the normal card validators on every transition."""
-    if job.status == "decision":
+    if job.status == JobStatus.DECISION:
         if card.get("questions") or (job.state.get("attachment_ids") and db is not None):
             card.setdefault("questions", [])
             answers = resolution.questions(db, job, card)
@@ -23,7 +25,6 @@ def next_action(db, job, card, *, verify_access=None):
                 return None, f"请确认剩余 {len(card['pending_ids'])} 个业务问题，小卡将继续分析测试范围。"
         else:
             answers = []
-        from .jobs import card_of
         story = card_of(job, "zentao_story")["story"]
         product = card["hierarchy"].get("product")
         if (len(card.get("candidate_paths", [])) > 1

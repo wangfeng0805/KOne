@@ -3,12 +3,7 @@ from fastapi import HTTPException
 
 from ..models import BatchChange, CaseHistory, Operation, TestCase
 from . import cases, case_steps
-from .audit import describe
-
-
-def attach(db, op, changes):
-    db.add(BatchChange(operation_id=op.id, changes=changes,
-                       search_text="\n".join(f"#{i['id']} {i['title']}" for i in changes)))
+from .audit import attach, describe
 
 
 def inspect_items(db, items, lock=False):

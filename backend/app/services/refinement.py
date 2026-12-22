@@ -1,19 +1,18 @@
 """Reversible recommendations on a completed coverage card. Never submit the job."""
 from fastapi import HTTPException
 
-from ..db import SessionLocal
 from ..ai_platform import tracing
+from ..db import SessionLocal
+from ..domain.cards import REFINEMENT_CHOICE_FIELDS as _CHOICES, mark_refinement_edits as mark_edits
+from ..domain.enums import JobStatus, MatrixAction, REFINEMENT_EXCLUDE_DECISIONS as _EXCLUDE, RefinementDecision
 from ..models import Attachment, GenerationJob
 from . import jobs, matrix, matrix_batches
 from .audit import record
 
-_EXCLUDE = {"合并", "仅参考", "范围外"}
-_CHOICES = ("selected", "action", "exclusion", "case_ids", "evidence_ids", "gap", "confirm_new")
-
 
 def _editable(job: GenerationJob, revision: int) -> dict:
     card = jobs.card_of(job, "coverage")
-    if not card or job.status != "coverage" or card.get("_submitted") or job.state.get("matrix_run"):
+    if not card or job.status != JobStatus.COVERAGE or card.get("_submitted") or job.state.get("matrix_run"):
         raise HTTPException(409, "任务正在处理或已提交，请重新打开任务")
     if card.get("revision") != revision:
         raise HTTPException(409, "矩阵已更新，请重新打开任务")
@@ -27,37 +26,6 @@ def _different(old: dict, row: dict, keys: tuple[str, ...]) -> bool:
     return any((old.get(k) or "") != (row.get(k) or "") for k in keys)
 
 
-def mark_edits(card: dict, rows: list[dict]) -> None:
-    """Invalidate the report and release any automatic choice the reviewer corrected."""
-    saved = {p["id"]: p for p in card["items"]}
-    linked = set()
-    for row in rows:
-        old = saved.get(row["id"], {})
-        edited = _different(old, row, matrix.FIELDS)
-        if not edited and not _different(old, row, _CHOICES):
-            continue
-        card["refinement"]["stale"] = True
-        card.pop("scenarios", None)
-        if "refinement" not in old:
-            continue
-        note = row["refinement"] = dict(old["refinement"], stale=True)
-        linked.update(note.get("merged_ids", []))
-        if note.get("duplicate_of"):
-            linked.add(note["duplicate_of"])
-        corrected = _different(old, row, ("selected", "exclusion", "action"))
-        if corrected or edited:
-            before = row.pop("_before_refine", None)
-            if before is not None and row.get("exclusion") == old.get("exclusion"):
-                row.pop("exclusion", None)
-            if edited:
-                note.pop("manual", None)
-            elif corrected:
-                note["manual"] = True
-    for row in rows:
-        if row["id"] in linked and "refinement" in row:
-            row["refinement"] = dict(row["refinement"], stale=True)
-
-
 def _restore(rows: list[dict], manual: set[str]) -> None:
     for row in rows:
         if row.pop("refinement", {}).get("manual"):
@@ -67,7 +35,7 @@ def _restore(rows: list[dict], manual: set[str]) -> None:
             row.pop("exclusion", None)
             row.pop("selected", None)
             row.update(before)
-        if (row.get("confirm_new") or (row["action"] == "复用" and row.get("selected"))
+        if (row.get("confirm_new") or (row["action"] == MatrixAction.REUSE and row.get("selected"))
                 or (row.get("suggested") and row["suggested"] != row["action"])):
             manual.add(row["id"])
 
@@ -77,22 +45,22 @@ def _apply(rows: list[dict], notes: list[dict], manual: set[str]) -> None:
         row["refinement"] = note
         if row.get("exclusion"):
             row["selected"] = False
-            note["decision"] = "已排除"
+            note["decision"] = RefinementDecision.EXCLUDED
             continue
         if row["id"] in manual:
             note.pop("duplicate_of", None)
-            note.update(manual=True, decision="待确认" if row["action"] == "待确认" else "保留",
-                        necessity="待评估" if row["action"] == "待确认" else "人工保留", reason="按人工复核结果保留")
+            note.update(manual=True, decision=RefinementDecision.PENDING if row["action"] == MatrixAction.PENDING else RefinementDecision.KEEP,
+                        necessity="待评估" if row["action"] == MatrixAction.PENDING else "人工保留", reason="按人工复核结果保留")
             continue
         decision = note["decision"]
-        if decision in _EXCLUDE or decision == "待确认":
+        if decision in _EXCLUDE or decision == RefinementDecision.PENDING:
             row["_before_refine"] = {k: row[k] for k in ("selected", "exclusion") if k in row}
             row["selected"] = False
-            if decision == "待确认" and row.get("action") == "新增" and note.get("kind") in ("业务场景", "接口校验"):
+            if decision == RefinementDecision.PENDING and row.get("action") == MatrixAction.CREATE and note.get("kind") in ("业务场景", "接口校验"):
                 row["_before_refine"]["action"] = row["action"]
-                row["action"] = "待确认"
+                row["action"] = MatrixAction.PENDING
             if decision in _EXCLUDE:
-                label = f"合并至 {note['duplicate_of']}" if decision == "合并" else decision
+                label = f"合并至 {note['duplicate_of']}" if decision == RefinementDecision.MERGE else decision
                 row["exclusion"] = f"{label} · {note['reason']}"[:2000].strip()
     if manual:
         for note in notes:
@@ -134,7 +102,7 @@ def refine(owner: str, job_id: str, revision: int, items: list[dict] | None = No
     # A newer review or submission takes precedence, even during a long evaluation.
     with SessionLocal() as db:
         with matrix_batches.edit(job_id):
-            job = matrix_batches._locked(db, owner, job_id)
+            job = matrix_batches.lock_job(db, owner, job_id)
             card = _editable(job, revision)
             if card["items"] != rows or card.get("refinement") != summary or "scenarios" in card:
                 card.pop("scenarios", None)
@@ -386,7 +354,7 @@ def impact(owner: str, job_id: str, revision: int, undo: bool = False) -> dict:
 def _save_index(owner: str, job_id: str, revision: int, key: str, result: dict | None) -> dict:
     with SessionLocal() as db:
         with matrix_batches.edit(job_id):
-            job = matrix_batches._locked(db, owner, job_id)
+            job = matrix_batches.lock_job(db, owner, job_id)
             card = _refined(job, revision)
             if key == "impact":
                 target = card["scenarios"]["flows"]["risk"]

@@ -15,16 +15,16 @@ from threading import Event, Lock
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import String, false, select, text
+from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from .workforce import Assignment, Worker, apply_residency, list_workers, temporary_worker
 from .model_mode import current_mode, use_mode
 from . import scheduling
-from ..db import Base, SessionLocal, engine
-from ..models import GenerationJob, User
+from ..db import SessionLocal, engine
+from ..models import AccountTurn, GenerationJob, Ticket, User
 
 log = logging.getLogger(__name__)
 # Threads are created lazily. Every reservation uses the live policy, including
@@ -35,37 +35,6 @@ policy_lock = Lock()
 
 def _now():
     return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
-class AccountTurn(Base):
-    """Across all roles, remember who received the last slot even after release."""
-    __tablename__ = "ai_account_turns"
-    actor: Mapped[str] = mapped_column(String(64), primary_key=True)
-    last_served: Mapped[datetime]
-
-
-class Ticket(Base):
-    __tablename__ = "ai_work_queue"
-    __table_args__ = {"sqlite_autoincrement": True}
-    id: Mapped[int] = mapped_column(primary_key=True)
-    job_id: Mapped[str] = mapped_column(String(64), index=True)
-    actor: Mapped[str] = mapped_column(String(64))
-    role: Mapped[str] = mapped_column(String(32))
-    stage: Mapped[str] = mapped_column(String(24))
-    preferred: Mapped[str | None] = mapped_column(String(32))
-    # A unique reservation, held only while the turn is running.
-    reserved: Mapped[str | None] = mapped_column(String(32), unique=True)
-    origin: Mapped[str] = mapped_column(String(128), default="")
-    priority: Mapped[int] = mapped_column(default=1, server_default="1")
-    enqueued_at: Mapped[datetime | None] = mapped_column(default=_now)
-    started_at: Mapped[datetime | None]
-    personal: Mapped[bool] = mapped_column(default=False, server_default=false())
-    admitted_priority: Mapped[int | None]
-    # Admission-time flag for paired history. Live borrowing is computed from
-    # current account usage, even if a permanent employee finishes first.
-    borrowed: Mapped[bool] = mapped_column(default=False, server_default=false())
-    # Transient snapshot from job.state at claim time. Older jobs used the cloud.
-    ai_mode = "cloud"
 
 
 Handler = Callable[[Ticket, Queue | None], None]

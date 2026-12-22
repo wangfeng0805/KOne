@@ -5,37 +5,17 @@ import threading
 from pathlib import Path
 
 import numpy as np
-from sqlalchemy import ForeignKey, LargeBinary, String, Text, or_, select
-from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
 
 from ..ai_platform.model_mode import current_mode
-from ..db import Base
-from ..models import Attachment, TestCase
+from ..models import Attachment, DocumentChunk, KnowledgeDocument, TestCase
 from . import cases, doc_parser, llm
 from .knowledge_files import IMAGES, chunks, visual_features, visual_similarity
 from .search_index import tokenize
 
 log = logging.getLogger(__name__)
 _cache_lock = threading.Lock()
-
-
-class KnowledgeDocument(Base):
-    __tablename__ = "knowledge_documents"
-    attachment_id: Mapped[int] = mapped_column(ForeignKey("attachments.id", ondelete="CASCADE"), primary_key=True)
-    fingerprint: Mapped[str] = mapped_column(String(64))
-    visual: Mapped[bytes | None] = mapped_column(LargeBinary)
-    warning: Mapped[str] = mapped_column(Text, default="")
-    parts: Mapped[list["DocumentChunk"]] = relationship(cascade="all, delete-orphan", lazy="selectin")
-
-
-class DocumentChunk(Base):
-    __tablename__ = "document_chunks"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    attachment_id: Mapped[int] = mapped_column(
-        ForeignKey("knowledge_documents.attachment_id", ondelete="CASCADE"), index=True)
-    location: Mapped[str] = mapped_column(Text)
-    body: Mapped[str] = mapped_column(Text)
-    embedding: Mapped[bytes | None] = mapped_column(LargeBinary)
 
 
 def _visible(db: Session, username: str, library_id: int | None, project=""):

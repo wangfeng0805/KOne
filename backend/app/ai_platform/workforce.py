@@ -3,12 +3,11 @@ from datetime import datetime
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import DateTime, ForeignKey, Index, String, UniqueConstraint, false, func, insert, select
+from sqlalchemy import func, insert, select
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Session
 
-from ..db import Base
-from ..models import User
+from ..models import Assignment, User, Worker
 from . import registry, scheduling
 
 # Only roles with a dispatch adapter are enabled. A role controls its own seed size and label.
@@ -20,37 +19,6 @@ RESIDENT_SETTINGS = {"kasiqa": "resident_count"}
 def _resident_count(role, config):
     field = RESIDENT_SETTINGS.get(role)
     return getattr(config, field) if field else DEFAULTS[role][1]
-
-
-class Worker(Base):
-    __tablename__ = "ai_workers"
-    __table_args__ = (
-        UniqueConstraint("actor", "role", "number"),
-        UniqueConstraint("actor", "role", "name"),
-    )
-    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid4().hex)
-    actor: Mapped[str] = mapped_column(String(64))
-    role: Mapped[str] = mapped_column(String(32))
-    number: Mapped[int]
-    name: Mapped[str] = mapped_column(String(32))
-    last_idle_at: Mapped[datetime | None] = mapped_column(DateTime)
-    # Temporary identities persist for attribution. Only a queue reservation
-    # consumes a slot; keeping the identity never keeps a model running.
-    temporary: Mapped[bool] = mapped_column(default=False, server_default=false())
-    # Logical order among system-provisioned employees only. User-added
-    # employees have no auto_slot, regardless of their number or name.
-    auto_slot: Mapped[int | None]
-
-
-class Assignment(Base):
-    """The original assignee remains attributable even if the task is later removed."""
-    __tablename__ = "ai_work_assignments"
-    __table_args__ = (Index("ix_ai_assignments_daily", "actor", "role", "assigned_at"),)
-    job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    actor: Mapped[str] = mapped_column(String(64))
-    role: Mapped[str] = mapped_column(String(32))
-    worker_id: Mapped[str] = mapped_column(ForeignKey("ai_workers.id"))
-    assigned_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
 def require_role(db: Session, user: User, role: str) -> None:

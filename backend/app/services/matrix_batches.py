@@ -10,6 +10,7 @@ from sqlalchemy import text
 from ..ai_platform.gateway import track
 from ..ai_platform import tracing
 from ..db import SessionLocal, engine
+from ..domain.enums import JobStatus
 from ..models import GenerationJob
 from . import delegation, jobs, matrix
 from .audit import record
@@ -38,11 +39,14 @@ def edit(job_id):
             _editing.remove(job_id)
 
 
-def _locked(db, owner, job_id):
+def lock_job(db, owner, job_id):
     # SQLite ignores FOR UPDATE. Keep the write transaction out of model inference.
     if db.get_bind().dialect.name == "sqlite":
         db.execute(text("BEGIN IMMEDIATE"))
     return jobs.load(db, owner, job_id, lock=True)
+
+
+_locked = lock_job
 
 
 def _checkpoint(job, card, status, error=""):
@@ -53,13 +57,13 @@ def _checkpoint(job, card, status, error=""):
             "completed": "资料已分析完成，请核对测试范围。",
         }.get(status, "")
     if status in ("running", "pausing"):
-        job.status = "analysis"
+        job.status = JobStatus.ANALYSIS
         # A small projection allows polling without loading all messages or citations.
         job.state["matrix_run"] = dict(
             cursor=card["cursor"], total_parts=card["total_parts"], revision=card["revision"],
             point_count=len(card["items"]), analysis=card["analysis"])
     else:
-        job.status = "coverage"
+        job.status = JobStatus.COVERAGE
         job.state.pop("matrix_run", None)
     jobs.save(job)
 
@@ -78,7 +82,7 @@ def recover(job, reason="服务重启，已保留完成的批次。继续时将�
 def start(db, owner, job_id, items, revision):
     job = jobs.load(db, owner, job_id, lock=True)
     card = jobs.card_of(job, "coverage")
-    if not card or job.status != "coverage" or card.get("_submitted"):
+    if not card or job.status != JobStatus.COVERAGE or card.get("_submitted"):
         raise HTTPException(409, "任务正在处理或已提交，请重新打开任务")
     if card.get("cursor", 0) >= card.get("total_parts", 0):
         raise HTTPException(409, "资料已全部分析")
@@ -100,7 +104,7 @@ def progress(db, owner, job_id):
     row = db.query(GenerationJob.status, GenerationJob.state["matrix_run"]).filter_by(
         id=job_id, owner=owner).first()
     if row and row[1]:
-        return dict(row[1], queued=True) if row.status == "queued" else row[1]
+        return dict(row[1], queued=True) if row.status == JobStatus.QUEUED else row[1]
     job = jobs.load(db, owner, job_id)
     card = jobs.card_of(job, "coverage")
     if not card:
@@ -109,14 +113,14 @@ def progress(db, owner, job_id):
 
 
 def pause(db, owner, job_id, run_id):
-    job = _locked(db, owner, job_id)
+    job = lock_job(db, owner, job_id)
     card = jobs.card_of(job, "coverage")
     if not card or not run_id or card.get("analysis", {}).get("run_id") != run_id:
         raise HTTPException(409, "本轮分析已变化，请重新打开任务")
     if not job.state.get("matrix_run"):
         return matrix.display(db, job, card)
     if card["analysis"]["status"] == "running":
-        if job.status == "queued":
+        if job.status == JobStatus.QUEUED:
             # A not-yet-started batch can be paused without acquiring the employee.
             from ..ai_platform.dispatch import Ticket
             order = (job.state.get("delegation") or job.state).pop("queue_order")
@@ -135,12 +139,12 @@ def pause(db, owner, job_id, run_id):
 
 def _current(job, run_id):
     active = job.state.get("matrix_run")
-    return (job.status == "analysis" and active and active["analysis"]["run_id"] == run_id)
+    return (job.status == JobStatus.ANALYSIS and active and active["analysis"]["run_id"] == run_id)
 
 
 def fail(owner, job_id, run_id, records=(), exc=None):
     with SessionLocal() as db:
-        job = _locked(db, owner, job_id)
+        job = lock_job(db, owner, job_id)
         if not _current(job, run_id):
             return
         card = jobs.card_of(job, "coverage")
@@ -171,7 +175,7 @@ def advance(owner, job_id, run_id):
                     raise ValueError("Coverage cursor did not advance")
             # This session never writes the job. Its snapshot may predate a pause.
         with SessionLocal() as db:
-            job = _locked(db, owner, job_id)
+            job = lock_job(db, owner, job_id)
             if not _current(job, run_id):
                 return False
             saved = jobs.card_of(job, "coverage")

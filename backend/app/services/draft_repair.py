@@ -1,7 +1,16 @@
 """One tool-free rewrite attempt for selected, directly evidenced draft scenarios."""
 import re
 
-from . import advice, decision_scope, matrix, qa_model, resolution
+from ..domain.enums import MatrixAction
+from ..domain.text_rules import (
+    MANUAL_DECISION_RE,
+    NEGATION_RE,
+    UNCERTAIN_RE,
+    extract_anchors,
+    extract_numbers,
+    find_rule_conflicts,
+)
+from . import advice, decision_scope, qa_model, resolution
 
 _UI = re.compile(r"页面|按钮|输入框|下拉框|菜单|弹窗|点击|刷新|保存|提交表单|回显|弹出提示")
 _CONFIG = re.compile(r"配置|凭据|密钥|键值|参数|端口|协议|证书|设置|应用标识|[|].+[|]")
@@ -31,9 +40,9 @@ def eligible(draft, pins, issues, documents):
     p = pins[0]
     source = p["source_sentence"]
     if (not source or p.get("unclear") or p.get("exclusion") or p.get("clarification")
-            or not p.get("selected") or p["action"] != "新增" or p["evidence"] or p["references"]
-            or resolution._MANUAL.search(p["point"]) or resolution._UNCERTAIN.search(p["point"])
-            or matrix._conflicts(p, [dict(id="source", text=source)])):
+            or not p.get("selected") or p["action"] != MatrixAction.CREATE or p["evidence"] or p["references"]
+            or MANUAL_DECISION_RE.search(p["point"]) or UNCERTAIN_RE.search(p["point"])
+            or find_rule_conflicts(p, [dict(id="source", text=source)])):
         return False
     docs = documents()
     # For a masked key/value pair the alias is not a technical term. Validate the full
@@ -45,7 +54,7 @@ def eligible(draft, pins, issues, documents):
         if not re.search(r"(?<![a-z0-9])" + re.escape(label) + r"(?![a-z0-9])", subject, re.I):
             return False
         subject = label
-    return any(resolution._citation(dict(source=k, quote=source), subject, docs)
+    return any(resolution.verify_citation(dict(source=k, quote=source), subject, docs)
                for k, doc in docs.items() if source in doc["text"])
 
 
@@ -69,7 +78,7 @@ def suggestions(items):
 
 def _valid(text, limit):
     return (isinstance(text, str) and 0 < len(text.strip()) <= limit
-            and not (_FORBIDDEN.search(text) or _MASK.search(text) or resolution._UNCERTAIN.search(text)))
+            and not (_FORBIDDEN.search(text) or _MASK.search(text) or UNCERTAIN_RE.search(text)))
 
 
 def candidate(original, row, pin, confirmed):
@@ -96,7 +105,7 @@ def candidate(original, row, pin, confirmed):
     if pin.get("operation") and pin.get("expected") and not any(
             step["step"] == pin["operation"] and step["expected"] == pin["expected"] for step in steps):
         return None, "未保留明确的操作和预期"
-    if bool(resolution._NEGATION.search(evidence)) != bool(resolution._NEGATION.search(expected)):
+    if bool(NEGATION_RE.search(evidence)) != bool(NEGATION_RE.search(expected)):
         return None, "预期与原句的肯定或否定表述不一致"
     if table := _TABLE.fullmatch(source.strip()):
         # In a key/value table the field name alone cannot ground a different value.
@@ -105,16 +114,16 @@ def candidate(original, row, pin, confirmed):
             return None, "预期缺少来源字段或取值"
         if any(term not in source for term in _BRANCH.findall(expected)):
             return None, "预期增加无依据的分支"
-    terms = resolution._anchors(evidence)
-    if not terms or not terms.intersection(resolution._anchors(expected)):
+    terms = extract_anchors(evidence)
+    if not terms or not terms.intersection(extract_anchors(expected)):
         return None, "预期缺少来源字段或取值"
     if any(decision_scope.excluded(value, ignored) for value in fields):
         return None, "修订涉及已排除的范围"
     if unsupported_ui(text, source):
         return None, "修订仍包含无依据的交互"
-    if advice._numbers(text) - advice._numbers(evidence):
+    if extract_numbers(text) - extract_numbers(evidence):
         return None, "修订包含无依据数字"
-    if matrix._conflicts(dict(expected=expected), [dict(id="source", text=source)]):
+    if find_rule_conflicts(dict(expected=expected), [dict(id="source", text=source)]):
         return None, "修订与来源规则冲突"
     if _MASK.search(source) and not _PROTECTED.search(text):
         return None, "未说明如何安全地核对受控数据"

@@ -1,14 +1,11 @@
-"""数据模型。
-
-用例库(Library) → 模块树(Module，任意层级：模块/一级菜单/二级菜单) → 用例(TestCase)
-"""
+"""核心业务数据模型：用例库、目录、用例、历史、附件、生成任务、反馈与审计。"""
 from datetime import datetime
 
 from sqlalchemy import (JSON, DateTime, ForeignKey, Integer, LargeBinary, String, Text,
                         UniqueConstraint, case, func, select)
 from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
-from .db import Base
+from ..db import Base
 
 CASE_TYPES = ["单元测试", "接口测试", "功能测试", "安装部署", "配置相关", "性能测试", "安全相关", "其他"]
 STAGES = ["单元测试阶段", "功能测试阶段", "集成测试阶段", "系统测试阶段", "冒烟测试阶段", "版本验证阶段"]

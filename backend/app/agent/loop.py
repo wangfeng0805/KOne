@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..ai_platform import gateway, tracing
 from ..config import settings
+from ..domain.text_rules import mask_image_addresses
 from ..models import Attachment, Library
 from ..services import zentao
 from ..services.llm import chat_client
@@ -105,7 +106,6 @@ def _build_attachments_prompt(db: Session, att_ids: list[int], *, generating=Fal
                 doc_meta["requirement_ids"] = f"#{m.group(1)}"
         body = (a.extracted_text or a.caption or "（未提取到文本内容）").strip()
         if generating:
-            from ..services.coverage import mask_image_addresses
             body = mask_image_addresses(body)
         if len(body) > budget_each:
             body = body[:budget_each] + "\n…（文档较长，已截断后续部分）"
@@ -114,7 +114,7 @@ def _build_attachments_prompt(db: Session, att_ids: list[int], *, generating=Fal
     return "## 已读取的需求、任务、文档与 UI 图内容\n\n" + "\n\n".join(sections), doc_meta
 
 
-def _references_card(db: Session, att_ids: list[int]) -> dict | None:
+def references_card(db: Session, att_ids: list[int]) -> dict | None:
     """生成用例后展示本次引用的禅道需求、研发任务、外部文档与上传文件。"""
     if not att_ids:
         return None
@@ -132,6 +132,9 @@ def _references_card(db: Session, att_ids: list[int]) -> dict | None:
                       "chars": len(a.extracted_text or "")})
     items.sort(key=lambda x: order.get(x["source_type"], 9))
     return {"type": "references", "items": items} if items else None
+
+
+_references_card = references_card
 
 
 def _format_card_action(card_action: dict) -> tuple[str, dict]:

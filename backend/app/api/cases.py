@@ -196,7 +196,7 @@ def _bind_attachments(db: Session, case: TestCase, att_ids: list[int], owner: st
         case.steps = [dict(s, attachment_ids=list(dict.fromkeys(mapping[i] for i in s["attachment_ids"])))
                       for s in case.steps]
     if history:
-        history.snapshot = case_svc._snapshot(case)
+        history.snapshot = case_svc.snapshot_case(case)
 
 
 @router.get("/cases/{case_id}")
@@ -223,7 +223,7 @@ def create_case(body: CaseCreate, db: Session = Depends(get_db), user: User = De
 def update_case(case_id: int, body: CaseUpdate, db: Session = Depends(get_db),
                 user: User = Depends(require_qa)):
     case = _lock_case(db, case_id, body.expected_revision)
-    before = case_svc._snapshot(case)
+    before = case_svc.snapshot_case(case)
     data = body.model_dump(exclude={"expected_revision", "note", "attachment_ids"})
     for key in ("projects", "tags"):
         if key not in body.model_fields_set:
@@ -245,7 +245,7 @@ def update_case(case_id: int, body: CaseUpdate, db: Session = Depends(get_db),
 def deprecate_case(case_id: int, db: Session = Depends(get_db), user: User = Depends(require_qa)):
     """软删除：标记为已废弃，保留历史。"""
     case = _lock_case(db, case_id)
-    before = case_svc._snapshot(case)
+    before = case_svc.snapshot_case(case)
     case_svc.update_case(db, case, {"status": "deprecated"}, user.display_name or user.username, "废弃")
     case_change(db, user.username, "废弃用例", case, before)
     db.commit()
@@ -282,7 +282,7 @@ def batch_update(body: BatchUpdate, db: Session = Depends(get_db), user: User = 
         raise HTTPException(409, "部分用例已有新修订，本次未移动，请刷新列表后重新选择")
     changes = []
     for case in rows:
-        before = case_svc._snapshot(case)
+        before = case_svc.snapshot_case(case)
         revision = case.revision
         row_data = dict(data)
         if add or remove:
@@ -315,7 +315,7 @@ def restore(case_id: int, body: RestoreRequest, db: Session = Depends(get_db), u
     target = db.query(CaseHistory).filter_by(case_id=case_id, revision=body.revision).first()
     if not target:
         raise HTTPException(404, "找不到该历史版本")
-    before = case_svc._snapshot(case)
+    before = case_svc.snapshot_case(case)
     note = f"从 R{case.revision} 回退到 R{body.revision}"
     snapshot = dict(target.snapshot)
     if "steps" in snapshot:

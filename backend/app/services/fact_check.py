@@ -2,8 +2,9 @@
 import re
 from collections import defaultdict
 
+from ..domain.text_rules import OCR_MARK
 from ..models import Attachment
-from . import coverage, enterprise, matrix
+from . import enterprise, matrix
 
 _CODE = {"代码片段", "代码", "code", "source_code"}
 _TECH = re.compile(r"端口|配置|协议|认证方式|参数名|字段名|默认值|接口路径|超时|编码|加密|port|smtp|oauth|tls", re.I)
@@ -54,7 +55,7 @@ def inspect(db, job, card, questions, docs):
     tasks = db.query(Attachment).filter(Attachment.id.in_(job.state["attachment_ids"]),
         Attachment.uploaded_by == job.owner, Attachment.source_type == "zentao_task").count()
     card["verification"] = dict(
-        tasks=tasks, images=sum(len(coverage._OCR_MARK.findall(d["text"])) for d in docs.values()),
+        tasks=tasks, images=sum(len(OCR_MARK.findall(d["text"])) for d in docs.values()),
         knowledge=enabled, rules=len(passages)-len(code), code=len(code),
     )
     card["verified_facts"] = [dict(subject=name, answer=value, basis=f"{docs[key]['title']} · 第 {line} 行")

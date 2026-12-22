@@ -15,6 +15,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..domain.errors import SourceError
 from ..models import Attachment
 from . import doc_parser
 
@@ -29,10 +30,6 @@ def http_client(**kw) -> httpx.Client:
     headers = {"User-Agent": _UA, **kw.pop("headers", {})}
     return httpx.Client(transport=_transport, timeout=settings.EXTERNAL_TIMEOUT,
                         follow_redirects=kw.pop("follow_redirects", True), headers=headers, **kw)
-
-
-class SourceError(Exception):
-    """读取失败（未授权、无权限、地址无效等），message 直接展示给测试人员。"""
 
 
 # ---------------------------------------------------------------- 文本工具
@@ -157,7 +154,7 @@ def fetch_yuque(url: str, user: str = "") -> dict:
     if p.scheme != "https" or classify_link(url) != "yuque" or p.username or p.port not in (None, 443):
         raise SourceError("请使用语雀 HTTPS 文档链接")
     if (user and p.hostname in ("www.yuque.com", "yuque.com")
-            and (yuque_agent.connected(user) or yuque_agent._requested.get())):
+            and (yuque_agent.connected(user) or yuque_agent.is_requested())):
         return yuque_agent.read(user, url)
     if not settings.YUQUE_TOKEN and user and yuque_browser.enabled(user):
         return yuque_browser.read(user, url)

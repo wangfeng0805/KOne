@@ -9,6 +9,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import lazyload
 from sqlalchemy.orm import Session
 
+from ..domain.text_rules import NUMBER_RE as _NUMBER, UUID_RE as _UUID, extract_numbers as _numbers
 from ..models import TestCase
 from . import cases
 from .modules import module_paths
@@ -18,17 +19,8 @@ def norm(text):
     return re.sub(r"[\s，。！、,;；:：()（）]+", "", unicodedata.normalize("NFKC", text or "").lower())
 
 
-# Configuration UUIDs are identifiers, not amounts or thresholds.
-_UUID = re.compile(r"(?<![a-zA-Z0-9])[0-9a-f]{8}(?:[-–—][0-9a-f]{4}){3}[-–—][0-9a-f]{12}(?![a-zA-Z0-9])", re.I)
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")
-
-
 def _uuid_key(value):
     return value.lower().replace("–", "-").replace("—", "-")
-
-
-def _numbers(text):
-    return set(_NUMBER.findall(_UUID.sub(" ", text or "")))
 
 
 # Mask indices and explicit document pointers neither set nor substantiate business values.

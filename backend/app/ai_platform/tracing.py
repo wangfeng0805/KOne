@@ -14,11 +14,8 @@ import re
 from time import monotonic
 from uuid import uuid4
 
-from sqlalchemy import JSON, String
-from sqlalchemy.orm import Mapped, mapped_column
-
-from ..db import Base, SessionLocal
-from ..models import GenerationJob, SystemParameter
+from ..db import SessionLocal
+from ..models import GenerationJob, SystemParameter, TicketJob, TraceEvent
 from .trace_privacy import completion_data, sanitize
 
 logger = logging.getLogger(__name__)
@@ -28,29 +25,6 @@ _buffer = ContextVar("story_trace", default=None)
 
 def now():
     return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
-class TicketJob(Base):
-    __tablename__ = "ai_ticket_jobs"
-    ticket_id: Mapped[int] = mapped_column(primary_key=True)
-    job_id: Mapped[str] = mapped_column(String(64), index=True)
-    story_id: Mapped[str] = mapped_column(String(64))
-
-
-class TraceEvent(Base):
-    __tablename__ = "ai_trace_events"
-    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid4().hex)
-    created_at: Mapped[datetime] = mapped_column(default=now, index=True)
-    job_id: Mapped[str] = mapped_column(String(64), index=True)
-    actor: Mapped[str] = mapped_column(String(64))
-    story_id: Mapped[str] = mapped_column(String(64), index=True)
-    kind: Mapped[str] = mapped_column(String(16))
-    label: Mapped[str] = mapped_column(String(100))
-    status: Mapped[str] = mapped_column(String(16))
-    elapsed_ms: Mapped[int | None]
-    code_version: Mapped[str] = mapped_column(String(48))
-    summary: Mapped[str] = mapped_column(String(512))
-    detail: Mapped[dict] = mapped_column(JSON, deferred=True)
 
 
 @lru_cache(maxsize=1)

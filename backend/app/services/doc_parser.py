@@ -43,7 +43,7 @@ def parse_image(path: str, mime: str) -> tuple[str, str]:
     return short, full
 
 
-def _parse_docx(path: str) -> str:
+def parse_docx(path: str) -> str:
     from docx import Document
     from docx.oxml.ns import qn
 
@@ -109,6 +109,9 @@ def _parse_docx(path: str) -> str:
     if embedded_ocr:
         blocks.append("\n## 文档内嵌 UI 图文字识别\n" + "\n\n".join(embedded_ocr))
     return "\n".join(blocks).strip()
+
+
+_parse_docx = parse_docx
 
 
 def _parse_pdf(path: str) -> str:

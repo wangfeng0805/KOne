@@ -5,30 +5,46 @@ import re
 from fastapi import HTTPException
 
 from ..ai_platform.gateway import evidence
+from ..domain.enums import MatrixAction
+from ..domain.text_rules import (
+    ADDRESS_RE,
+    GENERIC_ANCHORS as _GENERIC,
+    MANUAL_DECISION_RE as _MANUAL,
+    NEGATION_RE as _NEGATION,
+    SENTENCE_SPLIT_RE as _SENTENCE,
+    SOURCE_BUDGET,
+    UNCERTAIN_RE as _UNCERTAIN,
+    extract_anchors as _anchors,
+    find_rule_conflicts,
+    has_unverified_address,
+    image_addresses,
+)
 from . import advice, coverage, fact_check, matrix, qa_model
 
 # Bound each request and re-check against the full sources, including omitted passages.
 _BATCH = 12
-_MANUAL = re.compile(r"核实地址|冲突|矛盾|取舍|二选一|优先级|是否(?:纳入|覆盖|测试)|本次范围|测试范围|是否排除|选择方案")
-_UNCERTAIN = re.compile(r"待确认|未知|待定|尚未明确|暂定|未确定|[？?]|冲突|矛盾|建议|可能|二选一|选择.*或")
 
 
 def _documents(db, job):
     state = job.state
-    docs = coverage._sources(db, job.owner, state["attachment_ids"], state.get("confirmed") or {},
-                             state.get("message", ""), original=True)
+    docs = coverage.collect_sources(db, job.owner, state["attachment_ids"], state.get("confirmed") or {},
+                                    state.get("message", ""), original=True)
     return {f"doc:{k}": dict(id=f"doc:{k}", title=title, text=text) for k, (title, text) in docs.items()
             if text}
 
 
+def load_documents(db, job):
+    return _documents(db, job)
+
+
 def _relevant(items, sources):
-    if sum(len(s["text"]) for s in sources.values()) <= coverage._SOURCE_BUDGET:
+    if sum(len(s["text"]) for s in sources.values()) <= SOURCE_BUDGET:
         return sources
     # Keep whole, related sentences with their original IDs. Never cut a negation
     # or choose the first document when the related evidence itself is too large.
     anchors = [_anchors(item.get("question") or item.get("point") or "") for item in items]
     narrowed = {}
-    remaining = coverage._SOURCE_BUDGET
+    remaining = SOURCE_BUDGET
     for key, source in sources.items():
         chunks = dict.fromkeys(sentence for sentence, terms in _sentences({key: source})
                                if any(a and len(a & terms) >= min(2, len(a)) for a in anchors))
@@ -59,17 +75,6 @@ def _proposals(stage, items, sources):
     return {r["id"]: r for r in rows if counts[r["id"]] == 1 and r.keys() <= allowed}
 
 
-_NEGATION = re.compile(r"禁止|拒绝|不允许|不支持|不能|不可|不得|不应|无需|不需|不收|免收|失败|无权")
-_SENTENCE = re.compile(r"[。；;！\n]")
-_GENERIC = {"是否", "如何", "什么", "哪些", "允许", "支持", "需要", "可以", "要求", "验证", "测试", "规则"}
-
-
-def _anchors(text):
-    """Contiguous word fragments help distinguish e.g. upload permission from upload retries."""
-    return (set(re.findall(r"(?=([一-鿿]{2}))", text)) - _GENERIC
-            | set(re.findall(r"[a-z][a-z0-9_-]+", text.lower())))
-
-
 def _sentences(sources):
     seen = set()
     for source in sources.values():
@@ -87,7 +92,7 @@ def _opposed(quote, sentences):
             continue
         if bool(_NEGATION.search(quote)) != bool(_NEGATION.search(sentence)):
             return True
-        if matrix._conflicts(dict(point=quote), [dict(id="other", text=sentence)]):
+        if find_rule_conflicts(dict(point=quote), [dict(id="other", text=sentence)]):
             return True
     return False
 
@@ -113,6 +118,10 @@ def _citation(proposal, subject, sources):
         return "公司知识库规则 " + key[5:]
     line = text.count("\n", 0, text.index(quote)) + 1
     return f"{sources[key]['title']} · 第 {line} 行"
+
+
+def verify_citation(proposal, subject, sources):
+    return _citation(proposal, subject, sources)
 
 
 def _record(card, subject, answer, basis):
@@ -158,7 +167,7 @@ def questions(db, job, card):
         if not fact_check.permitted(q, proposal, docs):
             continue
         quote = proposal.get("quote")
-        if not isinstance(quote, str) or coverage._unverified_address(docs[proposal["source"]]["text"], quote):
+        if not isinstance(quote, str) or has_unverified_address(docs[proposal["source"]]["text"], quote):
             continue
         subject = direct["quote"] if direct else q["question"]
         basis = _citation(proposal, subject, docs)
@@ -233,9 +242,9 @@ def _apply(db, job, row, item, proposal, sources, card):
             return False
     elif not key.startswith("doc:"):
         return False
-    if matrix._conflicts(row, [dict(id=key, text=quote)]):
+    if find_rule_conflicts(row, [dict(id=key, text=quote)]):
         return False
-    if action == "补充" and row.get("expected") and advice.norm(row["expected"]) not in advice.norm(quote):
+    if action == MatrixAction.SUPPLEMENT and row.get("expected") and advice.norm(row["expected"]) not in advice.norm(quote):
         return False
     candidate = item["candidate"]
     if candidate:
@@ -243,7 +252,7 @@ def _apply(db, job, row, item, proposal, sources, card):
                 or _candidate(db, job, row) != candidate):
             return False
         history = [candidate["title"], *(step.get("expected") or "" for step in (candidate["steps"] or []))]
-        if any(matrix._conflicts(dict(point=quote), [dict(id="case", text=text)]) for text in history):
+        if any(find_rule_conflicts(dict(point=quote), [dict(id="case", text=text)]) for text in history):
             return False
         basis += f" · 历史用例 #{candidate['id']}（版本 {candidate['revision']}）"
     elif proposal.get("case_id") is not None:
@@ -268,15 +277,15 @@ def points(db, job, card, *, check_access=None):
     rows = card["items"]
     docs = _documents(db, job)
     sentences = list(_sentences(docs))
-    addresses = coverage.image_addresses({k:(d["title"], d["text"]) for k,d in docs.items()})
+    addresses = image_addresses({k:(d["title"], d["text"]) for k,d in docs.items()})
     card.update(pending_ids=[], auto_decisions=[])
     review = []
     for row in rows:
         # A generated scope summary or fallback can repeat a misread address
         # without citing the image line. It must never advance automatically.
         text = " ".join(str(row.get(k) or "") for k in ("point","source","operation","expected")).lower()
-        if addresses and addresses.intersection(coverage._ADDRESS.findall(text)):
-            row.update(selected=False, unclear=True, action="待确认", reason="请对照正文原图核实识别出的地址。")
+        if addresses and addresses.intersection(ADDRESS_RE.findall(text)):
+            row.update(selected=False, unclear=True, action=MatrixAction.PENDING, reason="请对照正文原图核实识别出的地址。")
             card["pending_ids"].append(row["id"])
             continue
         plain = row["action"] == "新增" and not row.get("unclear") and not row.get("suggestions")

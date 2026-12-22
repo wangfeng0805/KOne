@@ -4,7 +4,16 @@ import re
 from copy import deepcopy
 
 from ..ai_platform.gateway import evidence
-from . import advice, coverage, delegation, draft_repair, matrix, resolution
+from ..domain.text_rules import (
+    ADDRESS_RE,
+    MANUAL_DECISION_RE,
+    OCR_MARK,
+    SENTENCE_SPLIT_RE,
+    find_rule_conflicts,
+    image_addresses,
+    split_lines,
+)
+from . import advice, delegation, draft_repair, matrix, resolution
 
 _BATCH = 6
 _UI_REPORT = re.compile(r"页面|交互|保存|回显|按钮|界面")
@@ -44,12 +53,12 @@ def _image_answer(body, offset, sentence):
     """Keep a short OCR answer with its numbered question, never another image or field."""
     if not re.fullmatch(r"[\w+ ./()-]{1,50}", sentence):
         return sentence
-    parts = coverage._OCR_MARK.split(body[:offset])
+    parts = OCR_MARK.split(body[:offset])
     if len(parts) < 2:
         return sentence
     lines = parts[-1].rstrip(" \t").splitlines()
     for i, row in enumerate(reversed(lines[-5:]), 1):
-        if not row.strip() or re.search(r"[:：|]", row) or coverage._ADDRESS.search(row):
+        if not row.strip() or re.search(r"[:：|]", row) or ADDRESS_RE.search(row):
             break
         if re.match(r"^\s*\d+[.、)]\s+", row):
             question = " ".join(x.strip() for x in lines[-i:])
@@ -81,7 +90,7 @@ def _sentence(point, documents):
             item = rows[int(line) - 1]
             left += sum(len(s) + 1 for s in rows[:int(line) - 1])
         else:
-            item = next((s for i, s in enumerate(coverage._lines(window), 1) if i == int(part)), "")
+            item = next((s for i, s in enumerate(split_lines(window), 1) if i == int(part)), "")
             if not item or window.count(item) != 1:
                 continue
             left += window.index(item)
@@ -91,11 +100,11 @@ def _sentence(point, documents):
         # Recover complete sentence boundaries even at a window split.
         offset = left + item.index(excerpt)
         start_at = 0
-        for boundary in resolution._SENTENCE.finditer(body):
+        for boundary in SENTENCE_SPLIT_RE.finditer(body):
             if boundary.start() >= offset:
                 break
             start_at = boundary.end()
-        end_at = resolution._SENTENCE.search(body, offset)
+        end_at = SENTENCE_SPLIT_RE.search(body, offset)
         sentence = body[start_at:end_at.start() if end_at else len(body)].strip()
         if excerpt in sentence:
             found.add(_image_answer(body, offset, sentence))
@@ -147,7 +156,7 @@ def _local(draft, points):
         # Document IDs, offsets, model suggestions and previous cases do not prove an expected value.
         clarification = "" if p.get("auto_rule_id") else p.get("clarification") or ""
         basis.extend([p["source_sentence"], clarification, *(rule["text"] for rule in p["evidence"])])
-        if not p.get("clarification") and matrix._conflicts(p, p["evidence"]):
+        if not p.get("clarification") and find_rule_conflicts(p, p["evidence"]):
             yield f'{p["id"]} 的引用规则有冲突，请核对适用范围'
         if p.get("unclear") and not p.get("clarification"):
             yield f'{p["id"]} 的规则仍需澄清'
@@ -156,7 +165,7 @@ def _local(draft, points):
         targets = [clarification] if clarification else [
             p["source_sentence"], p.get("expected") or text, *(rule["text"] for rule in p["evidence"])
         ]
-        if expected and any(matrix._conflicts({"expected": expected}, [{"id": p["id"], "text": target}])
+        if expected and any(find_rule_conflicts({"expected": expected}, [{"id": p["id"], "text": target}])
                             for target in targets):
             yield f'步骤预期与 {p["id"]} 的数值或手续费规则冲突'
     # A table alone does not establish a screen or control, even if the model assumed one.
@@ -224,11 +233,11 @@ def _safe_expected(draft, pins, value, documents):
     # The excerpt on a point can truncate a condition or start mid-sentence.
     docs = documents()
     quote = source.rstrip("。")
-    lines = {sentence.strip() for doc in docs.values() for sentence in resolution._SENTENCE.split(doc["text"])
+    lines = {sentence.strip() for doc in docs.values() for sentence in SENTENCE_SPLIT_RE.split(doc["text"])
              if p["operation"] in sentence}
     if p.get("source_sentence") != quote or lines != {quote}:
         return False
-    return any(resolution._citation({"source": key, "quote": quote}, p["operation"], docs)
+    return any(resolution.verify_citation({"source": key, "quote": quote}, p["operation"], docs)
                for key in docs if quote in docs[key]["text"])
 
 
@@ -246,7 +255,7 @@ def remove_exact_repeats(drafts):
 def image_address_in_draft(draft, addresses):
     text = " ".join([draft.get("title") or "", draft.get("precondition") or "",
                      *(step.get(k) or "" for step in draft.get("steps", []) for k in ("step", "expected"))])
-    return bool(addresses.intersection(coverage._ADDRESS.findall(text.lower())))
+    return bool(addresses.intersection(ADDRESS_RE.findall(text.lower())))
 
 
 def review(db, job, points, drafts):
@@ -288,7 +297,7 @@ def review(db, job, points, drafts):
     def documents():
         nonlocal originals
         if originals is None:
-            originals = resolution._documents(db, job)
+            originals = resolution.load_documents(db, job)
         return originals
 
     initial = list(issues)
@@ -316,7 +325,7 @@ def review(db, job, points, drafts):
             findings[key] = list(dict.fromkeys(reported + local))
             initial.extend(dict(draft_id=key, message=m) for m in findings[key])
             # Batch warnings remain visible even if an independent per-draft rewrite succeeds.
-            if not row or any(resolution._MANUAL.search(issue) for issue in global_issues):
+            if not row or any(MANUAL_DECISION_RE.search(issue) for issue in global_issues):
                 continue
             value = row.get("fix_expected")
             if value:
@@ -393,7 +402,7 @@ def review(db, job, points, drafts):
     titles = {}
     addresses = set()
     if drafts and job.state.get("attachment_ids"):
-        addresses = coverage.image_addresses({k: (v["title"], v["text"]) for k, v in documents().items()})
+        addresses = image_addresses({k: (v["title"], v["text"]) for k, v in documents().items()})
     for index, draft in enumerate(drafts, 1):
         key = draft["draft_id"]
         signature = (advice.norm(draft.get("title")), advice.norm(draft.get("precondition")),

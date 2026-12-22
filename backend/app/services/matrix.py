@@ -1,7 +1,6 @@
 """Server-owned coverage decisions and revision-pinned product citations."""
 
 from copy import deepcopy
-from decimal import Decimal
 import re
 
 from fastapi import HTTPException
@@ -9,11 +8,20 @@ from sqlalchemy.orm import Session
 
 from ..ai_platform import gateway
 from ..ai_platform.records import Run
+from ..domain.cards import card_of, mark_refinement_edits
+from ..domain.enums import MATRIX_ACTIONS, MatrixAction
+from ..domain.text_rules import (
+    POINT_FIELDS as FIELDS,
+    SOURCE_BUDGET,
+    extract_amounts as _amounts,
+    find_rule_conflicts,
+    split_lines,
+)
 from ..models import GenerationJob, TestCase
 from . import advice, coverage, decision_scope, enterprise
 
-FIELDS = ("point", "business_object", "precondition", "operation", "expected", "clarification")
-ACTIONS = {"新增", "补充", "复用", "待确认"}
+ACTIONS = MATRIX_ACTIONS
+_conflicts = find_rule_conflicts
 
 
 def context(state):
@@ -62,43 +70,13 @@ def evidence(db, job, ids, strict=True):
     return available
 
 
-_VALUE = re.compile(r"(\d+(?:\.\d+)?)\s*(%|元|天|小时|分钟|秒|MB|GB|次|张|人)(?![A-Za-z])", re.I)
-
-
-def _amounts(text):
-    values = {}
-    for number, unit in _VALUE.findall(text.replace("％", "%")):
-        values.setdefault(unit.lower(), set()).add(Decimal(number))
-    for fee in re.finditer(
-        r"(免收?|不收取?|无需(?:收取|支付)?|扣除|扣收|收取|支付)\s*(?:\d+(?:\.\d+)?[%％元]\s*)?手续费", text
-    ):
-        free = fee[1].startswith(("免", "不", "无"))
-        values.setdefault("手续费政策", set()).add("免收" if free else "收取")
-    return values
-
-
-def _conflicts(row, rules):
-    """Flag explicit opposing fee rules and disjoint values in like units for human review."""
-    previous = [(None, _amounts(" ".join(row.get(k, "") for k in FIELDS if k != "clarification")))]
-    conflict = set()
-    for rule in rules:
-        current = _amounts(rule["text"])
-        for key, amounts in previous:
-            if any(current[u].isdisjoint(amounts[u]) for u in current.keys() & amounts.keys()):
-                conflict.add(rule["id"])
-                if key:
-                    conflict.add(key)
-        previous.append((rule["id"], current))
-    return sorted(conflict)
-
-
 def suggested_sources(db, job, points):
     ids = [key for p in points for key in p.get("suggestions", [])]
     return evidence(db, job, ids, strict=False) if ids else {}
 
 
 def point_conflicts(point, visible):
-    return _conflicts(point, [visible[k] for k in point.get("suggestions", []) if k in visible])
+    return find_rule_conflicts(point, [visible[k] for k in point.get("suggestions", []) if k in visible])
 
 
 def new_analysis():
@@ -158,7 +136,7 @@ def display(db, job, card):
 
 def _windows(job, db):
     state = job.state
-    docs = coverage._sources(db, job.owner, state["attachment_ids"], state["confirmed"], state["message"])
+    docs = coverage.collect_sources(db, job.owner, state["attachment_ids"], state["confirmed"], state["message"])
     slices = []
     for sid, (name, body) in docs.items():
         start = 0
@@ -212,11 +190,11 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
         while n < len(windows):
             sid, title, start, stop, body = windows[n]
             lengths = [len(v[1]) for v in parts.values()] + [len(body)]
-            if sid in parts or max(lengths) * len(lengths) > coverage._SOURCE_BUDGET:
+            if sid in parts or max(lengths) * len(lengths) > SOURCE_BUDGET:
                 break
             if (
                 parts
-                and sum(len(list(coverage._lines(t))) for _, t in [*parts.values(), (title, body)]) > 24
+                and sum(len(list(split_lines(t))) for _, t in [*parts.values(), (title, body)]) > 24
             ):
                 break
             parts[sid] = (f"{title} · 字符 {start + 1}–{stop}", body)
@@ -281,11 +259,14 @@ def draft_card(db, job, builder):
     return card
 
 
-def _text(row, field):
+def validate_text(row, field):
     value = row.get(field) or ""
     if not isinstance(value, str) or len(value) > 2000:
         raise HTTPException(422, "测试点字段必须为 2000 字以内的文字")
     return value.strip()
+
+
+_text = validate_text
 
 
 def check_reference(db, job, ref):
@@ -340,14 +321,14 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
                 )
         if decisions_only:
             raw = {**old, **raw}  # Omitted choices do not revoke existing human decisions.
-        fields = {key: _text(raw, key) for key in FIELDS}
+        fields = {key: validate_text(raw, key) for key in FIELDS}
         changed = any(fields[k] != (old.get(k) or "").strip() for k in FIELDS)
         outdated = False
         if changed and not refresh:
             raise HTTPException(409, "测试点已修改，请重新匹配候选后确认")
         if not fields["point"]:
             raise HTTPException(422, "测试点不能为空")
-        row = dict(old, **fields, gap=_text(raw, "gap"), exclusion=_text(raw, "exclusion"))
+        row = dict(old, **fields, gap=validate_text(raw, "gap"), exclusion=validate_text(raw, "exclusion"))
         if refresh and (changed or not changed_only):
             if changed:
                 row["edits"] = old.get("edits", []) + [
@@ -409,26 +390,26 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
         # original uncertainty so it cannot waive conflicts or authorize reuse.
         unresolved = bool(row.get("unclear") and not fields["clarification"])
         row["confirm_new"] = (
-            selected and action == "新增" and unresolved and not changed
+            selected and action == MatrixAction.CREATE and unresolved and not changed
             and raw.get("confirm_new") is True
         )
-        if selected and (action == "待确认" or (unresolved and not row["confirm_new"])):
+        if selected and (action == MatrixAction.PENDING or (unresolved and not row["confirm_new"])):
             raise HTTPException(422, f"{row['id']} 请先填写澄清结果或保留待确认")
         refs = []
-        if action in ("复用", "补充"):
+        if action in (MatrixAction.REUSE, MatrixAction.SUPPLEMENT):
             for key in dict.fromkeys(choices):
                 candidate = options[key]
-                if selected and candidate["action"] == "新增":
+                if selected and candidate["action"] == MatrixAction.CREATE:
                     raise HTTPException(422, "业务范围不匹配的用例仅供参考")
                 ref = {k: candidate[k] for k in ("id", "title", "revision")}
                 if selected:
                     check_reference(db, job, ref)
                 refs.append(ref)
-        if selected and action == "复用" and not refs:
+        if selected and action == MatrixAction.REUSE and not refs:
             raise HTTPException(422, "复用需要关联历史用例")
         if selected:
             rules = evidence(db, job, keys)
-            if submitting and not fields["clarification"] and _conflicts(row, rules.values()):
+            if submitting and not fields["clarification"] and find_rule_conflicts(row, rules.values()):
                 raise HTTPException(
                     422, f"{row['id']} 引用规则与需求或其他依据可能冲突，请填写澄清结果并重新匹配"
                 )
@@ -447,8 +428,7 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
     if submitting and not any(p["selected"] for p in result):
         raise HTTPException(422, "请先选择要生成或复用的测试点")
     if card.get("refinement"):
-        from . import refinement
-        refinement.mark_edits(card, result)
+        mark_refinement_edits(card, result)
     return result
 
 
@@ -469,8 +449,6 @@ def attach_context(db, job, batch):
 
 def validate_acceptance(db, job, draft, data):
     evidence(db, job, job.state.get("decision_rules", []))
-    from .jobs import card_of
-
     card = card_of(job, "coverage")
     if not card:
         return

@@ -17,10 +17,10 @@ import jwt
 from fastapi import Header, WebSocket, WebSocketDisconnect
 
 from ..config import settings
-from .uploads import max_upload_bytes
 from ..db import SessionLocal
+from ..domain.errors import SourceError
 from ..models import User
-from .external_docs import SourceError
+from .uploads import max_upload_bytes, yuque_files
 
 _channels = {}
 _lock = threading.Lock()
@@ -39,6 +39,10 @@ def reader_id() -> str:
     # A tab identifier only, never the browser's session or authorization token.
     value = _requested.get()
     return value if len(value) <= 128 else "invalid-channel"
+
+
+def is_requested() -> bool:
+    return bool(_requested.get())
 
 
 @contextmanager
@@ -171,7 +175,6 @@ def _exchange(owner, url, file=None):
 
 
 def read(owner, url):
-    from .review_files import yuque_files
     data = _exchange(owner, url)
     path = data.get("path")
     initial = urlparse(url).path.rstrip("/").split("/")

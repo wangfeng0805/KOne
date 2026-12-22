@@ -8,7 +8,6 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, Upl
 from PIL import Image, ImageOps
 from sqlalchemy.orm import Session
 
-from .support import _image
 from ..ai_platform import gateway
 from ..ai_platform.model_mode import current_mode
 from ..config import settings
@@ -16,7 +15,7 @@ from ..db import get_db
 from ..models import User
 from ..services import llm, ollama, operation_guide as guide
 from ..services.auth import current_user
-from ..services.uploads import max_upload_mb
+from ..services.uploads import MAX_PIXELS, max_upload_mb, read_screenshot
 
 router = APIRouter(prefix="/api/guide", tags=["guide"])
 _INSTRUCTIONS = """你是 KASI ONE 的操作指引。只回答这个工作台的概念、操作、排错问题。
@@ -38,7 +37,7 @@ def download(user: User = Depends(current_user)):
 
 
 def _screenshot(upload):
-    raw = _image(upload, min(5, max_upload_mb())).data
+    raw, _ = read_screenshot(upload, min(5, max_upload_mb()), MAX_PIXELS)
     # Re-encode only pixels, omitting the original name, EXIF and text metadata.
     with Image.open(BytesIO(raw)) as img:
         view = ImageOps.exif_transpose(img).convert("RGB")

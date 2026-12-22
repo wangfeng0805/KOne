@@ -15,89 +15,21 @@ from math import log1p
 from urllib.parse import urlsplit
 
 import numpy as np
-from sqlalchemy import (
-    Boolean,
-    DateTime,
-    ForeignKey,
-    Index,
-    JSON,
-    LargeBinary,
-    String,
-    Text,
-    UniqueConstraint,
-    select,
-)
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from ..ai_platform.records import Space
-from ..db import Base
-from ..models import User
+from ..models import (
+    EnterpriseChange as Change,
+    EnterprisePassage as Passage,
+    EnterpriseSource as Source,
+    Space,
+    User,
+)
 from . import external_docs as ext, llm, yuque_agent
 from .audit import record
 from .search_index import tokenize
 
 log = logging.getLogger(__name__)
-
-
-class Source(Base):
-    __tablename__ = "enterprise_sources"
-    __table_args__ = (
-        UniqueConstraint("library_id", "url"),
-        Index("ix_enterprise_scope", "library_id", "status", "project", "product", "version"),
-    )
-    id: Mapped[int] = mapped_column(primary_key=True)
-    library_id: Mapped[int] = mapped_column(ForeignKey("libraries.id"))
-    space_id: Mapped[str] = mapped_column(String(32), default="")
-    domain: Mapped[str] = mapped_column(String(128), default="")
-    knowledge_type: Mapped[str] = mapped_column(String(128), default="PRD")
-    allow_product: Mapped[bool] = mapped_column(Boolean, default=False)
-    folder: Mapped[str] = mapped_column(String(128))
-    url: Mapped[str] = mapped_column(String(1024))
-    source: Mapped[str] = mapped_column(String(16))
-    title: Mapped[str] = mapped_column(String(256), default="")
-    product: Mapped[str] = mapped_column(String(128))
-    module: Mapped[str] = mapped_column(String(128))
-    project: Mapped[str] = mapped_column(String(128))
-    version: Mapped[str] = mapped_column(String(128))
-    allow_ai: Mapped[bool] = mapped_column(Boolean)
-    status: Mapped[str] = mapped_column(String(16))
-    reason: Mapped[str] = mapped_column(String(300), default="")
-    fingerprint: Mapped[str] = mapped_column(String(64), default="")
-    revision: Mapped[int] = mapped_column(default=0)
-    parts: Mapped[int] = mapped_column(default=0)
-    model: Mapped[str] = mapped_column(String(256), default="")
-    updated_by: Mapped[str] = mapped_column(String(64))
-    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    lock_version: Mapped[int] = mapped_column(default=1)
-    __mapper_args__ = {"version_id_col": lock_version}
-
-
-class Passage(Base):
-    __tablename__ = "enterprise_passages"
-    id: Mapped[str] = mapped_column(String(80), primary_key=True)
-    source_id: Mapped[int] = mapped_column(
-        ForeignKey("enterprise_sources.id", ondelete="CASCADE"), index=True
-    )
-    location: Mapped[str] = mapped_column(String(350))
-    text: Mapped[str] = mapped_column(Text)
-    terms: Mapped[dict] = mapped_column(JSON)
-    embedding: Mapped[bytes | None] = mapped_column(LargeBinary)
-
-
-class Change(Base):
-    """Retain an audit trail after revocation, without preserving superseded text."""
-
-    __tablename__ = "enterprise_changes"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    source_id: Mapped[int] = mapped_column(
-        ForeignKey("enterprise_sources.id", ondelete="CASCADE"), index=True
-    )
-    revision: Mapped[int]
-    actor: Mapped[str] = mapped_column(String(64))
-    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    result: Mapped[str] = mapped_column(String(16))
-    parts: Mapped[int]
-    allow_ai: Mapped[bool]
 
 
 def canonical_url(value: str) -> str:
@@ -271,7 +203,7 @@ def sync(db: Session, source: Source, username: str) -> str:
     try:
         if source.source == "yuque":
             # Never borrow a different tab, account or service token for this pilot.
-            if not yuque_agent._requested.get():
+            if not yuque_agent.is_requested():
                 raise ext.SourceError("请连接本人 Chrome 语雀助手后再同步")
             doc = ext.fetch_yuque(source.url, username)
         else:

@@ -77,6 +77,10 @@ def _get_local_embedder(*, offline_only=False):
     return _local_st
 
 
+def local_embedder(*, offline_only: bool = False):
+    return _get_local_embedder(offline_only=offline_only)
+
+
 def active_embed_provider() -> str:
     provider = model_settings.embedding_provider(model_settings.snapshot(), current_mode())
     if provider == "local" and _get_local_embedder() is None:
