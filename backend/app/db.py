@@ -137,6 +137,27 @@ def ensure_schema() -> None:
                                ("allow_product","BOOLEAN NOT NULL DEFAULT FALSE")):
             if name not in cols:
                 alters.append(f"ALTER TABLE enterprise_sources ADD COLUMN {name} {sql_type}")
+    if "archive_documents" in tables:
+        cols = {c["name"] for c in insp.get_columns("archive_documents")}
+        if "image_notes" not in cols:
+            alters.append("ALTER TABLE archive_documents ADD COLUMN image_notes TEXT NOT NULL DEFAULT ''")
+        if "module_name" not in cols:
+            alters.append("ALTER TABLE archive_documents ADD COLUMN module_name VARCHAR(128) NOT NULL DEFAULT ''")
+    if "ai_user_requirements" in tables:
+        cols = {c["name"] for c in insp.get_columns("ai_user_requirements")}
+        for name, sql_type in (
+            ("kind", "VARCHAR(8) NOT NULL DEFAULT 'UR'"),
+            ("product_line", "VARCHAR(256) NOT NULL DEFAULT ''"),
+            ("executions", "VARCHAR(512) NOT NULL DEFAULT ''"),
+            ("closed_reason", "VARCHAR(64) NOT NULL DEFAULT ''"),
+            ("opened_by", "VARCHAR(64) NOT NULL DEFAULT ''"),
+            ("opened_date", "VARCHAR(32) NOT NULL DEFAULT ''"),
+            ("assigned_to", "VARCHAR(64) NOT NULL DEFAULT ''"),
+            ("last_edited_date", "VARCHAR(32) NOT NULL DEFAULT ''"),
+            ("external_links", "JSON NOT NULL DEFAULT '{}'"),
+        ):
+            if name not in cols:
+                alters.append(f"ALTER TABLE ai_user_requirements ADD COLUMN {name} {sql_type}")
     if alters:
         with engine.begin() as conn:
             for sql in alters:

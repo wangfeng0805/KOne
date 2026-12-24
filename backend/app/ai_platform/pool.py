@@ -1,10 +1,12 @@
 """Read-only requirement register built from imports, personal analyses and current cases."""
+from datetime import datetime
 import re
 from urllib.parse import urlsplit
 
 from sqlalchemy.orm import defer
 
 from ..models import GenerationJob, Library, TestCase
+from ..services.audit import record
 from ..services.jobs import card_of
 from ..services.zentao import split_references
 from .records import UserRequirement
@@ -29,6 +31,28 @@ def _url(value):
     except (ValueError, TypeError):
         pass
     return ""
+
+
+def _parse_dt(value: str | None) -> datetime | None:
+    raw = (value or "").strip()
+    if not raw or raw.startswith("0000-00-00"):
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw[:19], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _inferred_kind(row: dict) -> str:
+    if row.get("kind"):
+        return row["kind"]
+    ext = str(row.get("external") or "").strip()
+    match = re.match(r"^(UR|SR)[- _]?[0-9]+$", ext, re.I)
+    if match:
+        return match.group(1).upper()
+    return "SR" if row.get("case_count", 0) > 0 else ""
 
 
 def _snapshot(job):
@@ -74,11 +98,12 @@ def collect(db, owner, library_id, detail_key=None):
         if detail_key is not None and key != detail_key:
             return None
         if key not in rows:
-            rows[key] = dict(key=key, external=external, title="", product="", project="", story_status="",
+            rows[key] = dict(key=key, external=external, title="", product="", product_line="", project="",
+                             executions="", story_status="", stage="", closed_reason="",
                              analysis="", case_count=0, job_count=0, task_count=0, done_count=0,
-                             doc_count=0, file_count=0, pending_files=0, updated_at=when)
+                             doc_count=0, file_count=0, pending_files=0, doc_link_count=0, updated_at=when)
             if detail_key is not None:
-                rows[key].update(jobs=[], tasks=[], sources=[], files=[], cases=[])
+                rows[key].update(jobs=[], tasks=[], sources=[], files=[], cases=[], external_links={})
         row = rows[key]
         row["updated_at"] = max(row["updated_at"], when)
         return row
@@ -125,35 +150,148 @@ def collect(db, owner, library_id, detail_key=None):
             if detail_key is not None:
                 item["cases"].append(dict(id=case.id, title=case.title, revision=case.revision,
                                           bug_ids=case.bug_ids, **split_references(case.prd_doc, case.design_doc)))
-    # Imported URs exist before any testing activity. Merge exact IDs without inventing jobs.
+
+    # Imported URs/SRs exist before any testing activity. Merge exact IDs without inventing jobs.
     imports = db.query(UserRequirement).filter_by(library_id=library_id)
     if detail_key is not None:
         imports = imports.filter_by(external=detail_key.removeprefix("req:"))
     else:
         imports = imports.options(defer(UserRequirement.description), defer(UserRequirement.acceptance))
-    for ur in imports:
-        item = entry("req:" + ur.external, ur.external, ur.imported_at)
+    for ur in imports.yield_per(500):
+        when = _parse_dt(ur.last_edited_date) or _parse_dt(ur.opened_date) or ur.imported_at
+        item = entry("req:" + ur.external, ur.external, when)
         if item is None:
             continue
-        item.update(kind="UR", title=ur.title, product=ur.product, project=ur.project,
-                    story_status=ur.status, stage=ur.stage, priority=ur.priority, story_url=_url(ur.url))
+        links = ur.external_links or {}
+        link_count = sum(len(links.get(k) or []) for k in ("yuque", "feishu", "figma"))
+        item.update(
+            kind=(ur.kind or "UR").upper(),
+            title=item["title"] or ur.title,
+            product=item["product"] or ur.product,
+            product_line=ur.product_line or "",
+            project=item["project"] or ur.project,
+            executions=ur.executions or "",
+            story_status=item["story_status"] or ur.status,
+            stage=item["stage"] or ur.stage,
+            closed_reason=ur.closed_reason or "",
+            priority=item.get("priority") or ur.priority,
+            story_url=item.get("story_url") or _url(ur.url),
+            opened_date=ur.opened_date or "",
+            doc_link_count=link_count,
+        )
         if detail_key is not None:
-            item.update(description=ur.description, acceptance=ur.acceptance,
-                        requested_date=ur.requested_date, imported_at=ur.imported_at)
+            item.update(
+                description=ur.description,
+                acceptance=ur.acceptance,
+                requested_date=ur.requested_date,
+                opened_by=ur.opened_by or "",
+                assigned_to=ur.assigned_to or "",
+                last_edited_date=ur.last_edited_date or "",
+                external_links=links,
+                imported_at=ur.imported_at,
+            )
     return rows
 
 
-def page_of(db, owner, library_id, q, status, analysis, page, size):
-    rows = collect(db, owner, library_id).values()
+def page_of(db, owner, library_id, q, status, analysis, page, size, *, kind="", project="", product=""):
+    rows = list(collect(db, owner, library_id).values())
     statuses = sorted({r["story_status"] or "unknown" for r in rows})
     analyses = sorted({r["analysis"] or "none" for r in rows})
+    projects = sorted({r["project"] for r in rows if r.get("project")}, reverse=True)
+    products = sorted({r["product"] for r in rows if r.get("product")})
     term = q.strip().lstrip("#").casefold()
+    kind_filter = (kind or "").strip().upper()
+    if kind_filter == "ALL":
+        kind_filter = ""
     matches = [
         r for r in rows
         if (not status or status == (r["story_status"] or "unknown"))
         and (not analysis or analysis == (r["analysis"] or "none"))
-        and (not term or any(term in str(r[k]).casefold() for k in ("external", "title", "product", "project")))
+        and (not project or project == (r.get("project") or ""))
+        and (not product or product == (r.get("product") or ""))
+        and (not kind_filter or _inferred_kind(r) == kind_filter)
+        and (
+            not term
+            or any(term in str(r.get(k) or "").casefold() for k in ("external", "title", "product", "project", "executions"))
+        )
     ]
     matches.sort(key=lambda r: (r["updated_at"], r["key"]), reverse=True)
     start = (page - 1) * size
-    return dict(items=matches[start:start+size], total=len(matches), statuses=statuses, analyses=analyses)
+    return dict(
+        items=matches[start:start+size],
+        total=len(matches),
+        statuses=statuses,
+        analyses=analyses,
+        projects=projects,
+        products=products,
+    )
+
+
+def import_zentao_records(db, library_id: int, records: list[dict], actor: str = "admin") -> dict:
+    """幂等批量导入禅道 2025/2026 需求快照（支持 SR 与 UR）。"""
+    existing = {
+        row.external: row
+        for row in db.query(UserRequirement).filter_by(library_id=library_id).all()
+    }
+    stats = {"imported": 0, "updated": 0, "skipped": 0, "total": len(records)}
+    now = datetime.now()
+    for raw in records:
+        ext_id = str(raw.get("id") or raw.get("external") or "").strip().lstrip("#")
+        title = str(raw.get("title") or "").strip()
+        if not ext_id or not title:
+            stats["skipped"] += 1
+            continue
+        raw_type = str(raw.get("kind") or raw.get("type") or "").strip().lower()
+        kind = "UR" if raw_type in ("ur", "requirement") else "SR"
+        pri_raw = raw.get("priority")
+        try:
+            priority = int(pri_raw) if str(pri_raw or "").strip() else None
+        except (TypeError, ValueError):
+            priority = None
+        links = {
+            "yuque": [u for u in (raw.get("yuque_links") or []) if isinstance(u, str) and u.strip()],
+            "feishu": [u for u in (raw.get("feishu_links") or []) if isinstance(u, str) and u.strip()],
+            "figma": [u for u in (raw.get("figma_links") or []) if isinstance(u, str) and u.strip()],
+            "other": [u for u in (raw.get("other_links") or []) if isinstance(u, str) and u.strip()][:10],
+        }
+        payload = dict(
+            kind=kind,
+            title=title[:512],
+            product=str(raw.get("product_name") or raw.get("product") or "").strip()[:256],
+            product_line=str(raw.get("product_line") or "").strip()[:256],
+            project=str(raw.get("year_project") or raw.get("project") or "").strip()[:256],
+            executions=str(raw.get("executions") or "").strip()[:512],
+            status=str(raw.get("status") or "").strip()[:32],
+            stage=str(raw.get("stage") or "").strip()[:32],
+            closed_reason=str(raw.get("closed_reason") or "").strip()[:64],
+            priority=priority,
+            url=str(raw.get("url") or "").strip()[:1024],
+            description=str(raw.get("spec_text") if "spec_text" in raw else raw.get("description") or "").replace("\x00", ""),
+            acceptance=str(raw.get("verify_text") if "verify_text" in raw else raw.get("acceptance") or "").replace("\x00", ""),
+            requested_date=str(raw.get("requested_date") or "").strip()[:10],
+            opened_by=str(raw.get("opened_by") or "").strip()[:64],
+            opened_date=str(raw.get("opened_date") or "").strip()[:32],
+            assigned_to=str(raw.get("assigned_to") or "").strip()[:64],
+            last_edited_date=str(raw.get("last_edited_date") or "").strip()[:32],
+            external_links=links,
+            imported_at=now,
+        )
+        row = existing.get(ext_id)
+        if row is None:
+            row = UserRequirement(library_id=library_id, external=ext_id, **payload)
+            db.add(row)
+            existing[ext_id] = row
+            stats["imported"] += 1
+        else:
+            for k, v in payload.items():
+                setattr(row, k, v)
+            stats["updated"] += 1
+    record(
+        db,
+        actor,
+        "批量导入禅道需求",
+        f"库 #{library_id}",
+        f"新增 {stats['imported']} / 更新 {stats['updated']} / 跳过 {stats['skipped']}",
+    )
+    db.commit()
+    return stats

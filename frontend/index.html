@@ -9,6 +9,8 @@
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/bugs.css">
 <link rel="stylesheet" href="/static/enterprise.css">
+<link rel="stylesheet" href="/static/archive-knowledge.css">
+<link rel="stylesheet" href="/static/feature-specs.css">
 <link rel="stylesheet" href="/static/matrix.css">
 <link rel="stylesheet" href="/static/client-excel.css">
 </head>
@@ -180,13 +182,27 @@
     <div class="ks-layout" v-if="canQA" v-show="!inHub && (area==='work'||area==='knowledge')">
       <split-pane :name="area==='work'?'qa':'knowledge'">
         <test-rail v-if="area==='work'" :native="uiStyle==='ai'" :page="matrixMode?'matrix':workspace" @go="enterQA"></test-rail>
-        <nav v-else class="ks-menu" aria-label="知识分类">
+        <nav v-else class="ks-menu ks-knowledge-menu" aria-label="知识分类">
           <button aria-label="返回工作台" class="ks-back" @click="goHome">返回工作台</button>
-          <strong>企业知识中心</strong><small>检索范围</small>
-          <button v-for="(title,k) in {all:'全部知识',case:'测试用例',document:'文档资料',image:'图片附件'}" :class="{current:knowledge.kind===k}" @click="chooseKind(k)">{{title}}</button>
-          <small>测试 Agent</small>
-          <button @click="enterQA('cases')">用例管理</button>
-          <button @click="enterQA('analysis')">小卡助手</button>
+          <strong>企业知识中心</strong>
+          <small>知识分类</small>
+          <div class="ks-cat-grid" role="group" aria-label="知识分类导航">
+            <button v-for="(title,k) in {all:'全部知识',case:'测试用例',document:'文档资料',image:'图片附件'}" :key="k"
+              :class="{current:!featureState.id && !featureState.scope && knowledge.kind===k}"
+              @click="clearFeatureSelection();chooseKind(k)">{{title}}</button>
+          </div>
+          <feature-tree-nav ref="featureTreeRef" :api="api" :library-id="libraryId"
+            :active-feature-id="featureState.id" :active-scope="featureState.scope"
+            @select-feature="id => { featureState.id = id; featureState.scope = null; }"
+            @select-scope="onSelectFeatureScope"
+            @create-feature="openCreateFeature"></feature-tree-nav>
+          <div class="ks-menu-foot">
+            <small>测试 Agent</small>
+            <div class="ks-foot-links">
+              <button @click="enterQA('cases')">用例管理</button>
+              <button @click="enterQA('analysis')">小卡助手</button>
+            </div>
+          </div>
         </nav>
       </split-pane>
       <el-container class="body">
@@ -461,25 +477,72 @@
       <el-main v-if="workspace==='knowledge'" class="knowledge" @paste="pickKnowledge($event.clipboardData?.files[0])"
                @dragover.prevent @drop.prevent="pickKnowledge($event.dataTransfer.files[0])">
         <div class="knowledge-inner">
-          <h1>企业知识中心</h1><p class="ka-intro">搜索产品资料、测试用例和附件。语雀与飞书文档的导入和授权沿用原有权限。</p>
+          <div class="knowledge-head">
+            <h1>企业知识中心</h1>
+            <span class="muted">统一检索历史文档归档、AI知识库规则、测试用例与附件</span>
+          </div>
           <div class="knowledge-form">
             <div class="zt-row">
-              <el-input size="large" ref="knowledgeInput" v-model="knowledge.q" clearable :disabled="knowledge.busy"
-                        placeholder="输入业务场景、文档内容，或粘贴截图" @keydown.enter="$enter($event, searchKnowledge)" />
-              <el-button size="large" type="primary" :loading="knowledge.busy" @click="searchKnowledge">检索</el-button>
+              <el-input ref="knowledgeInput" v-model="knowledge.q" clearable :disabled="knowledge.busy"
+                        placeholder="输入关键词搜历史文档、产品规则、用例或附件（空格分隔多词），或粘贴截图"
+                        @keydown.enter="$enter($event, searchKnowledge)" @clear="clearKnowledge" />
+              <el-button type="primary" :loading="knowledge.busy" @click="searchKnowledge">检索</el-button>
             </div>
             <div class="knowledge-filters">
-              <el-radio-group v-model="knowledge.kind" :disabled="knowledge.busy" @change="knowledge.searched && searchKnowledge()">
+              <el-radio-group size="small" v-model="knowledge.kind" :disabled="knowledge.busy" @change="knowledge.searched && searchKnowledge()">
                 <el-radio-button v-for="(label,key) in searchKinds" :key="key" :value="key">{{ label }}</el-radio-button>
               </el-radio-group>
+              <el-select size="small" v-model="knowledge.product" clearable filterable placeholder="产品 · 全部" aria-label="按产品筛选知识" style="width:186px" @change="onKnowledgeProductChange">
+                <el-option-group v-for="grp in knowledgeProductGroups" :key="grp.label" :label="grp.label">
+                  <el-option v-for="p in grp.options" :key="p" :value="p" :label="p"/>
+                </el-option-group>
+              </el-select>
+              <el-select size="small" v-model="knowledge.module" clearable filterable :placeholder="knowledge.product ? '模块 · 全部' : '模块（先选产品联动）'" aria-label="按模块筛选知识" style="width:168px" @change="onKnowledgeModuleChange">
+                <el-option v-for="m in knowledgeModules" :key="m" :value="m" :label="m"/>
+              </el-select>
               <input ref="filePicker" type="file" hidden accept=".docx,.pdf,.xlsx,.csv,.md,.txt,.png,.jpg,.jpeg,.webp,.bmp"
                 @change="pickKnowledge($event.target.files[0]);$event.target.value=''" />
-              <el-button :disabled="knowledge.busy" @click="filePicker.click()">上传图片或文档</el-button>
+              <el-button size="small" :disabled="knowledge.busy" @click="filePicker.click()">上传图片或文档</el-button>
               <el-tag v-if="knowledge.file" :closable="!knowledge.busy" @close="knowledge.file=null;knowledge.searched=false">{{ knowledge.file.name }}</el-tag>
             </div>
           </div>
-          <enterprise-knowledge :api="api" :library-id="libraryId" :query="knowledge.q"
-              :searching="knowledge.busy" :kind="knowledge.kind" :project="filters.project || ''"></enterprise-knowledge>
+          <feature-workspace v-if="featureState.id || featureState.scope" :api="api" :library-id="libraryId"
+              :can-manage="user.role==='admin'" :feature-id="featureState.id" :scope="featureState.scope" :token="token"
+              @back="clearFeatureSelection"
+              @select-feature="id => { featureState.id = id; featureState.scope = null; }"
+              @changed="$refs.featureTreeRef?.reload?.(); $refs.archiveRef?.loadStats?.()"
+              @open-doc="id => $refs.archiveRef?.openDetail?.(id)"
+              @open-case="openCase"
+              @promoted="$refs.enterpriseRef?.reload?.()"
+              @create-feature="openCreateFeature"></feature-workspace>
+          <div v-show="!featureState.id && !featureState.scope && ['all','document'].includes(knowledge.kind)">
+            <enterprise-knowledge ref="enterpriseRef" :api="api" :library-id="libraryId" :query="knowledge.q"
+                :product="knowledge.product" :module-name="knowledge.module"
+                :searching="knowledge.busy" :kind="knowledge.kind" :project="filters.project || ''"></enterprise-knowledge>
+          </div>
+          <archive-knowledge ref="archiveRef" v-show="!featureState.id && ['all','document'].includes(knowledge.kind)" :api="api" :library-id="libraryId" :can-manage="user.role==='admin'"
+              :token="token" :product="knowledge.product" :module-name="knowledge.module" :query="knowledge.q" :searching="knowledge.busy"
+              @promoted="$refs.enterpriseRef?.reload?.()"
+              @feature-bound="$refs.featureTreeRef?.reload?.()"
+              @select-scope="onSelectFeatureScope"></archive-knowledge>
+          <el-dialog v-model="featureState.createOpen" title="新建功能点 PRD" width="min(94vw, 520px)" append-to-body>
+            <el-form label-position="top">
+              <div class="ek-fields ek-meta">
+                <el-form-item label="所属产品" required><el-input v-model="featureState.form.product" maxlength="128" placeholder="如：营销优惠系统 / 会员卡"/></el-form-item>
+                <el-form-item label="所属模块"><el-input v-model="featureState.form.module_name" maxlength="128" placeholder="如：渠道优惠管理 / 次卡"/></el-form-item>
+              </div>
+              <el-form-item label="功能点名称" required><el-input v-model="featureState.form.name" maxlength="256" placeholder="如：渠道分销 / 次卡转赠"/></el-form-item>
+              <div class="ek-fields ek-meta">
+                <el-form-item label="适用项目"><el-input v-model="featureState.form.project" maxlength="128" placeholder="留空为标准产品"/></el-form-item>
+                <el-form-item label="当前版本"><el-input v-model="featureState.form.version" maxlength="64" placeholder="如：V2.5"/></el-form-item>
+              </div>
+              <el-form-item label="一句话定位"><el-input v-model="featureState.form.summary" maxlength="500" placeholder="简要说明该功能点解决的业务问题"/></el-form-item>
+            </el-form>
+            <template #footer>
+              <el-button @click="featureState.createOpen=false">取消</el-button>
+              <el-button type="primary" :loading="featureState.creating" @click="submitCreateFeature">创建并进入澄清</el-button>
+            </template>
+          </el-dialog>
           <el-alert v-for="warning in knowledge.warnings" :key="warning" type="warning" :title="warning" :closable="false"/>
           <section v-if="knowledge.busy" aria-live="polite" class="quiet">正在比对用例与附件…</section>
           <section v-else-if="knowledge.searched" class="search-results">
@@ -1563,6 +1626,8 @@
 <script src="/static/work-report.js"></script>
 <script src="/static/support.js"></script>
 <script src="/static/enterprise.js"></script>
+<script src="/static/archive-knowledge.js"></script>
+<script src="/static/feature-specs.js"></script>
 <script src="/static/matrix.js"></script>
 <script src="/static/client-excel.js"></script>
 <script src="/static/step-files.js"></script>

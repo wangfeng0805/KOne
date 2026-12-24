@@ -313,7 +313,8 @@ const workbenchApp = createApp({
     SupportCenter:window.SupportCenter,
     WorkReport:window.WorkReport, XiaokaLauncher:window.XiaokaLauncher, TestRail:window.TestRail, AgentHub:window.AgentHub,
     PlatformPanel:window.PlatformPanel, ScopeRules:window.ScopeRules, CoverageReview:window.CoverageReview,
-    BugIntake:window.BugIntake, EnterpriseKnowledge:window.EnterpriseKnowledge,
+    BugIntake:window.BugIntake, EnterpriseKnowledge:window.EnterpriseKnowledge, ArchiveKnowledge:window.ArchiveKnowledge,
+    FeatureTreeNav:window.FeatureTreeNav, FeatureWorkspace:window.FeatureWorkspace,
   },
   setup() {
     const employees = reactive([{id: 1, name: '测试助手1', state: {}, progress: '待命'}]);
@@ -654,7 +655,106 @@ const workbenchApp = createApp({
       queued: '排队中', reading: '读取中', tasks: '确认任务', analysis: '分析中', decision: '确认信息', coverage: '确认测试点',
       generating: '生成中', reviewing: '自检中', drafts: '待审核', partial: '部分完成', completed: '已完成', failed: '失败',
     };
-    const knowledge = reactive({ q: '', kind: 'all', file: null, busy: false, items: [], warnings: [], searched: false });
+    const featureTreeRef = ref(null);
+    const archiveRef = ref(null);
+    const featureState = reactive({
+      id: null,
+      scope: null,
+      createOpen: false,
+      creating: false,
+      form: { product: '', module_name: '', module_id: null, name: '', project: '', version: '', summary: '' },
+    });
+    function openCreateFeature(preset = {}) {
+      Object.assign(featureState.form, {
+        product: preset?.product || '',
+        module_name: preset?.module_name || '',
+        module_id: preset?.module_id || null,
+        name: '',
+        project: '',
+        version: '',
+        summary: '',
+      });
+      featureState.createOpen = true;
+    }
+    async function submitCreateFeature() {
+      if (!featureState.form.product.trim() || !featureState.form.name.trim()) {
+        return ElMessage.warning('请填写所属产品和功能点名称');
+      }
+      featureState.creating = true;
+      try {
+        const created = await api('/api/enterprise/features', {
+          method: 'POST',
+          json: { library_id: libraryId.value, ...featureState.form },
+        });
+        featureState.createOpen = false;
+        featureState.id = created.id;
+        featureState.scope = null;
+        ElMessage.success('已创建功能点 PRD');
+        featureTreeRef.value?.reload?.();
+      } catch (e) {
+        ElMessage.error(e.message || '创建失败');
+      } finally {
+        featureState.creating = false;
+      }
+    }
+
+    const knowledge = reactive({ q: '', kind: 'all', product: '', module: '', file: null, busy: false, items: [], warnings: [], searched: false });
+    const knowledgeProductGroups = computed(() => {
+      const pg = archiveRef.value?.stats?.product_groups;
+      if (pg && Object.values(pg).some(arr => arr?.length)) {
+        return ['标准产品', '定制', '其他']
+          .filter(k => (pg[k] || []).length)
+          .map(k => ({ label: k, options: pg[k] }));
+      }
+      const fallback = [...new Set((tree.value || []).map(n => n.name).filter(Boolean))].sort();
+      return fallback.length ? [{ label: '全部产品', options: fallback }] : [];
+    });
+    const knowledgeProducts = computed(() => knowledgeProductGroups.value.flatMap(g => g.options));
+    const knowledgeModules = computed(() => {
+      const pm = archiveRef.value?.stats?.product_modules || {};
+      if (knowledge.product) {
+        const fromArchive = pm[knowledge.product] || [];
+        const hit = (tree.value || []).find(n => n.name === knowledge.product);
+        const fromTree = (hit?.children || []).map(c => c.name).filter(Boolean);
+        return [...new Set([...fromArchive, ...fromTree])].sort();
+      }
+      const all = new Set();
+      for (const arr of Object.values(pm)) for (const m of arr || []) if (m) all.add(m);
+      for (const n of tree.value || []) for (const c of n.children || []) if (c.name) all.add(c.name);
+      return [...all].sort();
+    });
+    function onSelectFeatureScope(sc) {
+      featureState.id = null;
+      featureState.scope = sc;
+      knowledge.product = sc?.product || '';
+      knowledge.module = sc?.module_name || '';
+    }
+    function clearFeatureSelection() {
+      featureState.id = null;
+      featureState.scope = null;
+      knowledge.product = '';
+      knowledge.module = '';
+    }
+    function onKnowledgeProductChange() {
+      if (knowledge.product && knowledge.module && !knowledgeModules.value.includes(knowledge.module)) {
+        knowledge.module = '';
+      }
+      if (featureState.scope) {
+        featureState.scope = knowledge.product ? { product: knowledge.product, module_name: knowledge.module, module_id: null } : null;
+      }
+      if (knowledge.searched) searchKnowledge();
+    }
+    function onKnowledgeModuleChange() {
+      if (!knowledge.product && knowledge.module) {
+        const pm = archiveRef.value?.stats?.product_modules || {};
+        const hitProd = Object.keys(pm).find(p => (pm[p] || []).includes(knowledge.module));
+        if (hitProd) knowledge.product = hitProd;
+      }
+      if (featureState.scope && knowledge.product) {
+        featureState.scope = { product: knowledge.product, module_name: knowledge.module, module_id: null };
+      }
+      if (knowledge.searched) searchKnowledge();
+    }
     const filePicker = ref(null);
     const knowledgeInput = ref(null);
     const searchKinds = { all: '全部', case: '用例', document: '文档', image: '图片' };
@@ -972,6 +1072,13 @@ const workbenchApp = createApp({
       knowledge.file = file;
       knowledge.searched = false;
     }
+    function clearKnowledge() {
+      knowledge.q = '';
+      knowledge.searched = false;
+      knowledge.items = [];
+      knowledge.warnings = [];
+    }
+
     async function searchKnowledge() {
       if (knowledge.busy) return;
       if (!knowledge.q.trim() && !knowledge.file) return ElMessage.warning('请输入关键词或选择文件');
@@ -2851,7 +2958,7 @@ const workbenchApp = createApp({
       latestCoverage, allDrafts, matrixRows, matrixStats, visibleMatrix, matrixFilter, matrixSearch, showMatrix, reviewPoints, coverageLabel, selectedCount, confirmCoverage,
       refreshMatrix, refineMatrix, pauseMatrix, api, editorRules, taskProject, designSources, designLocked, bugIntake, startBug, quality, trace, citations,
       busy, canRetry, retryJob, skipMissing, accepting, invertDrafts, discardDraft, pendingDraft,
-      knowledge, knowledgeInput, filePicker, pickKnowledge, searchKnowledge, searchKinds,
+      knowledge, knowledgeInput, filePicker, pickKnowledge, searchKnowledge, clearKnowledge, searchKinds,
       guideOpen, modelMode, platformMode, personalMode, setModelMode,
       token, user, loginForm, loggingIn, login, logout, meta, libraryId, tree, treeRef, treeFilter, filterTreeNode, moduleId, totalAll,
       currentModulePath, formatHierarchy, levelOptions, onHierarchyLevelChange, applyCandidatePath,
@@ -2877,6 +2984,9 @@ const workbenchApp = createApp({
       draftCard, reviewRequired, acknowledgeReview,
       msgBox, resetChat, sendChat, submitDecisionCard, acceptDrafts, editDraft,
       systemParameters, saveSystemParameter, supportSection, supportJobs, onUserCmd, fmt, statusTag, renderMd, onMdClick,
+      featureTreeRef, archiveRef, featureState, openCreateFeature, submitCreateFeature,
+      knowledgeProductGroups, knowledgeProducts, knowledgeModules, onKnowledgeProductChange, onKnowledgeModuleChange,
+      onSelectFeatureScope, clearFeatureSelection,
     };
   },
  }).directive('column-drag', {

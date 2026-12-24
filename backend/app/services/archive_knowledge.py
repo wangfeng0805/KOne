@@ -1,0 +1,1177 @@
+"""底层历史文档搜索与纯化中心服务。
+
+双层池硬隔离设计：
+- 底层（archive_documents）：承接本地语雀全量归档与后续人工补录的飞书/语雀文档，默认状态为「待核验（unverified）」，
+  仅供人工检索、按真实修改时间排序、人工勾选后送入 AI 理解/多版本对比，严禁被小卡或产品助手自动召回。
+- 顶层（enterprise_sources）：只有当人工将文档标定为「现行有效（verified）」并由管理员显式晋升后，
+  才会同步正文进入顶层权威企业知识库，供小卡自动查证与产品知识助手引用。
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+from io import BytesIO
+import json
+import logging
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import unquote
+from uuid import uuid4
+
+from fastapi import HTTPException
+from PIL import Image, ImageOps
+from sqlalchemy import asc, case, desc, func, or_
+from sqlalchemy.orm import Session, defer
+
+from ..ai_platform import gateway
+from ..ai_platform.spaces import bind as bind_space
+from ..domain.product_catalog import (
+    OFFICIAL_PRODUCT_CATALOG,
+    OFFICIAL_PRODUCT_MODULES,
+    canonical_product,
+    infer_module_for_doc,
+    search_terms_for_module,
+    search_terms_for_product,
+)
+from ..models import ArchiveDocument, EnterpriseSource, Library, Module
+from . import doc_parser, enterprise as ek, llm
+from .audit import record
+
+log = logging.getLogger(__name__)
+
+ARCHIVE_STATUSES = ("unverified", "verified", "partial_deprecated", "deprecated")
+STATUS_LABELS = {
+    "unverified": "待核验",
+    "verified": "现行有效",
+    "partial_deprecated": "部分废弃",
+    "deprecated": "已废弃",
+}
+
+_YUQUE_URL_RE = re.compile(r"https?://(?:www\.)?yuque\.com/(?:g/)?([^/\s?#]+)/([^/\s?#]+)/([^/\s?#]+)")
+_MD_IMG_REF_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
+_HTML_IMG_REF_RE = re.compile(r"""<img[^>]+src=["']([^"']+)["']""", re.I)
+_ALLOWED_IMG_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"}
+_MD_NOISE_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)|<[^>]+>|```[\s\S]*?```")
+_CUSTOM_PROJECT_HINTS = (
+    ("西九", ("西九", "WestK", "westk", "HKPM", "MPlus", "M+")),
+    ("HKJC香港赛马会", ("HKJC", "马会", "赛马会")),
+    ("西岸生活", ("西岸生活", "西岸梦中心", "西岸片区", "Westbund")),
+    ("上海大剧院", ("上海大剧院",)),
+    ("上海大歌剧院", ("大歌剧院", "大歌官网")),
+    ("世博文化公园", ("世博文化公园", "世博")),
+    ("浙江演艺", ("浙江演艺", "浙艺")),
+    ("浦东美术馆", ("浦东美术馆", "浦美")),
+    ("前滩31", ("前滩31",)),
+    ("上海音乐厅", ("上海音乐厅",)),
+    ("深圳A馆", ("深圳A馆",)),
+    ("深圳音乐厅", ("深圳音乐厅",)),
+    ("久事演出", ("久事",)),
+    ("成都中演", ("成都中演",)),
+    ("陕西大剧院", ("陕西大剧院",)),
+)
+_STD_PRODUCT_HINTS = (
+    "高级票务管理", "选座票务系统", "门票票务系统", "线下服务中心", "国际票务官网",
+    "微信小程序", "会员卡", "会员系统", "营销百宝箱", "营销优惠系统", "商品系统",
+    "订单管理", "报表", "核销", "Kiosk", "B2B", "预约管理", "表单系统",
+    "活动管理系统", "场地预订系统", "工作台", "基础配置", "多语言翻译", "SSO",
+)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _same_dt(a: datetime | None, b: datetime | None) -> bool:
+    if a is None or b is None:
+        return a is b
+    na = a.astimezone(timezone.utc).replace(tzinfo=None) if a.tzinfo else a
+    nb = b.astimezone(timezone.utc).replace(tzinfo=None) if b.tzinfo else b
+    return abs((na - nb).total_seconds()) < 1.0
+
+
+def _parse_iso(value: str | None) -> datetime | None:
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _clean_excerpt(body: str, limit: int = 240) -> str:
+    text = _MD_NOISE_RE.sub(" ", body or "")
+    text = re.sub(r"[#>*`|\[\]]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:limit]
+
+
+def _make_snippet(body: str, excerpt: str, terms: list[str], window: int = 220) -> str:
+    if not terms or not body:
+        return (excerpt or _clean_excerpt(body, window))[:window]
+    plain = _clean_excerpt(body, 20000)
+    lower = plain.casefold()
+    pos = -1
+    for term in terms:
+        idx = lower.find(term.casefold())
+        if idx != -1 and (pos == -1 or idx < pos):
+            pos = idx
+    if pos == -1:
+        return (excerpt or plain[:window])[:window]
+    start = max(0, pos - 60)
+    end = min(len(plain), start + window)
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(plain) else ""
+    return prefix + plain[start:end].strip() + suffix
+
+
+def _split_terms(query: str) -> list[str]:
+    return [t for t in re.split(r"\s+", (query or "").strip()) if t][:8]
+
+
+def _infer_doc_meta(repo: str, folder_path: str, title: str) -> tuple[str, bool, str, str]:
+    joined = f"{repo} / {folder_path} / {title}"
+    is_release_log = ("发版日志" in joined) or ("发布日志" in joined)
+    if is_release_log:
+        doc_type = "发版日志"
+    elif "接口文档" in repo or "API" in title.upper():
+        doc_type = "接口文档"
+    elif "测试相关" in folder_path or "测试方案" in title or "测试用例" in title:
+        doc_type = "测试文档"
+    elif "操作说明书" in folder_path or "操作手册" in title or "用户手册" in title:
+        doc_type = "操作手册"
+    elif "运维与验收" in repo or "部署" in title or "验收" in title:
+        doc_type = "运维验收"
+    elif "技术管理" in repo or "规范" in title or "架构" in title:
+        doc_type = "技术规范"
+    elif "PRD" in joined.upper() or "需求" in title or "产品文档" in repo:
+        doc_type = "PRD"
+    else:
+        doc_type = "其他"
+
+    project = ""
+    for proj_name, hints in _CUSTOM_PROJECT_HINTS:
+        if any(h.casefold() in joined.casefold() for h in hints):
+            project = proj_name
+            break
+
+    product = ""
+    for prod_name in _STD_PRODUCT_HINTS:
+        if prod_name.casefold() in joined.casefold():
+            product = prod_name
+            break
+
+    return doc_type, is_release_log, product, project
+
+
+def _summary(doc: ArchiveDocument, snippet: str = "") -> dict:
+    return {
+        "id": doc.id,
+        "library_id": doc.library_id,
+        "source_key": doc.source_key,
+        "source_type": doc.source_type,
+        "repo": doc.repo,
+        "doc_type": doc.doc_type,
+        "is_release_log": doc.is_release_log,
+        "title": doc.title,
+        "folder_path": doc.folder_path,
+        "slug": doc.slug,
+        "url": doc.url,
+        "product": doc.product,
+        "module_name": doc.module_name or "",
+        "project": doc.project,
+        "doc_updated_at": doc.doc_updated_at.isoformat() if doc.doc_updated_at else None,
+        "doc_created_at": doc.doc_created_at.isoformat() if doc.doc_created_at else None,
+        "status": doc.status,
+        "status_label": STATUS_LABELS.get(doc.status, doc.status),
+        "deprecation_note": doc.deprecation_note,
+        "replaced_by_id": doc.replaced_by_id,
+        "promoted_source_id": doc.promoted_source_id,
+        "linked_stories": doc.linked_stories or [],
+        "suspect_deprecated": bool(doc.suspect_deprecated),
+        "snippet": snippet or doc.excerpt,
+        "char_count": doc.char_count,
+        "has_image_notes": bool(doc.image_notes),
+        "reviewed_by": doc.reviewed_by,
+        "reviewed_at": doc.reviewed_at.isoformat() if doc.reviewed_at else None,
+        "imported_at": doc.imported_at.isoformat() if doc.imported_at else None,
+    }
+
+
+def archive_stats(db: Session, library_id: int) -> dict:
+    base = db.query(ArchiveDocument).filter(ArchiveDocument.library_id == library_id)
+    total = base.count()
+    status_rows = (
+        db.query(ArchiveDocument.status, func.count(ArchiveDocument.id))
+        .filter(ArchiveDocument.library_id == library_id)
+        .group_by(ArchiveDocument.status)
+        .all()
+    )
+    by_status = {s: 0 for s in ARCHIVE_STATUSES}
+    for st, cnt in status_rows:
+        by_status[st] = cnt
+    release_logs = base.filter(ArchiveDocument.is_release_log.is_(True)).count()
+    suspect = base.filter(ArchiveDocument.suspect_deprecated.is_(True)).count()
+    promoted = base.filter(ArchiveDocument.promoted_source_id.isnot(None)).count()
+    repos = [
+        {"name": name, "count": cnt}
+        for name, cnt in (
+            db.query(ArchiveDocument.repo, func.count(ArchiveDocument.id))
+            .filter(ArchiveDocument.library_id == library_id, ArchiveDocument.repo != "")
+            .group_by(ArchiveDocument.repo)
+            .order_by(desc(func.count(ArchiveDocument.id)))
+            .all()
+        )
+    ]
+    doc_types = [
+        {"name": name, "count": cnt}
+        for name, cnt in (
+            db.query(ArchiveDocument.doc_type, func.count(ArchiveDocument.id))
+            .filter(ArchiveDocument.library_id == library_id, ArchiveDocument.doc_type != "")
+            .group_by(ArchiveDocument.doc_type)
+            .order_by(desc(func.count(ArchiveDocument.id)))
+            .all()
+        )
+    ]
+    products = [
+        name for (name,) in (
+            db.query(ArchiveDocument.product)
+            .filter(ArchiveDocument.library_id == library_id, ArchiveDocument.product != "")
+            .distinct()
+            .order_by(ArchiveDocument.product)
+            .all()
+        )
+    ]
+    projects = [
+        name for (name,) in (
+            db.query(ArchiveDocument.project)
+            .filter(ArchiveDocument.library_id == library_id, ArchiveDocument.project != "")
+            .distinct()
+            .order_by(ArchiveDocument.project)
+            .all()
+        )
+    ]
+    products_set = {canonical_product(p) for p in products if p}
+    product_modules: dict[str, list[str]] = {}
+    product_groups: dict[str, list[str]] = {"标准产品": [], "定制": [], "其他": []}
+    for name, cat, _ in OFFICIAL_PRODUCT_CATALOG:
+        product_modules[name] = list(OFFICIAL_PRODUCT_MODULES.get(name, ()))
+        products_set.add(name)
+        product_groups.setdefault(cat, []).append(name)
+
+    mods = db.query(Module).filter_by(library_id=library_id).order_by(Module.sort, Module.id).all()
+    mod_by_id = {m.id: m for m in mods}
+    for m in mods:
+        if m.parent_id is None:
+            cp = canonical_product(m.name)
+            product_modules.setdefault(cp, list(OFFICIAL_PRODUCT_MODULES.get(cp, ())))
+            products_set.add(cp)
+        elif m.parent_id in mod_by_id and mod_by_id[m.parent_id].parent_id is None:
+            cp = canonical_product(mod_by_id[m.parent_id].name)
+            arr = product_modules.setdefault(cp, list(OFFICIAL_PRODUCT_MODULES.get(cp, ())))
+            if m.name not in arr:
+                arr.append(m.name)
+            products_set.add(cp)
+    return {
+        "total": total,
+        "by_status": by_status,
+        "release_logs": release_logs,
+        "suspect_deprecated": suspect,
+        "promoted": promoted,
+        "repos": repos,
+        "doc_types": doc_types,
+        "products": sorted(products_set),
+        "product_groups": product_groups,
+        "product_modules": dict(sorted(product_modules.items())),
+        "projects": projects,
+    }
+
+
+def search_archive(
+    db: Session,
+    *,
+    library_id: int = 1,
+    q: str = "",
+    repo: str = "",
+    doc_type: str = "",
+    product: str = "",
+    module_name: str = "",
+    project: str = "",
+    status: str = "",
+    include_deprecated: bool = False,
+    include_release_logs: bool = False,
+    only_suspect: bool = False,
+    only_linked: bool = False,
+    sort: str = "updated_desc",
+    boost_verified: bool = True,
+    page: int = 1,
+    size: int = 20,
+) -> dict:
+    terms = _split_terms(q)
+    query = db.query(ArchiveDocument).filter(ArchiveDocument.library_id == library_id)
+
+    if repo:
+        query = query.filter(ArchiveDocument.repo == repo)
+    if doc_type:
+        query = query.filter(ArchiveDocument.doc_type == doc_type)
+    if product:
+        p_terms = search_terms_for_product(product)
+        p_conds = []
+        for pt in p_terms:
+            ppat = f"%{pt}%"
+            p_conds.extend([
+                ArchiveDocument.product == pt,
+                ArchiveDocument.product.ilike(ppat),
+                ArchiveDocument.project.ilike(ppat),
+                ArchiveDocument.folder_path.ilike(ppat),
+                ArchiveDocument.title.ilike(ppat),
+            ])
+        query = query.filter(or_(*p_conds))
+    if module_name:
+        clean_mod = module_name.strip()
+        m_terms = search_terms_for_module(product, clean_mod)
+        m_conds = [ArchiveDocument.module_name == clean_mod]
+        for mt in m_terms:
+            mpat = f"%{mt}%"
+            m_conds.extend([
+                ArchiveDocument.module_name.ilike(mpat),
+                ArchiveDocument.folder_path.ilike(mpat),
+                ArchiveDocument.title.ilike(mpat),
+                ArchiveDocument.body_text.ilike(mpat),
+            ])
+        query = query.filter(or_(*m_conds))
+    if project:
+        query = query.filter(ArchiveDocument.project == project)
+    if status:
+        query = query.filter(ArchiveDocument.status == status)
+    elif not include_deprecated:
+        query = query.filter(ArchiveDocument.status != "deprecated")
+    if not include_release_logs and doc_type != "发版日志":
+        query = query.filter(ArchiveDocument.is_release_log.is_(False))
+    if only_suspect:
+        query = query.filter(ArchiveDocument.suspect_deprecated.is_(True))
+
+    for term in terms:
+        pattern = f"%{term}%"
+        query = query.filter(
+            or_(
+                ArchiveDocument.title.ilike(pattern),
+                ArchiveDocument.folder_path.ilike(pattern),
+                ArchiveDocument.product.ilike(pattern),
+                ArchiveDocument.project.ilike(pattern),
+                ArchiveDocument.slug.ilike(pattern),
+                ArchiveDocument.body_text.ilike(pattern),
+            )
+        )
+
+    if only_linked:
+        # Cross-dialect safe check for non-empty JSON list: evaluate on filtered ids
+        candidates = query.options(defer(ArchiveDocument.body_text)).all()
+        candidates = [d for d in candidates if d.linked_stories]
+        total = len(candidates)
+        if sort == "updated_asc":
+            candidates.sort(key=lambda d: (d.doc_updated_at is None, d.doc_updated_at or datetime.max.replace(tzinfo=timezone.utc), d.id))
+        else:
+            candidates.sort(
+                key=lambda d: (
+                    0 if (boost_verified and d.status == "verified") else 1,
+                    -(d.doc_updated_at.timestamp() if d.doc_updated_at else 0.0),
+                    -d.id,
+                )
+            )
+        page_docs = candidates[(page - 1) * size : page * size]
+        if terms and page_docs:
+            ids = [d.id for d in page_docs]
+            bodies = dict(db.query(ArchiveDocument.id, ArchiveDocument.body_text).filter(ArchiveDocument.id.in_(ids)).all())
+            items = [_summary(d, _make_snippet(bodies.get(d.id, ""), d.excerpt, terms)) for d in page_docs]
+        else:
+            items = [_summary(d) for d in page_docs]
+        return {"items": items, "total": total, "page": page, "size": size}
+
+    total = query.count()
+
+    order_cols = []
+    if boost_verified and sort != "updated_asc":
+        order_cols.append(case((ArchiveDocument.status == "verified", 0), else_=1))
+    if sort == "relevance" and terms:
+        # Boost title and folder hits above pure body hits
+        title_hit = case(
+            (or_(*[ArchiveDocument.title.ilike(f"%{t}%") for t in terms]), 0),
+            (or_(*[ArchiveDocument.folder_path.ilike(f"%{t}%") for t in terms]), 1),
+            else_=2,
+        )
+        order_cols.append(title_hit)
+    if sort == "updated_asc":
+        order_cols.append(case((ArchiveDocument.doc_updated_at.is_(None), 1), else_=0))
+        order_cols.append(asc(ArchiveDocument.doc_updated_at))
+        order_cols.append(asc(ArchiveDocument.id))
+    else:
+        order_cols.append(case((ArchiveDocument.doc_updated_at.is_(None), 1), else_=0))
+        order_cols.append(desc(ArchiveDocument.doc_updated_at))
+        order_cols.append(desc(ArchiveDocument.id))
+
+    page_query = query.order_by(*order_cols).offset((page - 1) * size).limit(size)
+    if not terms:
+        page_query = page_query.options(defer(ArchiveDocument.body_text))
+    docs = page_query.all()
+    items = [
+        _summary(d, _make_snippet(d.body_text, d.excerpt, terms) if terms else d.excerpt)
+        for d in docs
+    ]
+    return {"items": items, "total": total, "page": page, "size": size}
+
+
+def extract_local_images(doc: ArchiveDocument) -> list[dict]:
+    """提取正文中的本地相对图片引用并检查本地磁盘是否存在（不返回绝对磁盘路径）。"""
+    body = doc.body_text or ""
+    base_dir = Path(doc.local_path).parent.resolve() if doc.local_path else None
+    seen: set[str] = set()
+    out: list[dict] = []
+    for alt, raw in _MD_IMG_REF_RE.findall(body):
+        ref = raw.strip()
+        if not ref or ref in seen or ref.startswith(("http://", "https://", "data:")):
+            continue
+        seen.add(ref)
+        clean_ref = unquote(ref.split("#")[0].split("?")[0])
+        exists = False
+        if base_dir and Path(clean_ref).suffix.lower() in _ALLOWED_IMG_EXTS:
+            try:
+                cand = (base_dir / clean_ref).resolve()
+                cand.relative_to(base_dir)
+                exists = cand.is_file()
+            except (ValueError, OSError):
+                exists = False
+        out.append({"ref": ref, "alt": alt.strip()[:120], "exists": exists})
+    for raw in _HTML_IMG_REF_RE.findall(body):
+        ref = raw.strip()
+        if not ref or ref in seen or ref.startswith(("http://", "https://", "data:")):
+            continue
+        seen.add(ref)
+        clean_ref = unquote(ref.split("#")[0].split("?")[0])
+        exists = False
+        if base_dir and Path(clean_ref).suffix.lower() in _ALLOWED_IMG_EXTS:
+            try:
+                cand = (base_dir / clean_ref).resolve()
+                cand.relative_to(base_dir)
+                exists = cand.is_file()
+            except (ValueError, OSError):
+                exists = False
+        out.append({"ref": ref, "alt": "", "exists": exists})
+    return out
+
+
+def resolve_asset_path(db: Session, library_id: int, doc_id: int, ref: str) -> Path:
+    """安全解析归档文档的本地内嵌图片路径，严格限制在文档所在目录子树且仅允许图片后缀。"""
+    doc = db.query(ArchiveDocument).options(defer(ArchiveDocument.body_text)).filter_by(
+        library_id=library_id, id=doc_id
+    ).first()
+    if not doc or not doc.local_path:
+        raise HTTPException(404, "文档不存在或无本地图片资源")
+    clean = unquote((ref or "").split("#")[0].split("?")[0]).strip()
+    if not clean or clean.startswith(("/", "\\", "~")) or "\x00" in clean:
+        raise HTTPException(400, "非法图片路径")
+    if Path(clean).suffix.lower() not in _ALLOWED_IMG_EXTS:
+        raise HTTPException(403, "仅允许访问内嵌图片资源")
+    base_dir = Path(doc.local_path).parent.resolve()
+    try:
+        target = (base_dir / clean).resolve()
+        target.relative_to(base_dir)
+    except (ValueError, OSError):
+        raise HTTPException(403, "无权访问文档目录之外的文件") from None
+    if not target.is_file():
+        raise HTTPException(404, "本地图片文件不存在")
+    return target
+
+
+def _encode_image_data_url(path: Path) -> str:
+    with Image.open(path) as img:
+        view = ImageOps.exif_transpose(img).convert("RGB")
+        view.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+        buf = BytesIO()
+        view.save(buf, "JPEG", quality=88)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def parse_archive_images(db: Session, *, library_id: int, doc_id: int, actor: str, limit: int = 6) -> dict:
+    """按需对单篇归档文档的本地图片（流程图/原型标注图）做视觉解析并缓存到 image_notes。"""
+    doc = db.query(ArchiveDocument).filter_by(library_id=library_id, id=doc_id).first()
+    if not doc:
+        raise HTTPException(404, "找不到该历史文档")
+    imgs = [x for x in extract_local_images(doc) if x["exists"]]
+    if not imgs:
+        raise HTTPException(422, "当前文档未检测到可读取的本地内嵌图片")
+    picked = imgs[: max(1, min(10, limit))]
+    base_dir = Path(doc.local_path).parent.resolve()
+    title = doc.title
+    db.commit()  # release DB transaction before calling vision/OCR
+
+    client = llm.vision_client()
+    sections: list[str] = []
+    parsed_count = 0
+    for idx, item in enumerate(picked, 1):
+        clean_ref = unquote(item["ref"].split("#")[0].split("?")[0])
+        img_path = (base_dir / clean_ref).resolve()
+        note = ""
+        if client is not None and img_path.suffix.lower() != ".svg":
+            try:
+                data_url = _encode_image_data_url(img_path)
+                trace = f"archive-img-{doc_id}-{uuid4().hex[:8]}"
+                with gateway.track(actor, trace):
+                    resp = gateway.complete(
+                        client,
+                        "kasiqa.vision",
+                        citations=[f"archive:{doc_id}:img:{idx}"],
+                        temperature=0,
+                        max_tokens=900,
+                        messages=[
+                            {
+                                "role": "system",
+                                "content": (
+                                    "你是产品与测试文档图文解析助手。严格依据图片内容提炼信息，严禁编造。\n"
+                                    "- 若为流程图/状态机/泳道图：按角色和箭头流向输出清晰步骤、分支判断条件与异常流向；\n"
+                                    "- 若为 UI 原型/界面截图：列出页面区域、关键字段名、按钮名称、状态条件与红框批注；\n"
+                                    "- 简洁使用中文条目输出。"
+                                ),
+                            },
+                            {
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": f"文档标题：《{title}》，第 {idx} 张图片（说明：{item['alt'] or '无'}），请提炼关键业务与交互规则："},
+                                    {"type": "image_url", "image_url": {"url": data_url}},
+                                ],
+                            },
+                        ],
+                    )
+                note = (resp.choices[0].message.content or "").strip()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Archive vision parse fallback to OCR (%s): %s", img_path.name, exc)
+        if not note and img_path.suffix.lower() != ".svg":
+            try:
+                note = (doc_parser.ocr_image(str(img_path)) or "").strip()[:2000]
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Archive OCR failed (%s): %s", img_path.name, exc)
+        if note:
+            parsed_count += 1
+            label = item["alt"] or img_path.name
+            sections.append(f"### [图片 {idx}] {label}\n{note}")
+
+    if not sections:
+        raise HTTPException(502, "未能从图片中提取到有效文字或规则（请检查视觉模型或本地 OCR 配置）")
+
+    combined = "\n\n".join(sections)
+    doc = db.query(ArchiveDocument).filter_by(library_id=library_id, id=doc_id).first()
+    if not doc:
+        raise HTTPException(404, "找不到该历史文档")
+    doc.image_notes = combined
+    record(db, actor, "历史文档视觉解析图片", f"#{doc.id} · {doc.title[:48]}", f"解析 {parsed_count}/{len(picked)} 张图片")
+    db.commit()
+    return get_archive_doc(db, library_id, doc.id)
+
+
+def get_archive_doc(db: Session, library_id: int, doc_id: int) -> dict:
+    doc = db.query(ArchiveDocument).filter_by(library_id=library_id, id=doc_id).first()
+    if not doc:
+        raise HTTPException(404, "找不到该历史文档")
+    data = _summary(doc)
+    data["body_text"] = doc.body_text
+    data["image_notes"] = doc.image_notes or ""
+    data["local_images"] = extract_local_images(doc)
+    data["local_path"] = doc.local_path
+    data["replaced_by"] = None
+    if doc.replaced_by_id:
+        rep = db.query(ArchiveDocument).options(defer(ArchiveDocument.body_text)).filter_by(
+            library_id=library_id, id=doc.replaced_by_id
+        ).first()
+        if rep:
+            data["replaced_by"] = {
+                "id": rep.id,
+                "title": rep.title,
+                "status": rep.status,
+                "doc_updated_at": rep.doc_updated_at.isoformat() if rep.doc_updated_at else None,
+            }
+    data["promoted_source"] = None
+    if doc.promoted_source_id:
+        src = db.get(EnterpriseSource, doc.promoted_source_id)
+        if src:
+            data["promoted_source"] = {
+                "id": src.id,
+                "title": src.title,
+                "status": src.status,
+                "revision": src.revision,
+                "allow_ai": src.allow_ai,
+                "allow_product": src.allow_product,
+                "folder": src.folder,
+            }
+    return data
+
+
+def create_archive_doc(
+    db: Session,
+    *,
+    library_id: int,
+    actor: str,
+    title: str,
+    body_text: str,
+    source_type: str = "manual",
+    repo: str = "人工补录",
+    doc_type: str = "PRD",
+    folder_path: str = "",
+    url: str = "",
+    product: str = "",
+    module_name: str = "",
+    project: str = "",
+    doc_updated_at: str = "",
+    status: str = "unverified",
+    deprecation_note: str = "",
+) -> dict:
+    if not db.get(Library, library_id):
+        raise HTTPException(404, "资料库不存在")
+    if status not in ARCHIVE_STATUSES:
+        raise HTTPException(422, "不支持的纯化状态")
+    clean_body = (body_text or "").replace("\x00", "").strip()
+    if not clean_body:
+        raise HTTPException(422, "文档正文不能为空")
+    parsed_dt = _parse_iso(doc_updated_at) or _utc_now()
+    digest = hashlib.sha256((title.strip() + "\n" + clean_body).encode("utf-8")).hexdigest()
+    slug = ""
+    if url:
+        m = _YUQUE_URL_RE.search(url)
+        if m:
+            slug = m.group(3)
+    source_key = f"manual:{uuid4().hex}"
+    clean_prod = canonical_product(product) if product.strip() else ""
+    clean_mod = (module_name or "").strip() or infer_module_for_doc(clean_prod, folder_path, title, clean_body[:260])
+    doc = ArchiveDocument(
+        library_id=library_id,
+        source_key=source_key,
+        source_type=source_type if source_type in ("yuque", "feishu", "manual") else "manual",
+        repo=repo.strip() or "人工补录",
+        doc_type=doc_type.strip() or "PRD",
+        is_release_log=(doc_type.strip() == "发版日志"),
+        title=title.strip()[:512],
+        folder_path=folder_path.strip()[:512],
+        slug=slug[:128],
+        url=url.strip()[:1024],
+        product=clean_prod[:128],
+        module_name=clean_mod[:128],
+        project=project.strip()[:128],
+        doc_updated_at=parsed_dt,
+        doc_created_at=parsed_dt,
+        status=status,
+        deprecation_note=deprecation_note.strip(),
+        body_text=clean_body,
+        excerpt=_clean_excerpt(clean_body, 280),
+        char_count=len(clean_body),
+        content_hash=digest,
+        reviewed_by=actor if status != "unverified" else "",
+        reviewed_at=_utc_now() if status != "unverified" else None,
+        imported_at=_utc_now(),
+    )
+    db.add(doc)
+    db.flush()
+    record(db, actor, "历史文档补录", f"#{doc.id} · {doc.title[:48]}", f"{doc.source_type} / {STATUS_LABELS.get(status, status)}")
+    db.commit()
+    return get_archive_doc(db, library_id, doc.id)
+
+
+def update_status(
+    db: Session,
+    *,
+    library_id: int,
+    doc_id: int,
+    actor: str,
+    status: str,
+    deprecation_note: str | None = None,
+    replaced_by_id: int | None = None,
+    clear_replaced_by: bool = False,
+    product: str | None = None,
+    module_name: str | None = None,
+    project: str | None = None,
+    doc_type: str | None = None,
+) -> dict:
+    if status not in ARCHIVE_STATUSES:
+        raise HTTPException(422, "不支持的纯化状态")
+    doc = db.query(ArchiveDocument).filter_by(library_id=library_id, id=doc_id).first()
+    if not doc:
+        raise HTTPException(404, "找不到该历史文档")
+    if replaced_by_id is not None:
+        if replaced_by_id == doc.id:
+            raise HTTPException(422, "替代文档不能指向文档自身")
+        target = db.query(ArchiveDocument.id).filter_by(library_id=library_id, id=replaced_by_id).first()
+        if not target:
+            raise HTTPException(404, "指定的替代文档不存在")
+        doc.replaced_by_id = replaced_by_id
+    elif clear_replaced_by:
+        doc.replaced_by_id = None
+
+    old_status = doc.status
+    doc.status = status
+    if deprecation_note is not None:
+        doc.deprecation_note = deprecation_note.strip()
+    if status == "verified":
+        doc.suspect_deprecated = False
+    if product is not None:
+        doc.product = canonical_product(product)[:128] if product.strip() else ""
+    if module_name is not None:
+        doc.module_name = module_name.strip()[:128]
+    if project is not None:
+        doc.project = project.strip()[:128]
+    if doc_type is not None and doc_type.strip():
+        doc.doc_type = doc_type.strip()[:32]
+        doc.is_release_log = (doc.doc_type == "发版日志")
+    doc.reviewed_by = actor
+    doc.reviewed_at = _utc_now()
+    record(
+        db,
+        actor,
+        "历史文档纯化标定",
+        f"#{doc.id} · {doc.title[:48]}",
+        f"{STATUS_LABELS.get(old_status, old_status)} → {STATUS_LABELS.get(status, status)}",
+    )
+    db.commit()
+    return get_archive_doc(db, library_id, doc.id)
+
+
+def promote_to_enterprise(
+    db: Session,
+    *,
+    library_id: int,
+    doc_id: int,
+    actor: str,
+    folder: str,
+    product: str = "",
+    module: str = "",
+    project: str = "",
+    version: str = "",
+    domain: str = "",
+    knowledge_type: str = "PRD",
+    allow_ai: bool = True,
+    allow_product: bool = False,
+    team_confirmed: bool = False,
+) -> dict:
+    if not team_confirmed:
+        raise HTTPException(422, "需确认该文档正文可在团队权威知识库共享")
+    if allow_product and not allow_ai:
+        raise HTTPException(422, "产品助手引用需同时允许模型使用")
+    if not (folder or "").strip():
+        raise HTTPException(422, "请填写权威知识库目录名称")
+    doc = db.query(ArchiveDocument).filter_by(library_id=library_id, id=doc_id).first()
+    if not doc:
+        raise HTTPException(404, "找不到该历史文档")
+    if doc.status == "deprecated":
+        raise HTTPException(409, "已废弃文档不能晋升至权威知识库，请先确认其为现行有效")
+
+    canonical = ""
+    if doc.url:
+        try:
+            canonical = ek.canonical_url(doc.url)
+        except ValueError:
+            canonical = ""
+    if not canonical:
+        canonical = f"https://www.yuque.com/archive/doc/{doc.id}"
+
+    src_kind = "feishu" if doc.source_type == "feishu" else "yuque"
+    source = None
+    if doc.promoted_source_id:
+        source = db.get(EnterpriseSource, doc.promoted_source_id)
+    if source is None:
+        source = db.query(EnterpriseSource).filter_by(library_id=library_id, url=canonical).first()
+    if source is None:
+        source = EnterpriseSource(
+            library_id=library_id,
+            source=src_kind,
+            url=canonical,
+            folder=folder.strip()[:128],
+            product=(product or doc.product).strip()[:128],
+            module=module.strip()[:128],
+            project=(project or doc.project).strip()[:128],
+            version=version.strip()[:128],
+            domain=domain.strip()[:128],
+            knowledge_type=(knowledge_type or doc.doc_type or "PRD").strip()[:128],
+            allow_ai=allow_ai,
+            allow_product=allow_product,
+            status="pending",
+            updated_by=actor,
+            checked_at=_utc_now(),
+        )
+    else:
+        source.folder = folder.strip()[:128]
+        source.product = (product or doc.product).strip()[:128]
+        source.module = module.strip()[:128]
+        source.project = (project or doc.project).strip()[:128]
+        source.version = version.strip()[:128]
+        source.domain = domain.strip()[:128]
+        source.knowledge_type = (knowledge_type or doc.doc_type or "PRD").strip()[:128]
+        source.allow_ai = allow_ai
+        source.allow_product = allow_product
+
+    source.space_id = bind_space(db, library_id).id
+    promoted_body = doc.body_text
+    if doc.image_notes:
+        promoted_body = f"{promoted_body}\n\n## 图片与流程图解析补充\n\n{doc.image_notes}"
+    if doc.status == "partial_deprecated" and doc.deprecation_note:
+        promoted_body = f"【部分废弃批注】{doc.deprecation_note}\n\n{promoted_body}"
+
+    result = ek.promote_text(db, source, doc.title, promoted_body, actor)
+    if doc.status == "unverified":
+        doc.status = "verified"
+    doc.suspect_deprecated = False
+    doc.promoted_source_id = source.id
+    doc.reviewed_by = actor
+    doc.reviewed_at = _utc_now()
+    record(
+        db,
+        actor,
+        "历史文档晋升权威库",
+        f"归档 #{doc.id} → 权威 #{source.id}",
+        f"{result} · allow_ai={allow_ai} · allow_product={allow_product}",
+    )
+    db.commit()
+    return {
+        "result": result,
+        "document": get_archive_doc(db, library_id, doc.id),
+        "source": {
+            "id": source.id,
+            "title": source.title,
+            "status": source.status,
+            "revision": source.revision,
+            "parts": source.parts,
+            "allow_ai": source.allow_ai,
+            "allow_product": source.allow_product,
+            "folder": source.folder,
+        },
+    }
+
+
+def analyze_archive_docs(
+    db: Session,
+    *,
+    library_id: int,
+    actor: str,
+    doc_ids: list[int],
+    mode: str = "compare",
+    question: str = "",
+) -> dict:
+    unique_ids = list(dict.fromkeys(doc_ids))
+    if not unique_ids or len(unique_ids) > 5:
+        raise HTTPException(422, "请人工勾选 1 至 5 篇历史文档再送入 AI 分析")
+    docs = (
+        db.query(ArchiveDocument)
+        .filter(ArchiveDocument.library_id == library_id, ArchiveDocument.id.in_(unique_ids))
+        .all()
+    )
+    if len(docs) != len(unique_ids):
+        raise HTTPException(404, "部分勾选的文档不存在或不属于当前资料库")
+
+    # Sort chronologically (oldest → newest) so version evolution is explicit.
+    docs.sort(
+        key=lambda d: (
+            d.doc_updated_at is None,
+            d.doc_updated_at or datetime.max.replace(tzinfo=timezone.utc),
+            d.id,
+        )
+    )
+
+    per_doc_budget = min(12000, max(4000, 36000 // len(docs)))
+    warnings: list[str] = []
+    blocks: list[str] = []
+    doc_meta: list[dict] = []
+
+    for idx, doc in enumerate(docs, 1):
+        updated = doc.doc_updated_at.strftime("%Y-%m-%d %H:%M") if doc.doc_updated_at else "时间未知"
+        status_label = STATUS_LABELS.get(doc.status, doc.status)
+        header_lines = [
+            f"=== [文档{idx}] {doc.title} ===",
+            f"文档ID: #{doc.id} | 来源库: {doc.repo} | 目录: {doc.folder_path or '根目录'} | 类型: {doc.doc_type}",
+            f"产品: {doc.product or '未标注'} | 项目: {doc.project or '标准/未标注'} | 真实更新时间: {updated} | 纯化状态: {status_label}",
+        ]
+        if doc.linked_stories:
+            stories_str = "、".join(f"#{s.get('id')}({s.get('status_label') or s.get('status') or ''})" for s in doc.linked_stories[:5])
+            header_lines.append(f"关联禅道需求: {stories_str}")
+        if doc.status == "partial_deprecated":
+            note = doc.deprecation_note or "该文档存在部分已废弃条款，请结合更新的文档谨慎判断"
+            header_lines.append(f"【重要废弃批注 — 请忽略已废弃部分】{note}")
+            warnings.append(f"[文档{idx}]《{doc.title}》标记为部分废弃，已自动注入废弃批注")
+        elif doc.status == "deprecated":
+            note = doc.deprecation_note or "该文档已整体废弃"
+            header_lines.append(f"【警告：该文档已标记为已废弃，仅作历史演进参照，不可当作现行口径】{note}")
+            warnings.append(f"[文档{idx}]《{doc.title}》已标记废弃，仅用于历史演进对比")
+
+        body = (doc.body_text or "").strip()
+        if doc.image_notes:
+            body = body + "\n\n【本文图片/流程图解析补充】\n" + doc.image_notes.strip()
+        truncated = len(body) > per_doc_budget
+        if truncated:
+            body = body[:per_doc_budget] + "\n\n[...正文过长，后续内容已截断...]"
+            warnings.append(f"[文档{idx}]《{doc.title}》正文超过 {per_doc_budget} 字，已按预算截断")
+        blocks.append("\n".join(header_lines) + "\n\n" + body)
+        doc_meta.append({
+            "index": idx,
+            "id": doc.id,
+            "title": doc.title,
+            "doc_updated_at": doc.doc_updated_at.isoformat() if doc.doc_updated_at else None,
+            "status": doc.status,
+            "status_label": status_label,
+            "deprecation_note": doc.deprecation_note,
+            "truncated": truncated,
+        })
+
+    if mode == "summarize":
+        task_instruction = (
+            "请提炼所选文档的核心业务规则、适用范围（标准产品 vs 定制项目）、关键边界条件与约束，"
+            "按条目清晰输出，并在每条结论后用 [文档N] 标注出处。"
+        )
+    elif mode == "qa" and question.strip():
+        task_instruction = (
+            f"请严格基于以下人工挑选的历史文档回答用户问题：{question.strip()}\n"
+            "若多篇文档存在口径变化或冲突，按真实更新时间从早到晚指出演进差异，严禁脑补文档未提及的规则，并在结论后用 [文档N] 标注出处。"
+        )
+    else:
+        task_instruction = (
+            "以下是按真实更新时间从早到晚排列的多篇历史文档。请输出：\n"
+            "1. **版本演进与口径差异对照**：列出哪些规则被新增、修改、放宽/收紧或废弃（标注 [文档N] 及更新时间）；\n"
+            "2. **疑似冲突与待核验点**：指出文档间互相矛盾或未交代清楚的边界；\n"
+            "3. **纯化标定建议**：建议哪篇可标为「现行有效」、哪篇适合标为「部分废弃」或「已废弃」以及建议填写的废弃批注。"
+        )
+        if question.strip():
+            task_instruction += f"\n\n用户补充关注点：{question.strip()}"
+
+    system_prompt = (
+        "你是 AnTank 资深产品与测试知识分析助手。用户正在对历史文档做人工核验与纯化。\n"
+        "硬性原则：\n"
+        "1. 严格以提供的文档内容为依据，每个结论必须用 [文档1]..[文档N] 标注来源；\n"
+        "2. 若某文档带有【重要废弃批注】，必须严格忽略其中指明的已废弃条款；若标记为【已废弃】，只能作为历史对照，不能当作现行规则；\n"
+        "3. 多篇文档按真实更新时间从早到晚排列，若存在冲突请明确指出时间先后与差异，不要擅自合并抹平。"
+    )
+    user_prompt = task_instruction + "\n\n" + "\n\n".join(blocks)
+
+    record(
+        db,
+        actor,
+        "历史文档人工喂AI分析",
+        ",".join(f"#{d.id}" for d in docs),
+        f"mode={mode} · {len(docs)} 篇",
+    )
+    db.commit()  # release DB transaction before calling LLM
+
+    client = llm.chat_client()
+    if client is None:
+        raise HTTPException(503, "当前未配置可用对话模型，请先在「平台管理 → 模型设置」检查配置")
+
+    trace = f"archive-{uuid4().hex[:12]}"
+    try:
+        with gateway.track(actor, trace):
+            response = gateway.complete(
+                client,
+                "kasiqa.analyze",
+                citations=[f"archive:{d.id}" for d in docs],
+                temperature=0.1,
+                max_tokens=2000,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            )
+        answer = (response.choices[0].message.content or "").strip()
+    except Exception as exc:
+        log.warning("Archive AI analysis failed: %s", exc)
+        raise HTTPException(502, f"AI 分析调用失败：{exc}") from None
+
+    return {
+        "mode": mode,
+        "question": question.strip(),
+        "answer": answer,
+        "docs": doc_meta,
+        "warnings": warnings,
+    }
+
+
+def _load_zentao_slug_map(zentao_json_paths: list[Path]) -> dict[str, list[dict]]:
+    slug_map: dict[str, list[dict]] = {}
+    for path in zentao_json_paths:
+        if not path.exists():
+            continue
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        for row in rows:
+            story_brief = {
+                "id": str(row.get("id") or ""),
+                "title": str(row.get("title") or "")[:120],
+                "year": str(row.get("year_project") or ""),
+                "product": str(row.get("product_name") or ""),
+                "status": str(row.get("status") or ""),
+                "status_label": str(row.get("status_label") or ""),
+                "closed_reason": str(row.get("closed_reason") or ""),
+                "url": str(row.get("url") or ""),
+            }
+            for link in row.get("yuque_links") or []:
+                m = _YUQUE_URL_RE.search(link or "")
+                if not m:
+                    continue
+                slug = m.group(3)
+                items = slug_map.setdefault(slug, [])
+                if not any(x["id"] == story_brief["id"] for x in items):
+                    items.append(story_brief)
+    return slug_map
+
+
+def import_local_yuque(
+    db: Session,
+    *,
+    library_id: int,
+    root_dir: Path,
+    zentao_json_paths: list[Path] | None = None,
+    actor: str = "admin",
+) -> dict:
+    """幂等导入本地语雀目录（优先读取 progress.json 真实 contentUpdatedAt），绝不覆盖人工纯化状态。"""
+    if not root_dir.exists() or not root_dir.is_dir():
+        raise ValueError(f"语雀根目录不存在：{root_dir}")
+    slug_stories = _load_zentao_slug_map(zentao_json_paths or [])
+    existing_map = {
+        row.source_key: row
+        for row in db.query(ArchiveDocument).filter_by(library_id=library_id).all()
+    }
+    now = _utc_now()
+    stats = {"imported": 0, "updated": 0, "unchanged": 0, "skipped": 0, "linked_docs": 0, "suspect_deprecated": 0}
+
+    for repo_dir in sorted(p for p in root_dir.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name != "禅道"):
+        repo = repo_dir.name
+        progress_file = repo_dir / "progress.json"
+        meta_by_rel: dict[str, dict] = {}
+        if progress_file.exists():
+            try:
+                raw_progress = json.loads(progress_file.read_text(encoding="utf-8"))
+                entries = raw_progress if isinstance(raw_progress, list) else list(raw_progress.values())
+                for item in entries:
+                    if not isinstance(item, dict):
+                        continue
+                    rel = (item.get("path") or "").lstrip("/")
+                    if rel:
+                        meta_by_rel[rel] = item
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Failed reading %s: %s", progress_file, exc)
+
+        for md_file in sorted(repo_dir.rglob("*.md")):
+            rel = md_file.relative_to(repo_dir).as_posix()
+            if md_file.name.lower() == "index.md" and rel not in meta_by_rel:
+                # Skip Yuque exporter auto-generated directory table-of-contents files
+                stats["skipped"] += 1
+                continue
+            meta = meta_by_rel.get(rel) or {}
+            toc = meta.get("toc") if isinstance(meta.get("toc"), dict) else {}
+            try:
+                body = md_file.read_text(encoding="utf-8", errors="ignore").replace("\x00", "")
+            except OSError:
+                stats["skipped"] += 1
+                continue
+
+            path_titles = meta.get("pathTitleList") if isinstance(meta.get("pathTitleList"), list) else []
+            title = (toc.get("title") or (path_titles[-1] if path_titles else "") or md_file.stem).strip()[:512]
+            folder_parts = path_titles[:-1] if len(path_titles) > 1 else list(md_file.relative_to(repo_dir).parts[:-1])
+            folder_path = " / ".join(str(x).strip() for x in folder_parts if str(x).strip())[:512]
+            slug = str(toc.get("url") or "").strip()[:128]
+            doc_updated_at = (
+                _parse_iso(meta.get("contentUpdatedAt"))
+                or _parse_iso(meta.get("publishedAt"))
+                or datetime.fromtimestamp(md_file.stat().st_mtime, tz=timezone.utc)
+            )
+            doc_created_at = _parse_iso(meta.get("createAt")) or _parse_iso(meta.get("firstPublishedAt"))
+
+            doc_type, is_release_log, product, project = _infer_doc_meta(repo, folder_path, title)
+            stories = slug_stories.get(slug, []) if slug else []
+            suspect = False
+            if stories:
+                stats["linked_docs"] += 1
+                cancelled_reasons = {"cancel", "willnotdo", "duplicate"}
+                if all((s.get("closed_reason") or "").lower() in cancelled_reasons for s in stories):
+                    suspect = True
+                    stats["suspect_deprecated"] += 1
+                # Inherit Zentao product if inferred product is blank
+                if not product:
+                    first_prod = next((s.get("product") or "" for s in stories if s.get("product")), "")
+                    if first_prod.startswith("【标准产品】"):
+                        product = first_prod.removeprefix("【标准产品】").strip()[:128]
+                    elif first_prod.startswith("【定制】") and not project:
+                        project = first_prod.removeprefix("【定制】").strip()[:128]
+
+            digest = hashlib.sha256((title + "\n" + body).encode("utf-8")).hexdigest()
+            source_key = f"yuque:{repo}:{rel}"[:256]
+            excerpt = _clean_excerpt(body, 280)
+            row = existing_map.get(source_key)
+
+            if row is None:
+                row = ArchiveDocument(
+                    library_id=library_id,
+                    source_key=source_key,
+                    source_type="yuque",
+                    repo=repo[:128],
+                    doc_type=doc_type,
+                    is_release_log=is_release_log,
+                    title=title,
+                    folder_path=folder_path,
+                    slug=slug,
+                    url="",
+                    local_path=str(md_file)[:1024],
+                    product=product[:128],
+                    project=project[:128],
+                    doc_updated_at=doc_updated_at,
+                    doc_created_at=doc_created_at,
+                    status="unverified",
+                    deprecation_note="",
+                    linked_stories=stories,
+                    suspect_deprecated=suspect,
+                    body_text=body,
+                    excerpt=excerpt,
+                    char_count=len(body),
+                    content_hash=digest,
+                    imported_at=now,
+                )
+                db.add(row)
+                existing_map[source_key] = row
+                stats["imported"] += 1
+            else:
+                changed = (
+                    row.content_hash != digest
+                    or row.slug != slug
+                    or not _same_dt(row.doc_updated_at, doc_updated_at)
+                    or (row.linked_stories or []) != stories
+                    or row.folder_path != folder_path
+                )
+                if changed:
+                    row.title = title
+                    row.folder_path = folder_path
+                    row.slug = slug
+                    row.local_path = str(md_file)[:1024]
+                    row.doc_updated_at = doc_updated_at
+                    row.doc_created_at = doc_created_at
+                    row.body_text = body
+                    row.excerpt = excerpt
+                    row.char_count = len(body)
+                    row.content_hash = digest
+                    row.linked_stories = stories
+                    # Preserve human purification decisions!
+                    if row.status == "unverified":
+                        row.suspect_deprecated = suspect
+                    if not row.product and product:
+                        row.product = product[:128]
+                    if not row.project and project:
+                        row.project = project[:128]
+                    row.imported_at = now
+                    stats["updated"] += 1
+                else:
+                    stats["unchanged"] += 1
+
+        db.flush()
+
+    record(
+        db,
+        actor,
+        "导入本地语雀归档",
+        str(root_dir.name),
+        f"新增 {stats['imported']} / 更新 {stats['updated']} / 无变化 {stats['unchanged']} / 禅道命中 {stats['linked_docs']}",
+    )
+    db.commit()
+    return stats

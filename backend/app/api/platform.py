@@ -197,10 +197,28 @@ def rename_worker(worker_id: str, body: WorkerProfile, user: User = Depends(curr
 
 @router.get("/requirement-pool")
 def requirement_pool(library_id: int = Query(1, ge=1), q: str = Query("", max_length=512),
-                     status: str = "", analysis: str = "", page: int = Query(1, ge=1),
+                     status: str = "", analysis: str = "", kind: str = "",
+                     project: str = "", product: str = "",
+                     page: int = Query(1, ge=1),
                      size: int = Query(15, ge=1, le=100), user: User = Depends(require_qa),
                      db: Session = Depends(get_db)):
-    return pool.page_of(db, user.username, library_id, q, status, analysis, page, size)
+    return pool.page_of(db, user.username, library_id, q, status, analysis, page, size,
+                        kind=kind, project=project, product=product)
+
+
+class RequirementBatchImport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    library_id: int = Field(1, ge=1)
+    items: list[dict] = Field(min_length=1, max_length=5000)
+
+
+@router.post("/requirement-pool/import")
+def import_requirements(body: RequirementBatchImport, user: User = Depends(require_admin),
+                        db: Session = Depends(get_db)):
+    from ..models import Library
+    if not db.get(Library, body.library_id):
+        raise HTTPException(404, "资料库不存在")
+    return pool.import_zentao_records(db, body.library_id, body.items, actor=user.username)
 
 
 @router.get("/requirement-pool/detail")

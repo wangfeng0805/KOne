@@ -3,22 +3,44 @@ window.EnterpriseKnowledge = {
   name: 'EnterpriseKnowledge',
   props: {
     api: { type: Function, required: true }, libraryId: { type: Number, default: 1 },
-    project: { type: String, default: '' }, query: { type: String, default: '' },
+    project: { type: String, default: '' }, product: { type: String, default: '' },
+    moduleName: { type: String, default: '' }, query: { type: String, default: '' },
     kind: { type: String, default: 'all' }, searching: Boolean,
   },
   setup(props) {
     const { ref, reactive, computed, watch, onMounted } = Vue;
     const { ElMessage, ElMessageBox } = ElementPlus;
     const base = '/api/enterprise';
-    const labels = {product:'产品', project:'项目', version:'版本'};
+    const labels = {product:'产品', module:'模块', project:'项目', version:'版本'};
     const extended = Boolean(window.PlatformPanel);
     if (extended) Object.assign(labels,{domain:'业务领域',knowledge_type:'知识类型'});
     const outcomes = {imported:'已导入', updated:'已更新', unchanged:'无变化', skipped:'已跳过',
       failed:'需重试', revoked:'已撤回', active:'有效'};
     const names = {yuque:'语雀', feishu:'飞书'};
-    const directory = reactive({can_manage:false, options:{}, active:0, items:[]});
-    const scope = reactive({product:'', project:props.project, version:''});
+    const directory = reactive({can_manage:false, options:{}, catalog:{}, active:0, items:[]});
+    const scope = reactive({product:props.product || '', module:props.moduleName || '', project:props.project, version:''});
     const q = ref(props.query), hits = ref([]), ran = ref(false), busy = ref(false), error = ref('');
+    const showFilters = ref(false);
+    const activeScopeCount = computed(() => Object.keys(labels).filter(k => Boolean(scope[k])).length);
+    const fieldOptions = computed(() => {
+      const cat = directory.catalog || {};
+      const prodNames = [...new Set([...Object.keys(cat), ...(directory.options?.product || [])])].sort();
+      const modNames = scope.product
+        ? [...new Set([...(cat[scope.product] || []), ...(directory.options?.module || [])])].sort()
+        : [...new Set([...Object.values(cat).flat(), ...(directory.options?.module || [])])].sort();
+      return {
+        ...(directory.options || {}),
+        product: prodNames,
+        module: modNames,
+      };
+    });
+    function onScopeChange(key) {
+      if (key === 'product' && scope.module) {
+        const allowed = directory.catalog?.[scope.product] || [];
+        if (scope.product && allowed.length && !allowed.includes(scope.module)) scope.module = '';
+      }
+      if (q.value.trim()) lookup();
+    }
     const open = ref(false), tab = ref('list'), folder = ref(''), history = ref([]), selected = ref(null);
     const form = reactive({folder:'', project:'', product:'', module:'', version:'', urls:'',
       team_confirmed:false, allow_ai:false, domain:'', knowledge_type:'PRD', allow_product:false});
@@ -151,11 +173,20 @@ window.EnterpriseKnowledge = {
     watch(scope, invalidate);
     watch(q, invalidate, {flush:'sync'});
     watch(() => props.project, value => { scope.project = value; });
+    watch(() => props.product, value => {
+      scope.product = value || '';
+      if (q.value.trim()) lookup();
+    });
+    watch(() => props.moduleName, value => {
+      scope.module = value || '';
+      if (q.value.trim()) lookup();
+    });
     watch(() => props.libraryId, () => {
       invalidate(); open.value = false; folder.value = '';
-      Object.assign(directory, {can_manage:false,items:[],active:0,options:{}});
+      Object.assign(directory, {can_manage:false,items:[],active:0,options:{},catalog:{}});
       reload();
     });
+    watch(() => props.query, value => { q.value = (value || '').slice(0, 2000); });
     watch(() => props.searching, value => {
       if (!value) return;
       invalidate();
@@ -164,34 +195,39 @@ window.EnterpriseKnowledge = {
       }
     });
     onMounted(reload);
-    return {grant, extended, labels, outcomes, names, directory, scope, q, hits, ran, busy, error, open, tab, folder, history,
+    return {grant, extended, labels, outcomes, names, directory, scope, fieldOptions, onScopeChange, q, hits, ran, busy, error, showFilters, activeScopeCount, open, tab, folder, history,
       selected, form, syncing, progress, results, regrant, folders, rows, eligible, links, canSearch, time,
       describe, reload, lookup, prepare, inspect, revoke, runSync, manage};
   },
   template: `
     <section class="ek-panel" aria-label="AnTank 企业知识服务" @paste.stop>
       <header class="ek-line">
-        <strong>产品知识库</strong>
-        <span class="ek-muted">AnTank 企业知识服务 · {{ directory.active }} 份有效文档</span>
+        <strong>AI知识库</strong>
+        <span class="ek-muted">小卡与产品问答自动查证 · {{ directory.active }} 份已入库文档<template v-if="!directory.active">（在下方点「进入AI知识库」或产品/模块内点「同步至AI知识库」加入）</template></span>
+        <el-tag v-if="ran && hits.length" size="small" type="success">命中 {{ hits.length }} 条</el-tag>
+        <span v-else-if="ran && !hits.length" class="ek-muted" role="status">· 无匹配规则</span>
         <span class="spacer"></span>
+        <el-button size="small" plain @click="showFilters = !showFilters">
+          {{ showFilters ? '收起范围' : (activeScopeCount ? '适用范围 (' + activeScopeCount + ')' : '适用范围') }}
+        </el-button>
         <el-button v-if="directory.can_manage" size="small" type="primary" plain @click="manage">
           {{ syncing ? progress : '管理语雀与飞书文档' }}
         </el-button>
       </header>
-      <div class="ek-line ek-search">
-        <el-input v-model="q" maxlength="2000" clearable placeholder="查产品规则、报表编号或业务场景"
-          aria-label="产品知识检索" @keydown.enter="$enter($event, () => canSearch && lookup())"/>
-        <el-button :loading="busy" :disabled="!canSearch" @click="lookup">查规则</el-button>
+      <div v-if="showFilters" class="ek-scope-box">
+        <div class="ek-fields">
+          <el-select v-for="(label,key) in labels" :key="key" v-model="scope[key]" size="small" :aria-label="'资料' + label"
+            :placeholder="label + ' · 通用'" clearable filterable @change="onScopeChange(key)">
+            <el-option v-for="name in fieldOptions[key]" :key="name" :value="name" :label="name"/>
+          </el-select>
+        </div>
+        <div class="ek-line" style="margin-top:8px">
+          <span class="ek-muted">未指定的范围只查通用资料；指定项目或版本后同时查该范围的专用资料。使用上方搜索框检索。</span>
+          <span class="spacer"></span>
+          <el-button size="small" :loading="busy" :disabled="!canSearch" @click="lookup">按范围重查</el-button>
+        </div>
       </div>
-      <div class="ek-fields">
-        <el-select v-for="(label,key) in labels" :key="key" v-model="scope[key]" :aria-label="'资料' + label"
-          :placeholder="label + ' · 通用'" clearable filterable>
-          <el-option v-for="name in directory.options[key]" :key="name" :value="name" :label="name"/>
-        </el-select>
-      </div>
-      <p class="ek-muted">未指定的范围只查通用资料。指定项目或版本后同时查该范围的专用资料。</p>
       <p v-if="error" class="ek-warning">{{ error }}</p>
-      <p v-if="ran && !hits.length" class="ek-muted" role="status">当前范围没有匹配的产品规则。</p>
       <article v-for="hit in hits" :key="hit.id" class="ek-row">
         <div class="ek-line">
           <el-tag size="small">{{ names[hit.source] }}</el-tag>
@@ -202,7 +238,7 @@ window.EnterpriseKnowledge = {
         <p class="ek-text">{{ hit.text }}</p>
         <small class="ek-muted">{{ hit.folder }} · {{ describe(hit) }} · {{ time(hit.checked_at) }} 同步</small>
       </article>
-      <el-drawer v-model="open" title="产品知识库 · 文档管理" class="ek-drawer" append-to-body size="min(740px, 100vw)">
+      <el-drawer v-model="open" title="AI知识库 · 文档管理" class="ek-drawer" append-to-body size="min(740px, 100vw)">
         <div class="ek-body" @paste.stop>
           <div class="ek-line">
             <el-button :type="tab==='list'?'primary':''" :disabled="syncing" @click="tab='list';reload()">文档目录</el-button>

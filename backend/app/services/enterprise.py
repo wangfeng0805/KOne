@@ -18,6 +18,7 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..domain.product_catalog import search_terms_for_product
 from ..models import (
     EnterpriseChange as Change,
     EnterprisePassage as Passage,
@@ -247,6 +248,32 @@ def sync(db: Session, source: Source, username: str) -> str:
     return result
 
 
+def promote_text(db: Session, source: Source, title: str, text: str, username: str) -> str:
+    """将已核验的底层归档文档正文晋升至顶层权威企业知识库，复用统一分段、向量化与审计逻辑。"""
+    clean_title = (title or "").strip()[:256]
+    clean_text = (text or "").strip()
+    if not clean_text or "\x00" in clean_text + clean_title or len(clean_text) > 1_000_000:
+        raise ext.SourceError("正文为空、包含无效字符或超过 100 万字，无法晋升至权威知识库")
+    source.updated_by, source.checked_at = username, datetime.now(timezone.utc)
+    digest = hashlib.sha256((clean_title + "\n" + clean_text).encode()).hexdigest()
+    model = _model() if source.allow_ai else ""
+    if source.status == "active" and digest == source.fingerprint and source.model == model:
+        _log_change(db, source, "unchanged")
+        return "unchanged"
+    parts = _split(clean_text)
+    result = "updated" if source.revision else "imported"
+    source.revision = (source.revision or 0) + 1
+    source.title, source.status, source.reason = clean_title, "active", ""
+    db.add(source)
+    db.flush()
+    _remove(db, source)
+    source.fingerprint = digest
+    source.parts = len(parts)
+    db.add_all(_encode(source, parts, model))
+    _log_change(db, source, result)
+    return result
+
+
 @dataclass
 class _Catalog:
     """A scoped, versioned search index. Raw text is only loaded for shortlisted passages."""
@@ -260,7 +287,7 @@ _lock = threading.RLock()
 _cache: OrderedDict[tuple, _Catalog] = OrderedDict()
 
 
-def _scope(library_id, project, product, version, for_model, *, space_id="", domain="", knowledge_type=""):
+def _scope(library_id, project, product, version, for_model, *, module="", space_id="", domain="", knowledge_type=""):
     scope = [Source.status == "active"]
     if space_id:
         # Product Q&A may span all registered spaces. Both grants are still mandatory.
@@ -272,12 +299,19 @@ def _scope(library_id, project, product, version, for_model, *, space_id="", dom
         scope.append(Source.domain == domain)
     if knowledge_type:
         scope.append(Source.knowledge_type == knowledge_type)
-    for field, value in ((Source.project, project), (Source.product, product), (Source.version, version)):
+    if (module or "").strip():
+        scope.append(Source.module.in_(["", module.strip()]))
+    for field, value in ((Source.project, project), (Source.version, version)):
         label = (value or "").strip()
         if label:
             scope.append(field.in_(["", label]))
         elif not space_id:  # QA keeps its general-only default for each missing dimension.
             scope.append(field == "")
+    prod_label = (product or "").strip()
+    if prod_label:
+        scope.append(Source.product.in_(["", *search_terms_for_product(prod_label)]))
+    elif not space_id:
+        scope.append(Source.product == "")
     if for_model and not space_id:
         scope.append(Source.allow_ai.is_(True))
     return scope
@@ -376,6 +410,7 @@ def resolve(
     *,
     project: str = "",
     product: str = "",
+    module: str = "",
     version: str = "",
     space_id: str = "", domain: str = "", knowledge_type: str = "",
 ) -> list[dict]:
@@ -383,7 +418,7 @@ def resolve(
     if not ids or not _known_user(db, username):
         return []
     keys = list(dict.fromkeys(i for i in ids if isinstance(i, str) and len(i) <= 80))
-    scope = _scope(library_id, project, product, version, True, space_id=space_id, domain=domain, knowledge_type=knowledge_type)
+    scope = _scope(library_id, project, product, version, True, module=module, space_id=space_id, domain=domain, knowledge_type=knowledge_type)
     return [item for i in range(0, len(keys), 200) for item in _passages(db, keys[i : i + 200], scope)]
 
 
@@ -395,6 +430,7 @@ def retrieve(
     *,
     project: str = "",
     product: str = "",
+    module: str = "",
     version: str = "",
     space_id: str = "", domain: str = "", knowledge_type: str = "",
     limit: int = 4,
@@ -405,7 +441,7 @@ def retrieve(
     if not query or limit < 1 or not _known_user(db, username):
         return []
     limit = min(50, limit)
-    scope = _scope(library_id, project, product, version, for_model, space_id=space_id, domain=domain, knowledge_type=knowledge_type)
+    scope = _scope(library_id, project, product, version, for_model, module=module, space_id=space_id, domain=domain, knowledge_type=knowledge_type)
     index = _catalog(db, scope)
     if not index:
         return []

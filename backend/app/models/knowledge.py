@@ -97,3 +97,90 @@ class BugEvidence(Base):
     project: Mapped[str] = mapped_column(String(96))
     story_id: Mapped[str] = mapped_column(String(10))
     actual: Mapped[str] = mapped_column(Text)
+
+
+class ArchiveDocument(Base):
+    """底层历史文档搜索与纯化池：默认待核验，严禁小卡自动召回，仅人工检索、标定与勾选喂 AI。"""
+    __tablename__ = "archive_documents"
+    __table_args__ = (
+        UniqueConstraint("library_id", "source_key"),
+        Index("ix_archive_scope", "library_id", "status", "is_release_log", "doc_updated_at"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    library_id: Mapped[int] = mapped_column(ForeignKey("libraries.id", ondelete="CASCADE"), index=True)
+    source_key: Mapped[str] = mapped_column(String(256))
+    source_type: Mapped[str] = mapped_column(String(16), default="yuque")
+    repo: Mapped[str] = mapped_column(String(128), default="", index=True)
+    doc_type: Mapped[str] = mapped_column(String(32), default="PRD", index=True)
+    is_release_log: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    title: Mapped[str] = mapped_column(String(512), index=True)
+    folder_path: Mapped[str] = mapped_column(String(512), default="")
+    slug: Mapped[str] = mapped_column(String(128), default="", index=True)
+    url: Mapped[str] = mapped_column(String(1024), default="")
+    local_path: Mapped[str] = mapped_column(String(1024), default="")
+    product: Mapped[str] = mapped_column(String(128), default="", index=True)
+    module_name: Mapped[str] = mapped_column(String(128), default="", server_default="", index=True)
+    project: Mapped[str] = mapped_column(String(128), default="", index=True)
+    doc_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    doc_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(24), default="unverified", index=True)
+    deprecation_note: Mapped[str] = mapped_column(Text, default="")
+    replaced_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("archive_documents.id", ondelete="SET NULL"), nullable=True
+    )
+    promoted_source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("enterprise_sources.id", ondelete="SET NULL"), nullable=True
+    )
+    linked_stories: Mapped[list] = mapped_column(JSON, default=list)
+    suspect_deprecated: Mapped[bool] = mapped_column(Boolean, default=False)
+    body_text: Mapped[str] = mapped_column(Text, default="")
+    image_notes: Mapped[str] = mapped_column(Text, default="", server_default="")
+    excerpt: Mapped[str] = mapped_column(String(500), default="")
+    char_count: Mapped[int] = mapped_column(default=0)
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+    reviewed_by: Mapped[str] = mapped_column(String(64), default="")
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FeatureSpec(Base):
+    """产品 → 模块 → 功能点 当前态 PRD 澄清工作区模型（单一现行真相，挂载多份历史文档）。"""
+    __tablename__ = "feature_specs"
+    __table_args__ = (
+        Index("ix_feature_spec_scope", "library_id", "product", "module_name", "status"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    library_id: Mapped[int] = mapped_column(ForeignKey("libraries.id", ondelete="CASCADE"), index=True)
+    module_id: Mapped[int | None] = mapped_column(
+        ForeignKey("modules.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    product: Mapped[str] = mapped_column(String(128), index=True)
+    module_name: Mapped[str] = mapped_column(String(128), default="", index=True)
+    name: Mapped[str] = mapped_column(String(256))
+    project: Mapped[str] = mapped_column(String(128), default="")
+    version: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(24), default="draft", index=True)
+    summary: Mapped[str] = mapped_column(String(500), default="")
+    current_prd: Mapped[str] = mapped_column(Text, default="")
+    clarification_notes: Mapped[str] = mapped_column(Text, default="")
+    promoted_source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("enterprise_sources.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FeatureSpecDocument(Base):
+    """功能点与底层历史归档文档的多对多关联。"""
+    __tablename__ = "feature_spec_documents"
+    feature_id: Mapped[int] = mapped_column(
+        ForeignKey("feature_specs.id", ondelete="CASCADE"), primary_key=True
+    )
+    archive_doc_id: Mapped[int] = mapped_column(
+        ForeignKey("archive_documents.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    relation: Mapped[str] = mapped_column(String(24), default="reference")
+    note: Mapped[str] = mapped_column(String(300), default="")
+    added_by: Mapped[str] = mapped_column(String(64), default="")
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

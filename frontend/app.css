@@ -480,10 +480,12 @@ a:hover { text-decoration: underline; }
 .draft-body .exp, .src-state { color: #087c61; }
 
 /* 知识检索 */
-.knowledge { background: var(--soft); padding: 32px; }
-.knowledge-inner { max-width: 940px; margin: 0 auto; }
-.knowledge-form, .knowledge-hit { border: 1px solid var(--line); background: white; padding: 20px; border-radius: 10px; margin: 18px 0; }
-.knowledge-filters { margin-top: 16px; }
+.knowledge { background: var(--soft); padding: 18px 24px; }
+.knowledge-inner { max-width: 1020px; margin: 0 auto; }
+.knowledge-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.knowledge-head h1 { margin: 0; font-size: 20px; }
+.knowledge-form, .knowledge-hit { border: 1px solid var(--line); background: white; padding: 14px 16px; border-radius: 10px; margin: 10px 0 12px; }
+.knowledge-filters { margin-top: 10px; }
 .knowledge-filters .el-tag { max-width: 100%; white-space: normal; height: auto; overflow-wrap: anywhere; }
 .quiet { color: #6d7d96; padding: 34px 0; text-align: center; }
 .search-results h2 { margin: 24px 0 14px; }

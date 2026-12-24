@@ -299,6 +299,7 @@
   .ks-layout > .body > .split-pane { min-width:164px; max-width:520px; }
   .ks-layout > .body > :is(.main,.ai-panel.embedded,.cm-board) { flex:1 1 0%; box-sizing:border-box; min-width:var(--split-reserve); }
   .split-pane[data-pane="catalog"] { --split-default:238px; }
+  .split-pane[data-pane="knowledge"] { --split-default:262px; }
   .split-pane[data-pane="jobs"] { --split-default:240px; }
   .split-pane[data-pane="overview"] { --split-default:233px; }
   .split-pane > :is(.ks-menu,.aside,.overview) { flex:1 1 auto; width:100%; min-width:0; box-sizing:border-box; }

@@ -74,20 +74,29 @@ class Feedback(Base):
 
 
 class UserRequirement(Base):
-    """Library-scoped snapshot, independent of analysis jobs and case history."""
+    """Library-scoped requirement snapshot (UR/SR), independent of analysis jobs and case history."""
     __tablename__ = "ai_user_requirements"
     library_id: Mapped[int] = mapped_column(ForeignKey("libraries.id", ondelete="CASCADE"), primary_key=True)
     external: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8), default="UR", server_default="UR")
     title: Mapped[str] = mapped_column(String(512))
     product: Mapped[str] = mapped_column(String(256), default="")
+    product_line: Mapped[str] = mapped_column(String(256), default="", server_default="")
     project: Mapped[str] = mapped_column(String(256), default="")
+    executions: Mapped[str] = mapped_column(String(512), default="", server_default="")
     status: Mapped[str] = mapped_column(String(32), default="")
     stage: Mapped[str] = mapped_column(String(32), default="")
+    closed_reason: Mapped[str] = mapped_column(String(64), default="", server_default="")
     priority: Mapped[int | None]
     url: Mapped[str] = mapped_column(String(1024))
     description: Mapped[str]
     acceptance: Mapped[str] = mapped_column(default="")
     requested_date: Mapped[str] = mapped_column(String(10), default="")
+    opened_by: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    opened_date: Mapped[str] = mapped_column(String(32), default="", server_default="")
+    assigned_to: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    last_edited_date: Mapped[str] = mapped_column(String(32), default="", server_default="")
+    external_links: Mapped[dict] = mapped_column(JSON, default=dict)
     imported_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 

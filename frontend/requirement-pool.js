@@ -15,12 +15,14 @@ window.RequirementPool = {
     const sortedItems=Vue.computed(()=>[...list.value.items].sort((a,b)=>{if(!sort.value.key)return 0;const x=a[sort.value.key],y=b[sort.value.key];return (typeof x==='number'&&typeof y==='number'?x-y:String(x??'').localeCompare(String(y??''),'zh-CN',{numeric:true}))*sort.value.direction;}));
     function sortColumn(key){if(key==='operation')return;sort.value={key,direction:sort.value.key===key?-sort.value.direction:1};}
     const base='/api/platform/requirement-pool';
-    const list=ref({items:[],total:0,statuses:[],analyses:[]}), page=ref(1), size=15;
-    const filters=reactive({q:'',status:'',analysis:''});
+    const list=ref({items:[],total:0,statuses:[],analyses:[],projects:[],products:[]}), page=ref(1), size=15;
+    const filters=reactive({q:'',status:'',analysis:'',project:'',product:''});
     const error=ref(''), loading=ref(false), opened=ref(false), detail=ref(null), detailError=ref('');
     const states={active:'激活',draft:'草稿',reviewing:'评审中',changing:'变更中',closed:'已关闭',
       launched:'已发布',developing:'研发中',developed:'研发完毕',testing:'测试中',tested:'测试完毕',
       projected:'已立项',planned:'已计划',wait:'未开始',verified:'已验收',released:'已发布',unknown:'未获取'};
+    const closedReasons={done:'已完成',subdivided:'已细分',duplicate:'重复',postponed:'延期',
+      willnotdo:'不做',cancel:'已取消',bydesign:'设计如此'};
     const analyses={queued:'排队中',reading:'读取中',tasks:'待确认资料',analysis:'分析中',decision:'待确认信息',coverage:'待确认测试点',
       generating:'生成中',reviewing:'自检中',drafts:'草稿待审核',partial:'部分完成',completed:'处理完成',failed:'处理失败',none:'无分析记录'};
     const files={ok:'已读取',pending:'待处理',failed:'读取失败',skipped:'已跳过',error:'读取失败'};
@@ -61,35 +63,18 @@ window.RequirementPool = {
       if(demoMode.value || !props.user.agents.kasiqa)return;
       const id=++request, category=kind.value;
       error.value=''; loading.value=true;
-      const params=new URLSearchParams({...filters,library_id:props.libraryId});
-      async function fetchPage(pageNumber,limit){
-        params.set('page',pageNumber);
-        params.set('size',limit);
-        return props.api(base+'?'+params);
-      }
+      const params=new URLSearchParams({...filters,library_id:props.libraryId,page:n,size});
+      if(category && category!=='all') params.set('kind', category);
       try{
-        const data=await fetchPage(category==='all'?n:1,category==='all'?size:100);
+        const data=await props.api(base+'?'+params);
         if(id!==request)return;
-        if(category!=='all'){
-          // The existing API paginates before it knows the category. Filter the full result.
-          let batch=1;
-          while(data.items.length<data.total){
-            const part=await fetchPage(++batch,100);
-            if(id!==request)return;
-            if(!part.items.length)break;
-            data.items.push(...part.items);
-          }
-          const matches=data.items.filter(row=>kindOf(row)===category);
-          data.items=matches.slice((n-1)*size,n*size);
-          data.total=matches.length;
-        }
         if(!data.items.length && n>1)return load();
-        list.value=data; page.value=n;
+        list.value={projects:[],products:[],...data}; page.value=n;
       }catch(e){if(id===request)error.value=e.message;}
       finally{if(id===request)loading.value=false;}
     }
     function clear(){
-      Object.assign(filters,{q:'',status:'',analysis:''});
+      Object.assign(filters,{q:'',status:'',analysis:'',project:'',product:''});
       chooseKind('all');
     }
     watch(()=>props.libraryId,()=>{opened.value=false; clear();},{immediate:true});
@@ -105,9 +90,18 @@ window.RequirementPool = {
       opened.value=false;
       emit(target,id);
     }
+    function externalLinkGroups(d){
+      const links=d?.external_links||{};
+      return [
+        ['语雀文档', links.yuque||[]],
+        ['飞书文档', links.feishu||[]],
+        ['Figma 设计稿', links.figma||[]],
+        ['其他链接', links.other||[]],
+      ].filter(([,arr])=>arr.length);
+    }
     return {types,kind,kindOf,demoMode,demoRows,childrenOf,parentOf,picked,chooseKind,switchSource,
             columns, drag, saveColumns, moveColumn, columnStyle, gridStyle, sortedItems, sortColumn, sort, list,filters,error,loading,page,size,clear,load,show,opened,detail,detailError,
-            code,progress,label,time,states,analyses,files,jump};
+            code,progress,label,time,states,closedReasons,analyses,files,jump,externalLinkGroups};
   },
   template:`
   <div class="rp">
@@ -123,7 +117,7 @@ window.RequirementPool = {
       <button v-for="(name,key) in types" :key="key" :aria-pressed="kind===key" @click="chooseKind(key)">{{name}}</button>
       <el-popover v-if="!demoMode" trigger="click" :width="280" placement="bottom">
         <template #reference><el-button link>分类说明</el-button></template>
-        汇总当前库已导入的用户需求、我的分析记录和用例关联。优先按导入层级或 UR、SR 编号分类，其他出现在用例「研发需求 ID」中的编号归入研发需求。层级待确认的记录只显示在全部需求中。禅道状态和任务进展以最近读取的记录为准。
+        汇总当前库已导入的禅道需求（UR / SR）、我的分析记录和用例关联。优先按导入层级或 UR、SR 编号分类，其他出现在用例「研发需求 ID」中的编号归入研发需求。层级待确认的记录只显示在全部需求中。禅道状态和任务进展以最近读取或导入的记录为准。
       </el-popover>
     </div>
     <article v-if="demoMode" class="rp-panel">
@@ -157,7 +151,13 @@ window.RequirementPool = {
     <article v-else class="rp-panel">
       <form class="rp-filters" @submit.prevent="load()">
         <el-input aria-label="搜索需求" v-model="filters.q" clearable maxlength="512"
-          placeholder="搜索编号、标题、项目或产品" @clear="load()"/>
+          placeholder="搜索编号、标题、项目、产品或迭代" @clear="load()"/>
+        <el-select v-if="list.projects?.length" aria-label="年份项目" v-model="filters.project" placeholder="年份/项目" clearable filterable :value-on-clear="''" @change="load()">
+          <el-option v-for="p in list.projects" :key="p" :value="p" :label="p"/>
+        </el-select>
+        <el-select v-if="list.products?.length" aria-label="所属产品" v-model="filters.product" placeholder="所属产品" clearable filterable :value-on-clear="''" @change="load()">
+          <el-option v-for="p in list.products" :key="p" :value="p" :label="p"/>
+        </el-select>
         <el-select aria-label="禅道状态" v-model="filters.status" placeholder="禅道状态" clearable :value-on-clear="''" @change="load()">
           <el-option v-for="s in list.statuses" :key="s" :value="s" :label="label(states,s)"/>
         </el-select>
@@ -174,9 +174,11 @@ window.RequirementPool = {
         </div>
         <div v-for="r in sortedItems" class="rp-grid rp-row" :style="gridStyle" :key="r.key">
           <div class="rp-name" :style="columnStyle(0)"><b><span class="rp-kind" :data-kind="kindOf(r)">{{types[kindOf(r)] || '层级待确认'}}</span> {{code(r)}}</b> {{r.title || ''}}
-            <small>{{[r.project,r.product].filter(Boolean).join(' / ') || (r.job_count?'我的分析':'用例关联')}} · {{time(r.updated_at)}}</small>
+            <small>{{[r.project,r.product,r.executions].filter(Boolean).join(' / ') || (r.job_count?'我的分析':'用例关联')}} · {{time(r.updated_at)}}</small>
           </div>
-          <div :style="columnStyle(1)"><span class="rp-mobile">禅道状态</span><span class="rp-state" :class="{known:r.story_status,closed:r.story_status==='closed'}">{{label(states,r.story_status||'unknown')}}</span></div>
+          <div :style="columnStyle(1)"><span class="rp-mobile">禅道状态</span><span class="rp-state" :class="{known:r.story_status,closed:r.story_status==='closed'}">{{label(states,r.story_status||'unknown')}}</span>
+            <small v-if="r.closed_reason">{{label(closedReasons,r.closed_reason)}}</small>
+          </div>
           <div :style="columnStyle(2)"><span class="rp-mobile">任务进度</span>
             <template v-if="r.task_count">
               <span :title="'已完成或关闭 '+r.done_count+' 项，共 '+r.task_count+' 项'">{{r.done_count}} / {{r.task_count}}</span>
@@ -188,19 +190,20 @@ window.RequirementPool = {
             <small v-if="r.job_count>1">{{r.job_count}} 次分析</small>
           </div>
           <div :style="columnStyle(4)"><span class="rp-mobile">关联信息</span>{{r.case_count}} 条用例
+            <small v-if="r.doc_link_count">{{r.doc_link_count}} 份外链文档</small>
             <small v-if="r.job_count">{{r.doc_count}} 份文档 · {{r.file_count}} 个附件</small>
           </div>
           <el-button :style="columnStyle(5)" link type="primary" @click="show(r)">查看详情</el-button>
         </div>
         <div v-if="!list.items.length && !loading" class="rp-empty">
-          <template v-if="filters.q||filters.status||filters.analysis">没有符合条件的需求 <el-button link type="primary" @click="clear">清空条件</el-button></template>
+          <template v-if="filters.q||filters.status||filters.analysis||filters.project||filters.product">没有符合条件的需求 <el-button link type="primary" @click="clear">清空条件</el-button></template>
           <template v-else-if="kind!=='all'"><strong>暂无{{types[kind]}}</strong><p>层级待确认的记录可在「全部需求」中查看。</p></template>
           <template v-else><strong>暂无需求</strong><p>在小卡助手中读取需求，或在用例中填写研发需求编号后，记录会出现在这里。</p></template>
         </div>
         <el-pagination v-if="list.total>size" layout="prev, pager, next" :pager-count="5" :page-size="size" :current-page="page" :total="list.total" @current-change="load"/>
       </div>
     </article>
-    <el-drawer v-if="!demoMode" v-model="opened" title="需求详情" size="min(640px, 100vw)" destroy-on-close class="rp-detail">
+    <el-drawer v-if="!demoMode" v-model="opened" title="需求详情" size="min(680px, 100vw)" destroy-on-close class="rp-detail">
       <p v-if="detailError" role="alert">{{detailError}}</p>
       <p v-else-if="!detail">正在读取需求…</p>
       <template v-else>
@@ -208,16 +211,31 @@ window.RequirementPool = {
         <div class="rp-line">
           <span>禅道状态 · {{label(states,detail.story_status||'unknown')}}</span>
           <span v-if="detail.stage && detail.stage!==detail.story_status">阶段 · {{label(states,detail.stage)}}</span>
-          <span v-if="detail.priority">优先级 {{detail.priority}}</span>
+          <span v-if="detail.closed_reason">关闭原因 · {{label(closedReasons,detail.closed_reason)}}</span>
+          <span v-if="detail.priority">优先级 P{{detail.priority}}</span>
           <a v-if="detail.story_url" :href="detail.story_url" target="_blank" rel="noopener noreferrer">打开禅道 ↗</a>
         </div>
-        <p>{{[detail.project,detail.product].filter(Boolean).join(' / ')}}　工作台更新于 {{time(detail.updated_at)}}</p>
+        <p>{{[detail.project,detail.product,detail.product_line].filter(Boolean).join(' / ')}}　更新于 {{time(detail.updated_at)}}</p>
+        <p v-if="detail.executions || detail.opened_by || detail.assigned_to" style="font-size:13px;color:#586b83">
+          <span v-if="detail.executions">关联迭代：{{detail.executions}}　</span>
+          <span v-if="detail.opened_by">创建：{{detail.opened_by}} ({{detail.opened_date || '—'}})　</span>
+          <span v-if="detail.assigned_to">指派：{{detail.assigned_to}}</span>
+        </p>
+        <section v-if="externalLinkGroups(detail).length">
+          <h3>关联外部文档</h3>
+          <div v-for="[groupName, urls] in externalLinkGroups(detail)" :key="groupName" style="margin-bottom:6px">
+            <strong style="font-size:13px">{{groupName}} ({{urls.length}})</strong>
+            <div v-for="u in urls" :key="u" style="font-size:13px;word-break:break-all">
+              <a :href="u" target="_blank" rel="noopener noreferrer">{{u}} ↗</a>
+            </div>
+          </div>
+        </section>
         <section v-if="detail.imported_at">
-          <h3>用户需求描述</h3>
-          <div style="white-space:pre-wrap">{{detail.description}}</div>
+          <h3>{{kindOf(detail)==='UR'?'用户需求描述':'需求描述'}}</h3>
+          <div style="white-space:pre-wrap">{{detail.description || '禅道暂无描述'}}</div>
           <p v-if="detail.requested_date">客户期望上线日期　{{detail.requested_date}}</p>
           <h3>验收标准</h3>
-          <p>{{detail.acceptance || '禅道暂无描述'}}</p>
+          <div style="white-space:pre-wrap">{{detail.acceptance || '禅道暂无描述'}}</div>
           <small>禅道快照 · {{time(detail.imported_at)}} 导入</small>
         </section>
         <section v-if="detail.job_count">

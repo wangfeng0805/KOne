@@ -275,6 +275,9 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("批量设置跳过了20项怎么办？", "selection"),
         ("大模型如何结束对话？", "pipeline"),
         ("同名草稿一定重复吗？", "audit_tips"),
+        ("怎么用历史文档纯化中心勾选喂AI对比版本差异？", "archive_purify"),
+        ("怎么把历史文档进入AI知识库？", "archive_purify"),
+        ("怎么按产品与模块澄清现行PRD？", "feature_prd"),
     ]
     # New chapters must be discoverable from a user's question, not just their exact title.
     assert {key for _, key in queries} == set(guide.BY_ID)
@@ -361,6 +364,8 @@ def test_guide_current_paths_and_discovery():
     ("测试点分析会调用大模型吗？", "usage", "模型调用"),
     ("模糊搜索包括用例名称和执行步骤吗？", "case_search", "4000"),
     ("如何找回已忽略的测试点？", "match", "恢复"),
+    ("历史文档归档池会被小卡自动召回吗？", "archive_purify", "进入AI知识库"),
+    ("如何用AI合成现行PRD？", "feature_prd", "同步至 AI 知识库"),
 ])
 def test_workflow_help(question, key, label):
     article = guide.direct_match(question)

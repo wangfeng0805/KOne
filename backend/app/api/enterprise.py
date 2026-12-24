@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 from ..db import get_db
-from ..models import Library, User
+from ..domain.product_catalog import OFFICIAL_PRODUCT_CATALOG, canonical_product
+from ..models import ArchiveDocument, Library, Module, User
 from ..services import enterprise as ek, yuque_agent
 from ..services.auth import require_qa, require_admin
 from ..services.external_docs import classify_link
@@ -23,6 +24,7 @@ class Scope(BaseModel):
     model_config = ConfigDict(extra="forbid")
     library_id: int = Field(1, ge=1)
     product: Label = ""
+    module: Label = ""
     project: Label = ""
     version: Label = ""
     domain: Label = ""
@@ -110,8 +112,9 @@ def sources(library_id: int = 1, db: Session = Depends(get_db), user: User = Dep
     query = db.query(ek.Source).filter_by(library_id=library_id)
     if not admin:
         query = query.filter_by(status="active")
-    labels = {field: set() for field in ("product", "version", "project", "domain", "knowledge_type")}
+    labels = {field: set() for field in ("product", "module", "version", "project", "domain", "knowledge_type")}
     items, active = [], 0
+    catalog: dict[str, set[str]] = {}
     for doc in query.order_by(ek.Source.folder, ek.Source.id):
         if admin:
             items.append(_summary(doc))
@@ -120,11 +123,30 @@ def sources(library_id: int = 1, db: Session = Depends(get_db), user: User = Dep
             for field in labels:
                 if value := getattr(doc, field):
                     labels[field].add(value)
+            if doc.product:
+                catalog.setdefault(doc.product, set())
+                if doc.module:
+                    catalog[doc.product].add(doc.module)
+    # Merge Official R&D Dashboard Master Dictionary + Case Library module tree (alias-mapped) + archive products
+    for name, _, _ in OFFICIAL_PRODUCT_CATALOG:
+        catalog.setdefault(name, set())
+    mods = db.query(Module).filter_by(library_id=library_id).order_by(Module.sort, Module.id).all()
+    by_id = {m.id: m for m in mods}
+    for m in mods:
+        if m.parent_id is None:
+            catalog.setdefault(canonical_product(m.name), set())
+        elif m.parent_id in by_id and by_id[m.parent_id].parent_id is None:
+            catalog.setdefault(canonical_product(by_id[m.parent_id].name), set()).add(m.name)
+    for (p_name,) in db.query(ArchiveDocument.product).filter(
+        ArchiveDocument.library_id == library_id, ArchiveDocument.product != ""
+    ).distinct().all():
+        catalog.setdefault(canonical_product(p_name), set())
     return {
         "can_manage": admin,
         "items": items,
         "active": active,
         "options": {k: sorted(v) for k, v in labels.items()},
+        "catalog": {k: sorted(v) for k, v in sorted(catalog.items())},
     }
 
 

@@ -79,6 +79,11 @@ def _guide_context(hits, article_id, question, picture):
         if article_id:
             manual[article_id] = full(guide.BY_ID[article_id])
         text = encode(manual)
+        if len(text) > budget:
+            manual = {a["id"]: a["title"] for a in guide.ARTICLES}
+            if article_id:
+                manual[article_id] = full(guide.BY_ID[article_id])
+            text = encode(manual)
         if len(text) <= budget:
             for a in hits:
                 if a["id"] == article_id:

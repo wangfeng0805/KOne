@@ -1,7 +1,7 @@
 # 05 · 企业知识服务、产品问答与需求池（Enterprise Knowledge & Product QA）
 
 - **版本基线**：`v1.2.0`
-- **关联源码**：`backend/app/services/enterprise.py`、`api/enterprise.py`、`ai_platform/spaces.py`、`ai_platform/product.py`、`ai_platform/pool.py`、`api/platform.py`、`frontend/enterprise.js`、`frontend/platform.js`、`frontend/requirement-pool.js`
+- **关联源码**：`backend/app/domain/product_catalog.py`、`backend/app/services/enterprise.py`、`api/enterprise.py`、`services/archive_knowledge.py`、`api/archive.py`、`services/feature_specs.py`、`services/feature_extractor.py`、`api/features.py`、`ai_platform/spaces.py`、`ai_platform/product.py`、`ai_platform/pool.py`、`api/platform.py`、`frontend/enterprise.js`、`frontend/archive-knowledge.js`、`frontend/feature-specs.js`、`frontend/platform.js`、`frontend/requirement-pool.js`
 
 ## 1. 定位与非目标
 
@@ -18,8 +18,10 @@
 | `R-EK-04` | **引用前实时修订复核（Fail-Closed）**：无论是产品问答还是小卡矩阵生成，将片段送入模型或展示引文前必须调用 `enterprise.resolve()` 重新校验文档仍处于 `active`、授权未撤销且修订号完全匹配；一旦变更或撤回即刻失效报错，禁止静默重定向到新版正文。 | `[已实现]` |
 | `R-EK-05` | **只读产品知识助手检索与追问**：进入「工作台 → 产品 Agent → 产品知识问答」默认跨全部空间检索同时满足 `active + allow_ai + allow_product` 的文档（单空间时隐藏选择器）；支持在「高级筛选」按项目、产品、版本、领域、类型缩小范围（指定项目/产品/版本时兼查通用资料，切换范围清空会话）。 | `[已实现]` |
 | `R-EK-06` | **产品问答防幻觉与降级机制**：多轮追问仅携带最近 4 个问题作为检索线索重新查原文，不把旧回答当作事实；会话上下文仅存单进程内存（闲置 30 分钟失效，最多 512 会话）。未配置模型、调用失败或模型输出无效引用编号时，直接降级展示命中的原文片段。 | `[已实现]` |
-| `R-EK-07` | **需求池聚合视图**：默认汇总本人的需求分析任务与当前库未废弃用例中登记的需求，按需求编号合并重复记录（未编号分析分开展示），支持按编号/标题/项目/产品搜索及禅道状态/分析进度筛选；详情展示已读取的研发任务、文档、附件、关联用例与历次分析入口（不自动拉取禅道最新态）。 | `[已实现]` |
+| `R-EK-07` | **需求池聚合与批量入库视图**：汇总当前库批量导入的禅道需求快照（同时支持 UR 与 SR，保留年份/项目、产品线、迭代、关闭原因及语雀/飞书/Figma 外链）、本人的需求分析任务与当前库未废弃用例登记的需求，按编号合并；支持服务端按需求分类（UR/SR）、年份/项目、所属产品、禅道状态、分析进度及关键词（含迭代）检索；管理员可通过 `/api/platform/requirement-pool/import` 幂等批量导入。 | `[已实现]` |
 | `R-EK-08` | **测试用例关联追溯**：按需求编号（支持 `#` 前缀）查询当前库用例与 `ai_requirement_links` 历史修订关联（单次最多 200 条），并标注是否有关联 PRD 与研发设计文档；明确提示旧修订关联不代表当前覆盖结论。 | `[已实现]` |
+| `R-EK-09` | **历史文档搜索与纯化中心（双层池硬隔离 + 图文渲染 + 产品/模块双向链接）**：底层归档池（`archive_documents`）承接本地语雀全量归档与补录文档，默认「待核验」，**严禁小卡自动召回**；支持安全代理本地内嵌图片并在详情抽屉「图文预览」与按需「视觉解析图片与流程图」；每篇文档维护所属产品（`product`）与模块（`module_name`）并在卡片/详情提供可点击跳转链接，管理员可一键「进入AI知识库」写入上方 `enterprise_sources` 向量库供小卡自动查证。 | `[已实现]` |
+| `R-EK-10` | **统一产品-模块目录树与现行 PRD 澄清工作区**：以研发大盘 95 个正式产品（含 51 标准产品 / 42 定制 / 2 其他）及 2026 高频定制客户（共 105 个）与禅道 13 个标准产品的官方模块字典为骨架（无模块产品直接作叶子节点，不拆杂乱功能点）；点击任意产品或模块时右侧下方直出匹配的历史文档，顶部可一键进入该产品/模块的四维「现行 PRD 澄清工作区」（`ensure-scope` 幂等初始化，支持 AI 合成初稿及管理员一键「同步至 AI 知识库」）。 | `[已实现]` |
 
 ## 3. 验收标准（AC）
 
