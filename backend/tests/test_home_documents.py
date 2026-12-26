@@ -1,6 +1,7 @@
 """只在临时库验证工作台附件、角色和外发控制。"""
 import json
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 from docx import Document
@@ -17,6 +18,19 @@ def upload(client, name, text, *, headers=None, **opts):
     content = text.encode() if isinstance(text, str) else text
     return client.post("/api/home/documents/analyze", data=opts,
                        files={"file": (name, content)}, headers=headers or {})
+
+
+@pytest.mark.parametrize("kind, missing", [
+    ("prd", {"acceptance", "exceptions"}),
+    ("design", {"exceptions"}),
+])
+def test_refund_document_examples(client, kind, missing):
+    example = Path(__file__).resolve().parents[2] / "docs/qa/examples" / f"refund-{kind}.md"
+    response = upload(client, example.name, example.read_bytes())
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["kind"] == kind and result["mode"] == "local"
+    assert {q["key"] for q in result["questions"]} == missing
 
 
 def test_identify_and_clarify(client, monkeypatch):

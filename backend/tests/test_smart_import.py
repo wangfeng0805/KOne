@@ -1,5 +1,6 @@
 """Offline case intake from either workspace entry point. Always isolated SQLite."""
 from io import BytesIO
+from pathlib import Path
 import json
 
 import pytest
@@ -32,6 +33,22 @@ def preview(client, *a, **kw):
 
 def pending(info):
     return {q["key"] for q in info["analysis"]["questions"]}
+
+
+def test_refund_csv_example_requires_module_choice_before_preview(client):
+    example = Path(__file__).resolve().parents[2] / "docs/qa/examples/refund-cases.csv"
+    data = example.read_bytes()
+    first = preview(client, data, example.name)
+    assert pending(first) == {"module_id"}
+    assert not first["analysis"]["ready"]
+
+    plan = preview(client, data, example.name, module_id=0)
+    assert plan["analysis"]["ready"] and not plan["errors"]
+    assert plan["created"] == plan["total"] == 2
+    assert [row["steps"][0]["expected"] for row in plan["preview"]] == [
+        "显示退款审核中", "提示金额超出实付金额并阻止提交",
+    ]
+    assert not client.get("/api/cases", params={"kw": "示例-超额申请"}).json()["total"]
 
 
 def test_english_gb_csv_header_after_notes_and_fallback_only_for_missing(client):

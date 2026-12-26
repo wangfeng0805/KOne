@@ -39,7 +39,7 @@
 | `R-CASE-13` 版本/模块/执行人多维统计 | `test_plans_and_reviews.py`, `test_execution_retention.py` | `plans-and-reviews.cjs` | `KONE-REG-10` | 无显著缺口 |
 | `R-CASE-14` 用例活性监测与自动提醒复核 | `test_plans_and_reviews.py`, `test_execution_retention.py` | `plans-and-reviews.cjs` | `KONE-REG-14` | 无显著缺口 |
 | `R-CASE-15` 适用环境、步骤定制预期、计划匹配与历史快照 | `test_expectations.py`、`test_env_excel.py`、`test_plan_expectations.py`、`test_operation_guide.py`、`test_import_overrides.py` | `env-case-ui.cjs`、`plans-and-reviews.cjs`、`import-preview.cjs` | — | 旧执行记录无快照时不补算 |
-| `R-CASE-16` 表格识别与模块选择 | `test_smart_import.py` | `home-files.cjs`、`import-preview.cjs` | `KONE-REG-103` | 复查业务团队的多语言表头和同名模块 |
+| `R-CASE-16` 表格识别与模块选择 | `test_smart_import.py` | `home-files.cjs`、`import-preview.cjs`、`smart-import.cjs` | `KONE-REG-103` | 复查业务团队的多语言表头和同名模块 |
 | `R-CASE-17` 歧义与过期预览 | `test_smart_import.py` | `import-preview.cjs` | `KONE-REG-104` | 在多人并行维护时核对实际冲突提示 |
 | `R-CASE-18` 文档用例转换 | `test_home_documents.py`、`test_smart_import.py` | `home-files.cjs` | `KONE-REG-107` | 检查业务 Word 复杂表格是否需要先整理 |
 

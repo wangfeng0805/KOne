@@ -71,8 +71,21 @@ KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/delivery-trio.cjs
 
 `KONE-REG-103` 至 `KONE-REG-109` 覆盖两个入口共用预览、模块归属、过期确认、文档澄清、模型调用、文档转用例、常用提问、个人技能、常用对话置顶与历史隔离。使用独立测试库和虚构文件。模型测试使用模拟响应，真实服务需另行核对。
 
+### 退款申请示例
+
+用测试账号在独立测试库中逐份上传以下文件。保留「自动识别」，无需开启模型分析。
+
+| 文件 | 预期结果 |
+| --- | --- |
+| [产品需求](examples/refund-prd.md) | 在首页提示补充验收标准、异常与边界。 |
+| [设计文档](examples/refund-design.md) | 已提取流程和接口信息，只追问异常与边界。 |
+| [离线用例](examples/refund-cases.csv) | 在首页或用例库选择「暂不分模块」后，预览显示预计新增 2 条。取消预览，确认用例库数量不变。 |
+
+### 运行回归
+
 ```bash
 (cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_home_documents.py tests/test_smart_import.py tests/test_home_shelf.py tests/test_workbench_roles.py)
+KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/smart-import.cjs
 node backend/tests/import-preview.cjs
 KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/home-files.cjs
 ```
