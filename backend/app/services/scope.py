@@ -61,6 +61,16 @@ def allowed(projects: list[str], tags: list[str], filters: dict) -> bool:
     return matches(projects, project) and all(tag in tags for tag in filters.get("tags") or ())
 
 
+def environment_condition(db, name):
+    col = TestCase.environments
+    if db.get_bind().dialect.name == "postgresql":
+        match = cast(col, JSONB).contains([name])
+    else:
+        entries = func.json_each(col).table_valued("value")
+        match = select(1).select_from(entries).where(entries.c.value == name).exists()
+    return or_(func.json_array_length(col) == 0, match)
+
+
 def apply_filters(
     query: Query, project: str = "", customer: str = "", tags: list[str] | None = None
 ) -> Query:

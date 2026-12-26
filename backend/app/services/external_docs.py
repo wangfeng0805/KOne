@@ -9,7 +9,7 @@ import tempfile
 import uuid
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy.orm import Session
@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..domain.errors import SourceError
 from ..models import Attachment
-from . import doc_parser
+from . import doc_parser, figma
+from .figma import canonical_figma_url as canonical_figma_url
 
 log = logging.getLogger(__name__)
 
@@ -242,65 +243,9 @@ def fetch_feishu(url: str) -> dict:
 
 
 # ---------------------------------------------------------------- Figma
-def _walk_figma(node: dict, depth: int, out: list[str], budget: list[int]) -> None:
-    if budget[0] <= 0 or not isinstance(node, dict):
-        return
-    t = node.get("type")
-    name = (node.get("name") or "").strip()
-    if t in ("CANVAS", "FRAME", "SECTION", "COMPONENT_SET") and depth <= 3 and name:
-        line = f"{'#' * min(depth + 2, 5)} {name}"
-        out.append(line)
-        budget[0] -= len(line)
-    elif t == "TEXT":
-        chars = (node.get("characters") or "").strip()
-        if chars:
-            line = re.sub(r"\s+", " ", chars)[:300]
-            out.append(f"- {line}")
-            budget[0] -= len(line)
-    for ch in node.get("children") or []:
-        _walk_figma(ch, depth + 1, out, budget)
-
-
 def fetch_figma(url: str) -> dict:
-    if not settings.FIGMA_TOKEN:
-        raise SourceError("Figma 设计稿需要授权：请在 .env 配置 FIGMA_TOKEN")
-    p = urlparse(url)
-    m = re.search(r"/(?:file|design|proto|board)/([A-Za-z0-9]+)", p.path)
-    if not m:
-        raise SourceError("Figma 地址格式不正确")
-    key = m.group(1)
-    node_id = (parse_qs(p.query).get("node-id") or [""])[0].replace("-", ":")
-    h = {"X-Figma-Token": settings.FIGMA_TOKEN}
-    image_bytes = b""
-    with http_client() as c:
-        if node_id:
-            r = c.get(f"https://api.figma.com/v1/files/{key}/nodes", params={"ids": node_id}, headers=h)
-        else:
-            r = c.get(f"https://api.figma.com/v1/files/{key}", params={"depth": 4}, headers=h)
-        if r.status_code in (401, 403):
-            raise SourceError("Figma Token 无权访问该文件（请确认 Token 所属账号能打开此设计稿）")
-        if r.status_code == 404:
-            raise SourceError("Figma 文件不存在或无权限")
-        r.raise_for_status()
-        j = r.json()
-        title = j.get("name") or "Figma 设计稿"
-        roots = [v.get("document") for v in (j.get("nodes") or {}).values()] if node_id else [j.get("document")]
-        lines: list[str] = []
-        for root in roots:
-            _walk_figma(root or {}, 0, lines, [30000])
-        if node_id:  # 指定画板时渲染一张 PNG，作为 UI 图供 OCR / 视觉模型参考
-            try:
-                ir = c.get(f"https://api.figma.com/v1/images/{key}",
-                           params={"ids": node_id, "format": "png", "scale": 1}, headers=h)
-                img_url = (ir.json().get("images") or {}).get(node_id)
-                if img_url:
-                    image_bytes = c.get(img_url).content
-            except Exception as e:  # noqa: BLE001
-                log.info("figma render failed: %s", e)
-    text = "\n".join(lines).strip()
-    if not text:
-        raise SourceError("Figma 设计稿中没有读取到文字图层")
-    return {"title": title, "text": text, "image": image_bytes}
+    with http_client(follow_redirects=False) as client:
+        return figma.fetch(client, url, settings.FIGMA_TOKEN)
 
 
 FETCHERS = {"yuque": fetch_yuque, "feishu": fetch_feishu, "figma": fetch_figma}
@@ -348,6 +293,12 @@ def fetch_link(db: Session, user: str, url: str, kind: str, parent: str = "") ->
     if not fetcher:
         return []
     try:
+        if typ == "figma":
+            try:
+                url = canonical_figma_url(url)
+            except SourceError as exc:
+                return [source_brief(None, source_type=typ, title="Figma 设计稿", url="", status="failed",
+                                     message=str(exc), parent=parent)]
         res = fetch_yuque(url, user) if typ == "yuque" else fetcher(url)
     except SourceError as e:
         return [source_brief(None, source_type=typ, title=url, url=url, status="failed", message=str(e), parent=parent)]
@@ -355,9 +306,14 @@ def fetch_link(db: Session, user: str, url: str, kind: str, parent: str = "") ->
         return [source_brief(None, source_type=typ, title=url, url=url, status="failed",
                              message=f"网络请求失败：{e.__class__.__name__}", parent=parent)]
     except Exception as e:  # noqa: BLE001
+        if typ == "figma":
+            return [source_brief(None, source_type=typ, title=url, url=url, status="failed",
+                                 message="Figma 读取失败，请稍后重试", parent=parent)]
         log.exception("fetch %s failed", url)
         return [source_brief(None, source_type=typ, title=url, url=url, status="failed", message=str(e), parent=parent)]
     out = []
+    if typ == "figma":
+        res["text"] = f"Figma 版本 {res['version']} · {res['fetched_at']}\n{res['text']}"
     att = save_source(db, user, source_type=typ, title=res["title"], url=url,
                       kind="design" if typ == "figma" else kind, text=res["text"]) if res["text"] or not res.get("files") else None
     out.append(source_brief(att, source_type=typ, title=res["title"], url=url, parent=parent))
@@ -374,4 +330,8 @@ def fetch_link(db: Session, user: str, url: str, kind: str, parent: str = "") ->
                           filename=f"{res['title'][:60]}_画板.png", mime="image/png")
         img.caption = words[:300] or "Figma 画板截图"
         out.append(source_brief(img, source_type="figma", title=img.filename, url=url, parent=parent))
+    if typ == "figma":
+        for row in out:
+            row.update({k: res[k] for k in ("file_key", "node_id", "version", "fetched_at")})
+        out[0].update(message=res["warning"], snapshot_missing=bool(res["node_id"] and not res["image"]))
     return out

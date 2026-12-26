@@ -1,12 +1,12 @@
 # KASI ONE 自身质量保证与测试用例库（QA Index）
 
-> **定位**：用 KOne 管 KOne（Dogfooding）。本目录将 `docs/prd/` 中的每条产品规则与现有 119 个自动化测试文件、人工/真实联调回归用例以及 AI 离线评测集打通，防止迭代回归并持续度量 AI 生成质量。
+> **定位**：用 KOne 管 KOne（Dogfooding）。本目录将 `docs/prd/` 中的每条产品规则与自动化测试文件、人工/真实联调回归用例以及 AI 离线评测集打通，防止迭代回归并持续度量 AI 生成质量。
 
 ## 三层测试资产结构
 
 | 层级 | 文件 / 位置 | 解决什么问题 | 运行 / 使用方式 |
 |---|---|---|---|
-| **L1 自动化契约与 UI 回归** | `backend/tests/test_*.py`（72 文件，865 项）<br>`backend/tests/*.cjs`（47 文件） | 保障接口、权限、事务、调度、状态机与前端交互不退化（使用独立临时 SQLite 与模拟外部响应） | 见下方命令；详细映射见 [rule-coverage-matrix.md](rule-coverage-matrix.md) |
+| **L1 自动化契约与 UI 回归** | `backend/tests/test_*.py`<br>`backend/tests/*.cjs` | 保障接口、权限、事务、调度、状态机与前端交互不退化（使用独立临时 SQLite 与模拟外部响应） | 见下方命令；详细映射见 [rule-coverage-matrix.md](rule-coverage-matrix.md) |
 | **L2 平台功能与真实联调回归库** | [regression-cases.md](regression-cases.md)<br>[kasi-one-regression-cases.xlsx](kasi-one-regression-cases.xlsx) | 覆盖 Mock 测不到的真实禅道、Chrome 语雀扩展 1.5.1、真实 Ollama/DeepSeek 混合切换、并发冲突、重启恢复与迁移验收 | 可直接通过 KOne 界面「导入 → Excel 导入」导入到独立的 `KASI ONE 平台测试用例库` 中日常维护与回归 |
 | **L3 AI 质量离线评测集（Eval Set）** | [eval-set-guide.md](eval-set-guide.md)<br>`backend/scripts/evaluate_history.py` | 每次改 Prompt、换模型（Qwen / DeepSeek）或泛化精简规则时，量化对比规则遗漏率、误复用率、引文支持度与改稿率 | 结合脱敏黄金样本与离线评测脚本执行 |
 
@@ -19,10 +19,60 @@
 cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q
 
 # 2. 操作指引专项回归（按 AGENTS.md 要求每次用户可见改动必跑）
-cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_operation_guide.py tests/test_guide_updates.py
+cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_operation_guide.py tests/test_guide_updates.py tests/test_guide_impact.py
 
 # 3. 单个 Playwright 浏览器回归示例（指定本机 Chrome）
 KASI_PYTHON="$PWD/.venv/bin/python" \
 CHROMIUM_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' \
 node backend/tests/p0-workbench.cjs
+```
+
+## Figma 读取与快照回归
+
+先在独立测试库执行 `test_figma.py`、`test_figma_archive.py` 和操作指引专项。浏览器回归从仓库根目录运行 `node backend/tests/prd-figma.cjs` 和 `node backend/tests/figma-archive.cjs`。这些检查使用模拟数据。
+
+`KONE-REG-88` 至 `KONE-REG-93` 覆盖禅道任务范围、PRD 快照和历史修订、图片权限、归档去重与版本核验。真实联调只使用获准共享的脱敏样稿及隔离库。记录节点、版本和核验结果，勿复制令牌。拒绝访问、渲染失败和限流用模拟响应验证，避免向真实服务反复发请求。
+
+## 研发管理回归
+
+[研发管理规则](../prd/08-delivery.md)对应 `KONE-REG-39` 至 `KONE-REG-68`、`KONE-REG-70` 至 `KONE-REG-77`、`KONE-REG-79` 至 `KONE-REG-87`、`KONE-REG-95` 至 `KONE-REG-102`、`KONE-REG-110` 至 `KONE-REG-115`。其中 `70–73` 覆盖产品创建和团队、跨产品交付、独立迭代和版本调整、进度与发版范围。`74–77` 覆盖三人协作、迭代 Bug 的版本与测试包号、并发回归和发布追溯。`79–81` 覆盖旧交付项目有同号版本时从产品直接升级、版本归属与返回路径、导出文件的团队区分。`82–87` 覆盖交付项目状态与筛选、执行总览、需求跟踪矩阵、测试总览、提前跟踪与正式绑定计划。`110–115` 覆盖大盘权限和统计、版本风险与发布条件、巡检触发、待办分派及再次提醒。只在隔离环境中操作虚构项目和账号，登记发布不连接生产环境。接口和浏览器脚本从仓库根目录执行。浏览器检查沿用仓库的 Playwright 与可用 Chromium 配置。
+
+`KONE-REG-95` 至 `KONE-REG-102` 串联产品选定 PRD 修订、设计快照、技术评审和委派小卡。用同一需求的多个轮次和两名测试账号核对历史保留、访问权限和重复委派。使用隔离队列和模拟模型，验证小卡直接生成覆盖矩阵、快照本地文字识别、矩阵内澄清和重新匹配。再核对删除任务后重新委派、撤销项目权限后的任务与追溯隔离。核对正式用例库与团队知识库未改变。
+
+`test_delivery_release_owner.py` 检查版本移交和代发限制。`delivery-todos.cjs` 核对健康度和待办抽屉的交接提示。`delivery-cycle.cjs` 使用独立临时数据库和两个普通账号，覆盖从建版到登记发布的流程、验收退回、复测、切回标签页刷新及并发提交保护。
+
+`delivery-trio.cjs` 在旧交付项目已有同号版本的隔离环境中从「我的产品」直接规划版本，将产品团队的测试交给独立账号，验证升级版本、提交迭代 Bug、回归失败退回、再修复后自动关闭、测试完成、产品验收与发布，核对交付项目数量和历史未变。另用 `test_delivery_bugs.py`、`delivery-bugs.cjs` 和 `delivery-release.cjs` 核对版本归属、并发提交和版本记录反查。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_delivery.py tests/test_delivery_bugs.py tests/test_delivery_intake.py tests/test_delivery_review.py tests/test_delivery_delegate.py tests/test_delivery_review_privacy.py tests/test_delivery_plan_binding.py tests/test_delivery_directory.py tests/test_delivery_products.py tests/test_delivery_start.py tests/test_delivery_release_owner.py tests/test_delivery_portfolio.py tests/test_delivery_project_tracking.py tests/test_delivery_sprint.py tests/test_delivery_risk.py tests/test_delivery_patrol.py tests/test_operation_guide.py tests/test_guide_updates.py tests/test_guide_impact.py)
+node backend/tests/delivery-reports.cjs
+node backend/tests/delivery-reports.cjs --browser
+node backend/tests/delivery-work.cjs
+node backend/tests/delivery-review.cjs
+KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/delivery-review-http.cjs
+node backend/tests/delivery-todos.cjs
+node backend/tests/delivery-bugs.cjs
+node backend/tests/delivery.cjs
+node backend/tests/delivery-project-tracking.cjs
+node backend/tests/delivery-execution.cjs
+node backend/tests/delivery-trace.cjs
+node backend/tests/delivery-overview.cjs
+KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/delivery-patrol.cjs
+node backend/tests/ai-work-report.cjs
+node backend/tests/delivery-guide.cjs
+node backend/tests/delivery-dispatch.cjs
+node backend/tests/delivery-release.cjs
+KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/delivery-http.cjs
+KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/delivery-cycle.cjs
+KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/delivery-trio.cjs
+```
+
+## 智能导入与首页对话回归
+
+`KONE-REG-103` 至 `KONE-REG-109` 覆盖两个入口共用预览、模块归属、过期确认、文档澄清、模型调用、文档转用例、常用提问、个人技能、常用对话置顶与历史隔离。使用独立测试库和虚构文件。模型测试使用模拟响应，真实服务需另行核对。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_home_documents.py tests/test_smart_import.py tests/test_home_shelf.py tests/test_workbench_roles.py)
+node backend/tests/import-preview.cjs
+KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/home-files.cjs
 ```

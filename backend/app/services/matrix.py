@@ -135,8 +135,7 @@ def display(db, job, card):
 
 
 def _windows(job, db):
-    state = job.state
-    docs = coverage.collect_sources(db, job.owner, state["attachment_ids"], state["confirmed"], state["message"])
+    docs = coverage.job_sources(db, job)
     slices = []
     for sid, (name, body) in docs.items():
         start = 0
@@ -200,6 +199,9 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
             parts[sid] = (f"{title} · 字符 {start + 1}–{stop}", body)
             n += 1
         rows = builder(*args, documents=parts, **options)
+        if state.get("delivery_review"):
+            from .delivery_analysis import review_visuals
+            review_visuals(rows, parts)
     card.update(
         cursor=n,
         total_parts=len(windows),

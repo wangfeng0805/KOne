@@ -31,7 +31,23 @@ const card=()=>({job_id:job.id,type:'coverage',revision,items,total_parts:1,curs
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',route=>{
       const req=route.request(),p=new URL(req.url()).pathname;
+      // The intentionally rejected request emits a diagnostic, not a second business operation.
+      if (p === '/api/platform/runtime-logs/browser' && req.method() === 'POST') {
+        const diagnostic = req.postDataJSON();
+        assert.equal(diagnostic.kind, 'http');
+        assert.equal(diagnostic.status, 409);
+        return route.fulfill({json:{ok:true}});
+      }
       if(p==='/' || p.startsWith('/static/')) return route.fulfill({path:path.join(root,p==='/'?'index.html':p.slice(8))});
+      if(p==='/api/guide') return route.fulfill({json:{articles:[
+        {id:'impact',title:'变更影响',group:'测试',summary:'裁剪',steps:[],tips:[],keywords:[],related:[]}
+      ]}});
+      if(p==='/api/guide/ask') {
+        assert.match(req.postData(),/name="job_id"\s+example/);
+        return route.fulfill({json:{route:'data',answer:'标准测试 4 项 → 3 项',impact:{
+          job_id:job.id,revision,story:'123',items:[{id:'F1',title:names[1],reason:'影响依据 1'}]
+        }}});
+      }
       if(req.method()==='POST') posts.push([p,req.postDataJSON()]);
       if(p===endpoint){
         if(conflict) return route.fulfill({status:409,json:{detail:'审核版本冲突'}});
@@ -126,6 +142,22 @@ const card=()=>({job_id:job.id,type:'coverage',revision,items,total_parts:1,curs
     assert.equal(await entries.count(),1);
     assert.equal(await apply.count(),0);
     assert.equal(await undo.count(),0);
+    await page.locator('.operation-guide-trigger').click();
+    const q=page.getByRole('textbox',{name:'操作问题'});
+    await q.fill('本次暂缓了哪些？');
+    await q.press('Enter');
+    await page.getByText('需求数据直答 · 未调用模型').waitFor();
+    assert.match(await page.locator('.og-impact li').innerText(),/F1.*车票查费.*影响依据 1/s);
+    const href=await page.getByRole('link',{name:/打开本次暂缓/}).getAttribute('href');
+    assert.equal(href,'#guide-impact/example/'+revision);
+    await page.goto('http://fixture.test/?jump'+href);
+    await view.locator('[aria-label="本次暂缓"][aria-pressed="true"]').waitFor();
+    assert.equal(await entries.count(),1);
+    assert.match(await entries.innerText(),/F1/);
+    revision++;
+    await page.reload();
+    await page.getByText(/审核记录已变化/).waitFor();
+    assert.equal(await view.count(),0);
     assert.equal(posts.length,3);
     assert.ok(posts.every(([p])=>p===endpoint));
     assert.deepEqual(errors,[]);

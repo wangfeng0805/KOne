@@ -6,3 +6,4 @@ __pycache__/
 
 backend/bin/mac_ocr
 backend/node_modules/
+tools/prd-editor/node_modules/

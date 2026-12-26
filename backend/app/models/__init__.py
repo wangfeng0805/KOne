@@ -1,4 +1,4 @@
-"""统一数据模型注册中心：导入本包即向 Base.metadata 注册全量 49 张表（供启动建表与 Alembic 迁移）。"""
+"""统一数据模型注册中心：导入本包即向 Base.metadata 注册全部表（供启动建表与 Alembic 迁移）。"""
 from .core import (
     CASE_TYPES,
     SOURCES,
@@ -19,6 +19,8 @@ from .core import (
     SystemParameter,
     TestCase,
     User,
+    UserMemory,
+    UserMemoryPreference,
 )
 from .knowledge import (
     ArchiveDocument,
@@ -27,6 +29,10 @@ from .knowledge import (
     EnterpriseChange,
     EnterprisePassage,
     EnterpriseSource,
+    FeaturePrdComment,
+    FeaturePrdImage,
+    FeaturePrdLike,
+    FeaturePrdRevision,
     FeatureSpec,
     FeatureSpecDocument,
     KnowledgeDocument,
@@ -86,12 +92,18 @@ __all__ = [
     "SystemParameter",
     "TestCase",
     "User",
+    "UserMemory",
+    "UserMemoryPreference",
     "ArchiveDocument",
     "BugEvidence",
     "DocumentChunk",
     "EnterpriseChange",
     "EnterprisePassage",
     "EnterpriseSource",
+    "FeaturePrdComment",
+    "FeaturePrdImage",
+    "FeaturePrdLike",
+    "FeaturePrdRevision",
     "FeatureSpec",
     "FeatureSpecDocument",
     "KnowledgeDocument",

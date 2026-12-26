@@ -1,0 +1,10 @@
+.rdx .rdx-filters{margin:14px 0}
+.rdx .rd-muted{margin:12px 0 18px}
+.rdx small{color:var(--rd-sub)}
+.rdx .rd-table th,.rdx .rd-table td{white-space:nowrap}
+.rdx td:first-child{min-width:160px;max-width:290px}
+.rdx td:first-child .rd-link{white-space:normal;text-align:left;overflow-wrap:anywhere}
+.rdx .rdx-missing{color:#a04b09}
+.rdx td>span+.rd-link{display:block;font-size:12px}
+.rdx .rd-tag.warn{color:#995c15;background:#fff4dd}
+.rdx .rd-bar>*{max-width:100%}

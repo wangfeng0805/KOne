@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .api import archive, case_reviews, deletions, features, platform, enterprise, bugs, operations, knowledge, auth, cases, catalog, chat, test_plans, zentao
-from .api import export_templates, delegation, support, guide, traces, runtime_logs
+from .api import home_documents, home_shelf, delivery, delivery_delegate, export_templates, delegation, support, guide, traces, runtime_logs, memory
 from .ai_platform import dispatch, model_settings, tracing, gateway
 from .api.model_settings import router as model_router
 from .ai_platform.model_mode import MODES, use_mode
@@ -22,6 +22,7 @@ from .config import settings
 from .db import Base, SessionLocal, engine, ensure_schema
 from .models import Library
 from .services.auth import ensure_admin
+from .services import delivery_patrol
 from .services.cases import rebuild_index
 from .services import field_search
 from .services.modules import backfill_case_hierarchy, seed_default_tree
@@ -70,11 +71,13 @@ async def lifespan(_: FastAPI):
     dispatch.pump()
     await asyncio.to_thread(runtime_logs.cleanup)
     cleanup = asyncio.create_task(_trace_cleanup())
+    inspection = asyncio.create_task(delivery_patrol.schedule())
     try:
         yield
     finally:
         cleanup.cancel()
-        await asyncio.gather(cleanup, return_exceptions=True)
+        inspection.cancel()
+        await asyncio.gather(cleanup, inspection, return_exceptions=True)
 
 
 async def collect_model_calls(request: HTTPConnection):
@@ -99,8 +102,13 @@ app.include_router(delegation.router)
 app.include_router(support.router)
 app.include_router(model_router)
 app.include_router(guide.router)
+app.include_router(home_documents.router)
+app.include_router(home_shelf.router)
+app.include_router(delivery.router)
+app.include_router(delivery_delegate.router)
 app.include_router(traces.router)
 app.include_router(runtime_logs.router)
+app.include_router(memory.router)
 
 
 @app.get("/healthz")
@@ -162,8 +170,11 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 @app.get("/")
 def home():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
-    for name in ("runtime-logs.js", "model-settings.js", "model-settings.css", "model-modes.css", "operation-guide.js", "operation-guide.css", "support.js", "support.css", "workbench.js", "workbench.css", "work-report.js", "requirement-pool.js", "execution-trace.js", "execution-trace.css", "platform.js", "platform.css", "app.js", "app.css", "yuque-reader.js", "matrix.js", "matrix.css",
-                 "enterprise.js", "enterprise.css", "archive-knowledge.js", "archive-knowledge.css", "feature-specs.js", "feature-specs.css", "test-plans.js", "case-reviews.js", "testing-governance.css", "bugs.js", "bugs.css", "client-excel.js", "client-excel.css", "step-files.js"):
+    for name in ("delivery-patrol.js", "delivery-patrol.css", "delivery-overview.js", "delivery-overview.css",
+                 "home-desk.css", "home-desk.js", "smart-import.css", "smart-import.js",
+                 "delivery-execution.css", "delivery-execution.js", "delivery-trace.js", "delivery-trace.css",
+                 "delivery.js", "delivery-portfolio.js", "delivery-portfolio.css", "delivery-guide.js", "delivery-guide.css", "delivery-members.js", "delivery-members.css", "delivery-dispatch.js", "delivery-dispatch.css", "delivery-release.js", "delivery-release.css",  "delivery.css", "delivery-review.js", "delivery-work.js", "delivery-work.css", "delivery-bugs.js", "delivery-bugs.css", "delivery-reports.js", "delivery-reports.css", "runtime-logs.js", "model-settings.js", "model-settings.css", "model-modes.css", "operation-guide.js", "operation-guide.css", "support.js", "support.css", "workbench.js", "workbench.css", "work-report.js", "requirement-pool.js", "execution-trace.js", "execution-trace.css", "platform.js", "platform.css", "app.js", "app.css", "yuque-reader.js", "matrix.js", "matrix.css",
+                 "enterprise.js", "enterprise.css", "archive-knowledge.js", "archive-knowledge.css", "prd-templates.js", "feature-specs.js", "feature-specs.css", "prd-editor.css", "test-plans.js", "case-reviews.js", "testing-governance.css", "bugs.js", "bugs.css", "client-excel.js", "client-excel.css", "step-files.js"):
         ver = int((STATIC / name).stat().st_mtime)
         html = html.replace(f"/static/{name}\"", f"/static/{name}?v={ver}\"")
     return HTMLResponse(html, headers={"Cache-Control": "no-cache, must-revalidate"})

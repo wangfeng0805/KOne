@@ -60,7 +60,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       assert.equal(await page.locator('.kw-card').count(),5);
       if(process.env.KASI_SHOTS) await page.screenshot({path:path.join(process.env.KASI_SHOTS,'home.png')});
       assert.doesNotMatch(await page.locator('.kw').innerText(),/AI 评测中心|运营 Agent|客服 Agent/);
-      assert.deepEqual(await page.locator('.workspace-nav button').allTextContents(),['工作台','需求中心','企业知识中心','平台管理']);
+      assert.deepEqual(await page.locator('.workspace-nav button').allTextContents(),['工作台','需求中心','研发管理','企业知识中心','平台管理']);
       assert.doesNotMatch(await page.locator('.kw').innerText(),/场景演示|开始业务评审/);
       const side=page.locator('.ks-menu:visible');
       for(const item of ['我的工作台','我的待办','最近使用','最近参与的需求']) assert.ok((await side.allTextContents()).join('').includes(item),item);

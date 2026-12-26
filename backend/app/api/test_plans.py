@@ -22,6 +22,8 @@ class PlanCreate(BaseModel):
     name: str = Field(min_length=1, max_length=256)
     version: str = Field("", max_length=64)
     product: str = Field("", max_length=128)
+    customer: str = Field("", max_length=96)
+    environment: str = Field("", max_length=96)
     project: str = Field("", max_length=128)
     owner: str = Field("", max_length=64)
     status: PlanStatusLiteral = "active"
@@ -38,6 +40,8 @@ class PlanUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=256)
     version: str | None = Field(default=None, max_length=64)
     product: str | None = Field(default=None, max_length=128)
+    customer: str | None = Field(default=None, max_length=96)
+    environment: str | None = Field(default=None, max_length=96)
     project: str | None = Field(default=None, max_length=128)
     owner: str | None = Field(default=None, max_length=64)
     status: PlanStatusLiteral | None = None
@@ -64,6 +68,7 @@ class ExecutionUpdate(BaseModel):
     actual_result: str | None = Field(default=None, max_length=4000)
     bug_ids: str | None = Field(default=None, max_length=256)
     step_results: list[dict] | None = None
+    expectation_key: str | None = Field(default=None, max_length=1024)
     assignee: str | None = Field(default=None, max_length=64)
 
 
@@ -71,6 +76,7 @@ class PlanBatchUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     case_ids: list[int] = Field(min_length=1, max_length=2000)
     exec_status: ExecStatusLiteral | None = None
+    expectation_keys: dict[int, str] | None = Field(default=None, max_length=2000)
     assignee: str | None = Field(default=None, max_length=64)
     actual_result: str = Field("", max_length=4000)
     bug_ids: str = Field("", max_length=256)

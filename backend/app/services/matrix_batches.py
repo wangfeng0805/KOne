@@ -101,11 +101,14 @@ def start(db, owner, job_id, items, revision):
 
 
 def progress(db, owner, job_id):
-    row = db.query(GenerationJob.status, GenerationJob.state["matrix_run"]).filter_by(
-        id=job_id, owner=owner).first()
+    row = db.query(GenerationJob.status, GenerationJob.state["matrix_run"]).filter(
+        GenerationJob.id == job_id, GenerationJob.owner == owner,
+        GenerationJob.state["delivery_review"].as_string().is_(None)).first()
     if row and row[1]:
         return dict(row[1], queued=True) if row.status == JobStatus.QUEUED else row[1]
     job = jobs.load(db, owner, job_id)
+    if batch := job.state.get("matrix_run"):
+        return dict(batch, queued=True) if job.status == JobStatus.QUEUED else batch
     card = jobs.card_of(job, "coverage")
     if not card:
         raise HTTPException(409, "当前任务没有测试范围")

@@ -18,7 +18,8 @@ from ..db import get_db
 from ..models import CASE_TYPES, Attachment, CaseHistory, Library, TestCase, User
 from ..schemas import BatchUpdate, CaseActivityFilters, CaseCreate, CaseUpdate, DraftAccept, SearchRequest, SimilarRequest
 from ..services.audit import batch_item, batch_record, case_change, record
-from ..schemas import RestoreRequest, Step
+from ..schemas import ExpectationPreview, RestoreRequest, Step
+from ..services import expectations
 from ..services import case_reviews as review_svc, case_steps, test_plans as plan_svc
 from ..services import cases as case_svc
 from ..services import client_excel, doc_parser, importer, scope, zentao
@@ -85,7 +86,7 @@ def list_cases(library_id: int | None = None, module_id: int | None = None,
     lib_id = _default_lib_id(db, library_id)
     q = _query(db, lib_id, module_id, status, priority, case_type, stage, source, version, requirement_ids, kw)
     q = scope.apply_filters(q, project, customer, tags)
-    q = q.filter(*case_svc.activity_conditions(activity.model_dump()))
+    q = q.filter(*case_svc.activity_conditions(activity.model_dump(), db))
     total = q.count()
     rows = (q.options(undefer_group("case_activity")).order_by(TestCase.id.desc())
             .offset((page - 1) * size).limit(size).all())
@@ -117,7 +118,7 @@ def _export_rows(library_id: int | None = None, module_id: int | None = None,
     query = _query(db, lib_id, module_id, status, priority, case_type, stage, source,
                    version, requirement_ids, None)
     query = scope.apply_filters(query, project, customer, tags)
-    query = query.filter(*case_svc.activity_conditions(activity.model_dump())).options(undefer_group("case_activity"))
+    query = query.filter(*case_svc.activity_conditions(activity.model_dump(), db)).options(undefer_group("case_activity"))
     if ids:
         id_list = [int(i) for i in ids.split(",") if i.strip().isdigit()]
         by_id = {c.id: c for c in query.filter(TestCase.id.in_(id_list))}
@@ -218,6 +219,18 @@ def get_case(case_id: int, db: Session = Depends(get_db), _: User = Depends(requ
     return case_svc.to_dict(case, module_paths(db).get(case.module_id, ""))
 
 
+@router.post("/cases/preview-expectations")
+def preview_expectations(body: ExpectationPreview, _: User = Depends(require_qa)):
+    steps = [step.model_dump() for step in body.steps]
+    expectations.validate_case(body.projects, body.environments, steps)
+    context = dict(customer=body.customer, project=body.project, environment=body.environment)
+    try:
+        applies = expectations.applicable(body, **context)
+        return {"applicable": applies, "steps": expectations.resolve_steps(steps, **context) if applies else []}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.post("/cases")
 def create_case(body: CaseCreate, db: Session = Depends(get_db), user: User = Depends(require_qa)):
     data = body.model_dump(exclude={"attachment_ids"})
@@ -238,7 +251,7 @@ def update_case(case_id: int, body: CaseUpdate, db: Session = Depends(get_db),
     case = _lock_case(db, case_id, body.expected_revision)
     before = case_svc.snapshot_case(case)
     data = body.model_dump(exclude={"expected_revision", "note", "attachment_ids"})
-    for key in ("projects", "tags"):
+    for key in ("projects", "tags", "environments", "steps"):
         if key not in body.model_fields_set:
             data.pop(key, None)  # Legacy clients must not erase classification.
     for key in zentao.DOCUMENT_FIELDS:
@@ -247,7 +260,6 @@ def update_case(case_id: int, body: CaseUpdate, db: Session = Depends(get_db),
     case_svc.prepare_documents(data, case)
     case_svc.update_case(db, case, data, user.display_name or user.username, body.note)
     _bind_attachments(db, case, body.attachment_ids or [], user.username, explicit_fields=body.model_fields_set)
-    review_svc.on_case_updated(db, case)
     case_change(db, user.username, "编辑用例", case, before)
     db.commit()
     db.refresh(case)
@@ -307,7 +319,6 @@ def batch_update(body: BatchUpdate, db: Session = Depends(get_db), user: User = 
         case_svc.update_case(db, case, row_data, user.display_name or user.username, "批量修改",
                              directory_paths=paths)
         if case.revision != revision:
-            review_svc.on_case_updated(db, case)
             changes.append(batch_item(case, before))
     operation_id = batch_record(db, user.username, changes, len(rows))
     db.commit()
@@ -333,14 +344,16 @@ def restore(case_id: int, body: RestoreRequest, db: Session = Depends(get_db), u
     before = case_svc.snapshot_case(case)
     note = f"从 R{case.revision} 回退到 R{body.revision}"
     snapshot = dict(target.snapshot)
+    snapshot.setdefault("environments", [])
+    # Restoring pre-feature snapshots must clear newer overrides.
     if "steps" in snapshot:
-        snapshot["steps"] = case_steps.keep_files(case_steps.read_steps(snapshot["steps"], case.id),
+        steps = [dict(s, expected_overrides=s.get("expected_overrides") or []) for s in snapshot["steps"]]
+        snapshot["steps"] = case_steps.keep_files(case_steps.read_steps(steps, case.id),
                                                   {a.id for a in case.attachments})
     case_svc.update_case(db, case, snapshot, user.display_name or user.username, note,
                          directory_paths=module_paths(db, case.library_id))
     if case.revision == body.expected_revision:
         raise HTTPException(409, "目标版本与当前内容相同，无需回退")
-    review_svc.on_case_updated(db, case)
     case_change(db, user.username, "回退用例", case, before, note)
     db.commit()
     case_svc.sync_index(db, [case.id])
@@ -465,13 +478,41 @@ async def upload(case_id: int, file: UploadFile = File(...), kind: str = Form("a
     return await _save_upload(db, user, file, kind, case_id)
 
 
-@router.get("/attachments/{att_id}/file")
-def download(att_id: int, db: Session = Depends(get_db), user: User = Depends(require_qa)):
-    att = db.get(Attachment, att_id)
-    if not att or (att.case_id is None and att.uploaded_by != user.username) or not Path(att.stored_path).exists():
+def _read_attachment(db: Session, att_id: int, user: User) -> Attachment:
+    # A copied link never delegates the uploader's access to pending attachments.
+    att = db.query(Attachment).filter(
+        Attachment.id == att_id,
+        or_(
+            (Attachment.case_id.is_(None)) & (Attachment.uploaded_by == user.username),
+            Attachment.case.has(TestCase.status != "deleted"),
+        ),
+    ).first()
+    if not att or not Path(att.stored_path).is_file():
         raise HTTPException(404, "附件不存在")
-    return FileResponse(att.stored_path, media_type=att.mime, filename=att.filename,
-                        content_disposition_type="inline")
+    return att
+
+
+@router.get("/attachments/{att_id}")
+def attachment_info(att_id: int, response: Response, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    att = _read_attachment(db, att_id, user)
+    response.headers["Cache-Control"] = "private, no-store"
+    return {**case_steps.file_metadata(att), "preview": (att.extracted_text or "")[:4000]}
+
+
+_INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "application/pdf", "text/plain"}
+
+
+@router.get("/attachments/{att_id}/file")
+def download(att_id: int, download: bool = False, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    att = _read_attachment(db, att_id, user)
+    # Upload MIME is client-supplied. Never serve active formats like HTML or SVG inline.
+    mime = att.mime.partition(";")[0].strip().lower()
+    inline = mime in _INLINE_TYPES
+    return FileResponse(
+        att.stored_path, media_type=mime if inline else "application/octet-stream", filename=att.filename,
+        content_disposition_type="inline" if inline and not download else "attachment",
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
+    )
 
 
 @router.delete("/attachments/{att_id}")
@@ -503,11 +544,18 @@ def delete_attachment(att_id: int, expected_revision: int | None = Query(None, g
 
 # ---------- 导入 ----------
 @router.post("/imports/excel")
-async def import_excel(library_id: int = Form(1), file: UploadFile = File(...),
-                       source: str = Form("import"), status: str = Form("active"),
-                       default_module: str = Form(""), dry_run: bool = Form(True),
-                       db: Session = Depends(get_db), user: User = Depends(require_qa)):
+def import_excel(library_id: int = Form(1), file: UploadFile = File(...),
+                 source: str = Form(""), status: str = Form("active"),
+                 default_module: str = Form(""), dry_run: bool = Form(True),
+                 smart: bool = Form(False), sheet: str = Form(""), columns: str = Form("{}"),
+                 module_id: int | None = Form(None), token: str = Form(""),
+                 db: Session = Depends(get_db), user: User = Depends(require_qa)):
     lib_id = _default_lib_id(db, library_id)
+    if smart:
+        from ..services.smart_import import analyze_import
+        return analyze_import(db, user, lib_id, file.filename or "", read_upload(file),
+                              source or "auto", status, sheet, columns, module_id, dry_run, token)
+    source = source or "import"
     if source not in ("import", "zentao"):
         raise HTTPException(400, "source 只能是 import 或 zentao")
     content = read_upload(file)
@@ -581,6 +629,7 @@ def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User =
         }
         case_svc.prepare_documents(data)
         try:
+            data["environments"] = expectations.normalize_environments(d.get("environments", []))
             data["projects"] = scope.normalize(d.get("projects", []), projects=True)
             data["tags"] = scope.normalize(d.get("tags", []))
         except ValueError as exc:

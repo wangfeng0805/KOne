@@ -151,11 +151,21 @@ window.FeatureTreeNav = {
 
 window.FeatureWorkspace = {
   name: 'FeatureWorkspace',
+  components: {
+    PrdTemplates: window.PrdTemplates,
+    PrdEditor: Vue.defineAsyncComponent({
+      loader: () => import('/static/prd-editor.js?v=feishu-1').then(m => m.default),
+      loadingComponent: { template: '<p>正在加载编辑器…</p>' },
+      errorComponent: { template: '<p role="alert">编辑器加载失败，请刷新后重试。</p>' },
+    }),
+  },
   props: {
     api: { type: Function, required: true },
     libraryId: { type: Number, default: 1 },
     canManage: { type: Boolean, default: false },
     featureId: { type: Number, default: null },
+    authorOnly: Boolean,
+    drafts: { type: Map, required: true },
     scope: { type: Object, default: null },
     token: { type: String, default: '' },
   },
@@ -182,7 +192,11 @@ window.FeatureWorkspace = {
     const scopeList = ref([]);
     const detail = ref(null);
     const tab = ref('prd');
-    const previewMode = ref(false);
+    const uploading = ref(false);
+    const draftKey = props.libraryId + ':' + props.featureId;
+    const conflicted = ref(false);
+    const expected = () => ({expected_updated_at:detail.value.updated_at});
+    const query = () => new URLSearchParams({library_id:props.libraryId,...expected()});
     const saving = ref(false);
 
     const form = reactive({
@@ -234,12 +248,21 @@ window.FeatureWorkspace = {
       }
     }
 
-    const renderedPrd = computed(() => {
-      if (window.renderArchiveMarkdown) {
-        return window.renderArchiveMarkdown(form.current_prd || '（暂无现行 PRD 口径，可在右侧编辑或点击「AI 从关联文档合成现行口径」）', 0, props.token);
-      }
-      return form.current_prd || '';
+    const dirty = computed(() => Boolean(detail.value) && Object.keys(form).some(
+      k => form[k] !== (detail.value[k] || (k === 'status' ? 'draft' : ''))));
+    watch(() => [dirty.value, ...Object.values(form),detail.value?.updated_at], () => {
+      if (!props.featureId || !detail.value) return;
+      if (dirty.value) {
+        if (!conflicted.value) props.drafts.set(draftKey,{form:{...form},stamp:detail.value.updated_at});
+        else if (props.drafts.has(draftKey)) props.drafts.get(draftKey).form = {...form};
+      } else props.drafts.delete(draftKey);
     });
+    async function discard(){
+      try {
+        await ElMessageBox.confirm('丢弃本页尚未保存的修改并加载最新正文？','重新加载',{type:'warning'});
+      } catch {return;}
+      await loadDetail(true);
+    }
 
     async function loadScopeList() {
       if (!props.scope) return;
@@ -259,7 +282,7 @@ window.FeatureWorkspace = {
       }
     }
 
-    async function loadDetail() {
+    async function loadDetail(dropDraft = false) {
       if (!props.featureId) {
         detail.value = null;
         return;
@@ -267,6 +290,9 @@ window.FeatureWorkspace = {
       loading.value = true;
       try {
         const data = await props.api(`${base}/${props.featureId}?library_id=${props.libraryId}`);
+        if (dropDraft) props.drafts.delete(draftKey);
+        const cached = props.drafts.get(draftKey);
+        conflicted.value = Boolean(cached && cached.stamp !== data.updated_at);
         detail.value = data;
         Object.assign(form, {
           name: data.name || '',
@@ -279,6 +305,10 @@ window.FeatureWorkspace = {
           current_prd: data.current_prd || '',
           clarification_notes: data.clarification_notes || '',
         });
+        if (cached) {
+          Object.assign(form, cached.form);
+          ElMessage.info('已恢复本页尚未保存的 PRD 修改');
+        }
       } catch (e) {
         ElMessage.error(e.message || '加载功能点详情失败');
       } finally {
@@ -286,23 +316,56 @@ window.FeatureWorkspace = {
       }
     }
 
-    async function saveFeature() {
-      if (!detail.value) return;
+    const applyingTemplate = ref(false);
+    async function applyTemplate(template_id) {
+      if (applyingTemplate.value || !detail.value || uploading.value || saving.value || conflicted.value) return;
+      const previous = form.current_prd;
+      if (previous.trim()) {
+        try {
+          await ElMessageBox.confirm('当前正文将被模板替换，包括尚未保存的修改。确认后仍需手动保存文档。',
+            '加载 PRD 模板', {type:'warning', confirmButtonText:'替换正文', cancelButtonText:'取消'});
+        } catch { return; }
+      }
+      applyingTemplate.value = true;
+      try {
+        const {name,product,module_name,version,project} = form;
+        const result = await props.api(`${base}/${detail.value.id}/template`, {
+          method:'POST', json:{library_id:props.libraryId,template_id,name,product,module_name,version,project},
+        });
+        if (form.current_prd !== previous || uploading.value || saving.value || conflicted.value) {
+          return ElMessage.warning('正文正在变化，请稍后重新选择模板');
+        }
+        form.current_prd = result.body;
+        ElMessage.success('模板已加载，请核对正文后保存');
+      } catch(e) { ElMessage.error(e.message || '模板加载失败'); }
+      finally { applyingTemplate.value = false; }
+    }
+
+    async function saveFeature(opts = {}) {
+      const silent = Boolean(opts && opts.silent);
+      if (!detail.value || saving.value || uploading.value || conflicted.value) return;
+      const submitted = {...form};
+      if (props.authorOnly) delete submitted.status;
+      if (submitted.current_prd.length > 300000) return ElMessage.warning('PRD 正文不能超过 30 万字符');
       if (!form.name.trim() || !form.product.trim()) {
-        ElMessage.warning('请填写产品和功能点名称');
+        if (!silent) ElMessage.warning('请填写产品和功能点名称');
         return;
       }
       saving.value = true;
       try {
         const updated = await props.api(`${base}/${detail.value.id}`, {
           method: 'PUT',
-          json: { library_id: props.libraryId, ...form },
+          json: { library_id: props.libraryId, ...submitted, ...expected() },
         });
         detail.value = updated;
-        ElMessage.success('功能点现行 PRD 已保存');
+        for (const key of Object.keys(submitted)) {
+          if (form[key] === submitted[key]) form[key] = updated[key] || '';
+        }
+        if (!silent) ElMessage.success(updated.is_file ? 'PRD 已保存' : '功能点现行 PRD 已保存');
         emit('changed');
       } catch (e) {
-        ElMessage.error(e.message || '保存失败');
+        if(e.status===409) conflicted.value=true;
+        if (!silent || e.status === 409) ElMessage.error(e.message || '保存失败');
       } finally {
         saving.value = false;
       }
@@ -311,11 +374,12 @@ window.FeatureWorkspace = {
     async function removeFeature() {
       if (!detail.value) return;
       try {
-        await ElMessageBox.confirm(`确认删除功能点「${detail.value.name}」？（不会删除已关联的底层历史文档）`, '删除确认', { type: 'warning' });
+        await ElMessageBox.confirm(`确认删除${detail.value.is_file ? 'PRD 文件' : '功能点'}「${detail.value.name}」？正文、历史版本和图片将同时删除，不可恢复。关联的底层历史文档会保留。`, '删除确认', { type: 'warning' });
       } catch { return; }
       try {
-        await props.api(`${base}/${detail.value.id}?library_id=${props.libraryId}`, { method: 'DELETE' });
-        ElMessage.success('功能点已删除');
+        await props.api(`${base}/${detail.value.id}?${query()}`, { method: 'DELETE' });
+        props.drafts.delete(draftKey);
+        ElMessage.success(detail.value.is_file ? 'PRD 文件已删除' : '功能点已删除');
         emit('changed');
         emit('back');
       } catch (e) {
@@ -328,7 +392,7 @@ window.FeatureWorkspace = {
       try {
         detail.value = await props.api(`${base}/${detail.value.id}/docs`, {
           method: 'POST',
-          json: { library_id: props.libraryId, doc_ids: docIds, relation: 'reference' },
+          json: { library_id: props.libraryId, doc_ids: docIds, relation: 'reference', ...expected() },
         });
         ElMessage.success(`已关联 ${docIds.length} 篇文档`);
         emit('changed');
@@ -340,7 +404,7 @@ window.FeatureWorkspace = {
     async function unbindDoc(docId) {
       if (!detail.value) return;
       try {
-        detail.value = await props.api(`${base}/${detail.value.id}/docs/${docId}?library_id=${props.libraryId}`, { method: 'DELETE' });
+        detail.value = await props.api(`${base}/${detail.value.id}/docs/${docId}?${query()}`, { method: 'DELETE' });
         ElMessage.success('已解除关联');
         emit('changed');
       } catch (e) {
@@ -391,9 +455,15 @@ window.FeatureWorkspace = {
       }
     }
 
-    function applySynthesized(mode) {
+    async function applySynthesized(mode) {
       if (!synResult.value?.draft_prd) return;
       if (mode === 'replace') {
+        if (form.current_prd && form.current_prd !== detail.value.current_prd) {
+          try {
+            await ElMessageBox.confirm('要用 AI 初稿替换尚未保存的正文吗？', '替换当前正文',
+              {type:'warning',confirmButtonText:'确认替换',cancelButtonText:'取消'});
+          } catch {return;}
+        }
         form.current_prd = synResult.value.draft_prd;
       } else {
         form.current_prd = (form.current_prd ? form.current_prd + '\n\n---\n\n' : '') + synResult.value.draft_prd;
@@ -417,12 +487,12 @@ window.FeatureWorkspace = {
     }
 
     async function runPromote() {
-      if (!detail.value) return;
+      if (!detail.value || dirty.value || uploading.value || conflicted.value) return;
       promoting.value = true;
       try {
         const res = await props.api(`${base}/${detail.value.id}/promote`, {
           method: 'POST',
-          json: { library_id: props.libraryId, ...promoteForm },
+          json: { library_id: props.libraryId, ...promoteForm, ...expected() },
         });
         detail.value = res.feature;
         form.status = res.feature.status;
@@ -431,6 +501,11 @@ window.FeatureWorkspace = {
         emit('promoted', res.source);
         emit('changed');
       } catch (e) {
+        if (e.status===409) {
+          conflicted.value=true;
+          promoteOpen.value=false;
+          tab.value='prd';
+        }
         ElMessage.error(e.message || '同步失败');
       } finally {
         promoting.value = false;
@@ -469,8 +544,8 @@ window.FeatureWorkspace = {
     }, { immediate: true });
 
     return {
-      statusMeta, docStatusMeta, loading, extracting, scopeList, detail, tab, previewMode, saving, form,
-      renderedPrd, fmtTime, saveFeature, removeFeature, bindDocIds, unbindDoc, openScopePrd,
+      statusMeta, docStatusMeta, loading, extracting, scopeList, detail, tab, uploading, dirty, conflicted, discard, saving, form,
+      applyTemplate, applyingTemplate, fmtTime, saveFeature, removeFeature, bindDocIds, unbindDoc, openScopePrd,
       bindOpen, bindQ, bindLoading, bindHits, openBindDialog, searchBindDocs,
       synOpen, synLoading, synInstruction, synResult, openSynthesize, runSynthesize, applySynthesized,
       promoteOpen, promoting, promoteForm, openPromote, runPromote, loadDetail,
@@ -488,12 +563,13 @@ window.FeatureWorkspace = {
             </div>
             <div class="fw-title-row">
               <h2>{{ scope.module_name || scope.product }}</h2>
-              <el-tag v-if="scopeList.some(f => f.promoted_source_id)" size="small" type="success" effect="plain">已同步 AI 知识库</el-tag>
+              <el-tag v-if="scopeList.some(f => f.promoted_source_id)" size="small" type="success" effect="plain">有知识库同步记录</el-tag>
               <el-tag v-else-if="scopeList.some(f => f.has_prd)" size="small" type="warning" effect="plain">已沉淀现行 PRD 草稿</el-tag>
               <span class="ek-muted">下方已自动筛选出该{{ scope.module_name ? '模块' : '产品' }}关联的全部历史文档</span>
             </div>
           </div>
           <div class="fw-actions">
+            <el-button type="primary" @click="$emit('create-feature', scope)">＋ 新建 PRD</el-button>
             <el-button type="primary" plain :loading="extracting" @click="openScopePrd">
               {{ scopeList.length ? '查看 / 编辑现行 PRD' : '维护 / AI 合成现行 PRD' }}
             </el-button>
@@ -506,7 +582,7 @@ window.FeatureWorkspace = {
         <header class="fw-head">
           <div>
             <div class="fw-crumb">
-              <el-button link type="primary" @click="$emit('back')">← 返回归档检索</el-button>
+              <el-button link type="primary" @click="$emit('back')">{{ detail.is_file ? '← 返回文档列表' : '← 返回归档检索' }}</el-button>
               <span>/ {{ detail.product }}<template v-if="detail.module_name"> / {{ detail.module_name }}</template></span>
             </div>
             <div class="fw-title-row">
@@ -514,42 +590,47 @@ window.FeatureWorkspace = {
               <el-tag :type="statusMeta[detail.status]?.tag || 'info'">{{ statusMeta[detail.status]?.label }}</el-tag>
               <el-tag v-if="detail.version" effect="plain">{{ detail.version }}</el-tag>
               <el-tag v-if="detail.project" type="warning" effect="plain">{{ detail.project }}</el-tag>
-              <el-tag v-if="detail.promoted_source" type="success" effect="plain">已同步 AI 知识库 #{{ detail.promoted_source.id }} R{{ detail.promoted_source.revision }}</el-tag>
+              <el-tag v-if="detail.promoted_source" :type="dirty || detail.promoted_source.content_current === false ? 'warning':'success'" effect="plain">{{ dirty || detail.promoted_source.content_current === false ? 'AI 知识库待更新' : '已同步 AI 知识库' }} · R{{ detail.promoted_source.revision }}</el-tag>
             </div>
           </div>
           <div class="fw-actions">
-            <el-button type="primary" plain @click="openSynthesize" :disabled="!detail.docs.length">AI 合成现行 PRD</el-button>
-            <el-button type="primary" :loading="saving" @click="saveFeature">保存现行口径</el-button>
-            <el-button v-if="canManage && form.status!=='deprecated'" type="success" plain @click="openPromote">
+            <el-button :disabled="uploading || saving" @click="$emit('create-feature', {product: form.product, module_name: form.module_name, project: form.project})">＋ 新建 PRD</el-button>
+            <el-button type="primary" plain v-if="!authorOnly" @click="openSynthesize" :disabled="uploading || !detail.docs.length">AI 合成现行 PRD</el-button>
+            <el-button type="primary" :loading="saving" :disabled="uploading || conflicted" @click="saveFeature">{{ detail.is_file ? '保存 PRD' : '保存现行口径' }}</el-button>
+            <el-button v-if="canManage && form.status!=='deprecated'" type="success" plain :disabled="dirty||uploading||saving||conflicted" :title="dirty?'请先保存现行口径':''" @click="openPromote">
               {{ detail.promoted_source ? '重新同步 AI 知识库' : '同步至 AI 知识库' }}
             </el-button>
-            <el-button link type="danger" @click="removeFeature">删除</el-button>
+            <el-button v-if="!authorOnly" link type="danger" @click="removeFeature">删除</el-button>
           </div>
         </header>
 
         <el-tabs v-model="tab" class="fw-tabs">
-          <el-tab-pane label="现行 PRD 口径" name="prd">
+          <el-tab-pane :label="detail.is_file ? 'PRD 正文' : '现行 PRD 口径'" name="prd">
             <div class="fw-meta-bar">
-              <el-input v-model="form.name" placeholder="功能点名称" size="small"/>
+              <el-input v-model="form.name" :placeholder="detail.is_file ? '文档标题' : '功能点名称'" size="small"/>
               <el-input v-model="form.product" placeholder="所属产品" size="small"/>
               <el-input v-model="form.module_name" placeholder="所属模块" size="small"/>
               <el-input v-model="form.project" placeholder="客户项目（留空为标准）" size="small"/>
               <el-input v-model="form.version" placeholder="当前版本（如 V2.5）" size="small"/>
-              <el-select v-model="form.status" size="small">
+              <el-select v-if="!authorOnly" v-model="form.status" size="small">
                 <el-option v-for="(m, k) in statusMeta" :key="k" :value="k" :label="m.label"/>
               </el-select>
             </div>
             <el-input v-model="form.summary" placeholder="一句话概述该功能点的核心职责与适用边界" size="small" style="margin-bottom:10px"/>
-            <div class="fw-editor-bar">
-              <strong>当前态现行 PRD 正文（Markdown）</strong>
-              <el-radio-group v-model="previewMode" size="small">
-                <el-radio-button :value="false">编辑</el-radio-button>
-                <el-radio-button :value="true">预览</el-radio-button>
-              </el-radio-group>
+            <div v-if="conflicted" class="pd-error" role="alert">其他人已更新此 PRD。请先复制本地修改，再加载最新版本合并。
+              <el-button type="primary" link @click="discard">重新加载</el-button>
             </div>
-            <div v-if="previewMode" class="ak-md-view" v-html="renderedPrd"></div>
-            <el-input v-else v-model="form.current_prd" type="textarea" :rows="14"
-              placeholder="编写或点右上角「AI 合成现行 PRD」自动基于下方关联文档生成当前态规则初稿…"/>
+            <prd-editor v-model="form.current_prd" :api="api" :feature="detail.id" :title="form.name" :is-file="detail.is_file"
+              :library="libraryId" :dirty="dirty" :saving="saving||conflicted" @busy="uploading=$event" @save="saveFeature($event)">
+              <template #templates>
+                <prd-templates :api="api" :can-manage="canManage" :disabled="applyingTemplate||uploading||saving||conflicted"
+                  @apply="applyTemplate"></prd-templates>
+              </template>
+            </prd-editor>
+            <div class="pd-notice" v-if="dirty">
+              修改仅保留在当前页面，保存后可由管理员同步至 AI 知识库。
+              <el-button link :disabled="uploading || saving" @click="discard">放弃修改</el-button>
+            </div>
             <div style="margin-top:12px">
               <strong style="display:block;margin-bottom:6px;font-size:13px">待澄清问题 / 客户定制例外备注</strong>
               <el-input v-model="form.clarification_notes" type="textarea" :rows="3"
@@ -557,7 +638,7 @@ window.FeatureWorkspace = {
             </div>
           </el-tab-pane>
 
-          <el-tab-pane :label="'关联文档 (' + detail.docs.length + ')'" name="docs">
+          <el-tab-pane v-if="!authorOnly" :label="'关联文档 (' + detail.docs.length + ')'" name="docs">
             <div class="fw-tab-bar">
               <span class="ek-muted">挂载在该功能点下的历史/增量语雀与飞书文档（按真实时间倒序），作为合成与核验现行 PRD 的依据。</span>
               <el-button size="small" type="primary" plain @click="openBindDialog">＋ 从归档库关联文档</el-button>
@@ -592,12 +673,13 @@ window.FeatureWorkspace = {
             </section>
           </el-tab-pane>
 
-          <el-tab-pane :label="'关联禅道需求 (' + detail.stories.length + ')'" name="stories">
-            <p class="ek-muted">自动汇总来自关联文档挂接及标题匹配的 2025/2026 禅道需求（SR / UR）。</p>
+          <el-tab-pane v-if="!authorOnly" :label="'关联禅道需求 (' + detail.stories.length + ')'" name="stories">
+            <p class="ek-muted">按已保存的 Figma 快照、关联文档及标题匹配禅道需求。同一设计节点仅供核对，不能确认需求已评审。</p>
             <el-empty v-if="!detail.stories.length" description="暂未匹配到关联禅道需求"/>
             <div v-for="s in detail.stories" :key="s.external" class="fw-list-row">
               <div>
                 <el-tag size="small" effect="plain">{{ s.kind }}</el-tag>
+                <el-tag v-if="s.source==='figma'" type="success" size="small" style="margin-left:6px">同一设计节点</el-tag>
                 <a v-if="s.url" :href="s.url" target="_blank" rel="noreferrer" style="margin-left:6px;font-weight:600">#{{ s.external }} {{ s.title }} ↗</a>
                 <b v-else style="margin-left:6px">#{{ s.external }} {{ s.title }}</b>
               </div>
@@ -605,7 +687,7 @@ window.FeatureWorkspace = {
             </div>
           </el-tab-pane>
 
-          <el-tab-pane :label="'关联测试用例 (' + detail.cases.length + ')'" name="cases">
+          <el-tab-pane v-if="!authorOnly" :label="'关联测试用例 (' + detail.cases.length + ')'" name="cases">
             <p class="ek-muted">自动关联用例库中同产品/模块或标题匹配的有效测试用例，点击可直接打开编辑。</p>
             <el-empty v-if="!detail.cases.length" description="暂未匹配到关联测试用例"/>
             <div v-for="c in detail.cases" :key="c.id" class="fw-list-row">
@@ -618,6 +700,8 @@ window.FeatureWorkspace = {
           </el-tab-pane>
         </el-tabs>
       </template>
+
+      <el-button v-else-if="featureId && !loading" link type="primary" @click="$emit('back')">← 返回文档列表</el-button>
 
       <!-- 从归档库搜索关联文档弹窗 -->
       <el-dialog v-model="bindOpen" title="从历史归档库关联文档" width="min(94vw, 680px)" append-to-body>
@@ -673,6 +757,63 @@ window.FeatureWorkspace = {
           <el-button type="primary" :loading="promoting" :disabled="!promoteForm.team_confirmed || !promoteForm.folder.trim()" @click="runPromote">确认进入 AI 知识库</el-button>
         </template>
       </el-dialog>
+    </section>
+  `,
+};
+
+window.PrdFiles = {
+  components: {PrdTemplates: window.PrdTemplates},
+  props: {
+    canManage: Boolean,
+    api: { type: Function, required: true }, libraryId: Number, product: String, moduleName: String,
+    query: String, authorOnly: Boolean, inScope: Boolean,
+  },
+  emits: ['create', 'edit', 'loaded'],
+  setup(props, { emit }) {
+    const files = Vue.ref([]);
+    const error = Vue.ref('');
+    Vue.watch(() => props.libraryId, async (id, _, cleanup) => {
+      let active = true;
+      cleanup(() => { active = false; });
+      files.value = [];
+      emit('loaded', []);
+      error.value = '';
+      try {
+        const data = await props.api('/api/enterprise/features/files?library_id=' + id);
+        if (!active) return;
+        files.value = data.items || [];
+        emit('loaded', files.value);
+      } catch (e) {
+        if (active) error.value = e.message || '文档列表加载失败';
+      }
+    }, { immediate: true });
+    const filtered = Vue.computed(() => {
+      const words = (props.query || '').trim().toLowerCase().split(/\s+/);
+      return files.value.filter(f => (!props.product || f.product === props.product)
+        && (!props.moduleName || f.module_name === props.moduleName)
+        && words.every(w => [f.name, f.product, f.module_name].join(' ').toLowerCase().includes(w)));
+    });
+    return { filtered, error };
+  },
+  template: `
+    <section v-if="!inScope || filtered.length || error" class="prd-files" aria-label="PRD 文档">
+      <header>
+        <strong>PRD 文档</strong>
+        <prd-templates v-if="canManage" :api="api" can-manage manage-only></prd-templates>
+        <span class="ek-muted" v-if="authorOnly">仅显示本人创建的文档，测试团队可查看和编辑。</span>
+        <span class="ek-muted" v-else>{{ filtered.length }} 篇 · 独立保存，不替换目录现行 PRD</span>
+        <el-button v-if="!inScope" type="primary" size="small"
+          @click="$emit('create', {product, module_name:moduleName})">＋ 新建 PRD</el-button>
+      </header>
+      <span v-if="error" role="alert">{{ error }}</span>
+      <div v-if="filtered.length" class="prd-file-list">
+        <button type="button" v-for="file in filtered" :key="file.id" @click="$emit('edit',file.id)">
+          <strong>{{ file.name }}</strong>
+          <span>{{ [file.product,file.module_name].filter(Boolean).join(' / ') }}</span>
+          <span>{{ file.archive_id ? '归档副本' : '' }}</span>
+          <b>编辑</b>
+        </button>
+      </div>
     </section>
   `,
 };

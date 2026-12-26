@@ -10,7 +10,7 @@ from . import registry, scheduling
 from .records import WorkEvent
 from .workforce import Assignment, list_workers
 from ..models import GenerationJob, Operation
-from ..services import jobs, matrix, review_groups
+from ..services import delivery_review, jobs, matrix, review_groups
 
 
 DELEGATED_ANALYSIS = "测试数字员工 · 小卡"
@@ -145,7 +145,7 @@ def _testing(db, user, start, totals, worker_totals):
     # Calculate pending counts only once per job. Unassigned and historical jobs
     # contribute to the aggregate but never to an arbitrary employee.
     grouped = defaultdict(lambda: dict(tasks=[], running=[], completed=[], queued=[]))
-    for job in rows:
+    for job in delivery_review.visible_jobs(db, user, rows):
         delegation = job.state.get("delegation") or {}
         if not delegation:
             personal.append(_pending(db, job))
@@ -157,7 +157,7 @@ def _testing(db, user, start, totals, worker_totals):
             worker_id = None
         if job.status in PENDING:
             collection = "tasks"
-            retry_read = job.status in ("tasks", "failed") and (
+            retry_read = not delegation.get("delivery") and job.status in ("tasks", "failed") and (
                 not job.state.get("messages") or not jobs.card_of(job, "zentao_story"))
             item = dict(_pending(db, job), reason=delegation.get("reason", ""), retry_read=retry_read)
             review = jobs.draft_review(job)

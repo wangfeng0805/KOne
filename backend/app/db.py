@@ -49,6 +49,75 @@ def get_db():
         db.close()
 
 
+def _execution_log_migration(insp, alters: list[str]) -> bool:
+    """Plan and membership links are optional. Return whether SQLite needs a table copy."""
+    table = "test_execution_logs"
+    columns = {c["name"]: c for c in insp.get_columns(table)}
+    additions = {
+        "expectation_snapshot": "JSON NOT NULL DEFAULT '{}'",
+        "source_plan_id": "INTEGER",
+        "plan_name": "VARCHAR(256) NOT NULL DEFAULT ''",
+        "version": "VARCHAR(64) NOT NULL DEFAULT ''",
+    }
+    for name, sql_type in additions.items():
+        if name not in columns:
+            alters.append(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
+    if "source_plan_id" not in columns:
+        # Old logs have no plan snapshot. Capture the best available values once.
+        alters.append("""UPDATE test_execution_logs SET
+            source_plan_id = plan_id,
+            plan_name = COALESCE((SELECT name FROM test_plans WHERE id = test_execution_logs.plan_id), ''),
+            version = COALESCE(
+                (SELECT NULLIF(TRIM(version), '') FROM test_plans WHERE id = test_execution_logs.plan_id),
+                (SELECT NULLIF(TRIM(version), '') FROM test_cases WHERE id = test_execution_logs.case_id),
+                '未指定版本')""")
+
+    fks = {f["constrained_columns"][0]: f for f in insp.get_foreign_keys(table)}
+    for name, parent in (("plan_id", "test_plans"), ("plan_case_id", "test_plan_cases")):
+        fk = fks.get(name)
+        correct = fk and fk["options"].get("ondelete") == "SET NULL"
+        if correct and columns[name]["nullable"]:
+            continue
+        if engine.dialect.name == "sqlite":
+            return True
+        if columns[name]["nullable"] is False:
+            alters.append(f"ALTER TABLE {table} ALTER COLUMN {name} DROP NOT NULL")
+        if not correct:
+            if fk:
+                quoted = engine.dialect.identifier_preparer.quote(fk["name"])
+                alters.append(f"ALTER TABLE {table} DROP CONSTRAINT {quoted}")
+            alters.append(f"ALTER TABLE {table} ADD FOREIGN KEY ({name}) REFERENCES {parent}(id) ON DELETE SET NULL")
+    return False
+
+
+def _detach_sqlite_log_fks(conn) -> None:
+    """SQLite cannot change a foreign key in place. Rebuild only this leaf table atomically."""
+    from sqlalchemy.schema import CreateTable
+    from .models import TestExecutionLog
+
+    table = TestExecutionLog.__table__
+    fields = {c["name"] for c in inspect(conn).get_columns(table.name)}
+    inbound = conn.exec_driver_sql("""
+        SELECT 1 FROM sqlite_master m WHERE m.type='table' AND EXISTS (
+            SELECT 1 FROM pragma_foreign_key_list(m.name) f WHERE f."table"='test_execution_logs')
+    """).first()
+    if fields != set(table.columns.keys()) or inbound:
+        raise RuntimeError("执行日志表结构与预期不符，已停止自动迁移")
+    objects = conn.exec_driver_sql("""SELECT sql FROM sqlite_master
+        WHERE tbl_name='test_execution_logs' AND type IN ('index', 'trigger') AND sql IS NOT NULL""").scalars().all()
+    names = ", ".join(table.columns.keys())
+    conn.exec_driver_sql("ALTER TABLE test_execution_logs RENAME TO test_execution_logs_old")
+    conn.execute(CreateTable(table))
+    conn.exec_driver_sql(f"INSERT INTO test_execution_logs ({names}) SELECT {names} FROM test_execution_logs_old")
+    mismatch = conn.exec_driver_sql("""SELECT
+        (SELECT COUNT(*) FROM test_execution_logs) <> (SELECT COUNT(*) FROM test_execution_logs_old)""").scalar()
+    if mismatch or conn.exec_driver_sql("PRAGMA foreign_key_check(test_execution_logs)").first():
+        raise RuntimeError("执行日志迁移校验失败，已停止自动迁移")
+    conn.exec_driver_sql("DROP TABLE test_execution_logs_old")
+    for sql in objects:
+        conn.exec_driver_sql(sql)
+
+
 def ensure_schema() -> None:
     """无损补齐新增列，兼容已有 PostgreSQL / SQLite 库。"""
     insp = inspect(engine)
@@ -109,12 +178,18 @@ def ensure_schema() -> None:
         if "uq_work_event_job_kind" not in {i["name"] for i in insp.get_indexes("ai_work_events")}:
             alters.append("CREATE UNIQUE INDEX IF NOT EXISTS uq_work_event_job_kind "
                           "ON ai_work_events (actor, job_id, kind)")
+    if "test_plans" in tables:
+        cols = {c["name"] for c in insp.get_columns("test_plans")}
+        for col in ("customer", "environment"):
+            if col not in cols:
+                alters.append(f"ALTER TABLE test_plans ADD COLUMN {col} VARCHAR(96) NOT NULL DEFAULT ''")
+    rebuild_logs = "test_execution_logs" in tables and _execution_log_migration(insp, alters)
     if "test_cases" in tables:
         cols = {c["name"] for c in insp.get_columns("test_cases")}
         for col in ("product", "module_name", "menu_l1", "menu_l2"):
             if col not in cols:
                 alters.append(f"ALTER TABLE test_cases ADD COLUMN {col} VARCHAR(128) NOT NULL DEFAULT ''")
-        for col in ("projects", "tags"):
+        for col in ("projects", "tags", "environments"):
             if col not in cols:
                 alters.append(f"ALTER TABLE test_cases ADD COLUMN {col} JSON NOT NULL DEFAULT '[]'")
             if engine.dialect.name == "postgresql":
@@ -160,7 +235,12 @@ def ensure_schema() -> None:
         ):
             if name not in cols:
                 alters.append(f"ALTER TABLE ai_user_requirements ADD COLUMN {name} {sql_type}")
-    if alters:
+    if alters or rebuild_logs:
         with engine.begin() as conn:
+            # Python's SQLite driver otherwise commits the early ALTERs separately.
+            if rebuild_logs and not conn.connection.driver_connection.in_transaction:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
             for sql in alters:
                 conn.execute(text(sql))
+            if rebuild_logs:
+                _detach_sqlite_log_fks(conn)

@@ -3,7 +3,7 @@ from ..models import BatchChange, Operation, STATUSES as CASE_STATUSES
 
 STATUSES = {**CASE_STATUSES, "deleted": "已删除"}
 
-LABELS = dict(projects="适用项目", tags="标签", priority="优先级", status="状态", title="标题", steps="步骤及预期",
+LABELS = dict(environments="适用环境", projects="适用项目", tags="标签", priority="优先级", status="状态", title="标题", steps="步骤及预期",
               product="产品", module_name="模块", menu_l1="一级菜单", menu_l2="二级菜单",
               module_id="目录", requirement_ids="需求 ID", version="业务版本", keywords="关键词",
               precondition="前置条件", case_type="类型", stage="阶段", prd_doc="需求文档",

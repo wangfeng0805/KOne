@@ -1,6 +1,6 @@
 // This view only reads the saved grouping. Edits and submission stay in the point review.
 const ScenarioReview = {
-  props:['groups','flows','rows','editable','busy'],
+  props:['groups','flows','rows','editable','busy','openDeferred'],
   emits:['locate','narrow'],
   setup(props) {
     const {ref,computed,watch,nextTick}=Vue;
@@ -20,6 +20,10 @@ const ScenarioReview = {
     const impact=computed(()=>risk.value?.impact);
     const strategy=ref('full'), scope=ref('in'), useImpact=ref(true);
     watch(risk,()=>choose(impact.value?'standard':'full'),{immediate:true});
+    if (props.openDeferred && impact.value?.deferred) {
+      scope.value='deferred';
+      Vue.onMounted(()=>requestAnimationFrame(()=>top.value?.scrollIntoView({block:'start'})));
+    }
     const adjusted=computed(()=>strategy.value==='standard' && impact.value && useImpact.value);
     const plans=computed(()=>{
       const saved=risk.value?.strategies;
@@ -171,7 +175,7 @@ const ScenarioReview = {
 // A row stays local until its server-owned sources and candidates have been rechecked.
 window.CoverageReview = {
   components:{ScenarioReview},
-  props: ['card', 'busy', 'label', 'historical'],
+  props: ['card', 'busy', 'label', 'historical', 'openDeferred', 'reviewMatrix'],
   emits: ['refresh', 'refine', 'scenarios', 'flows', 'risk', 'impact', 'pause', 'submit', 'open'],
   setup(props, {emit}) {
     const {computed, ref, watch, nextTick} = Vue;
@@ -185,6 +189,9 @@ window.CoverageReview = {
     const beforeIgnore = new WeakMap();
     const fields = { business_object:'业务对象', precondition:'前置条件', operation:'操作步骤', expected:'可观察预期', clarification:'澄清结果及依据' };
     const rows = computed(() => props.card.items);
+    const matrixPage = ref(1);
+    const matrixPageRows = computed(() => props.reviewMatrix?.slice((matrixPage.value-1)*20,matrixPage.value*20));
+    watch(()=>props.card.job_id,()=>{matrixPage.value=1});
     const rules = computed(()=>{
       const groups=new Map();
       for(const r of rows.value){
@@ -450,7 +457,7 @@ window.CoverageReview = {
       resetFilters();
       emit('refresh',props.card,more);
     }
-    return {helpTrigger,active,actions,fields,rows,rules,gaps,selection,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
+    return {helpTrigger,active,actions,fields,rows,rules,gaps,selection,matrixPage,matrixPageRows,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
       scenes,flows,view,showingScenes,preselection,narrow,undoNarrow,
       assessment,canRefine,retained,stale,unsaved,markChanged,filters,options,systems,system,filterBy,resetFilters,editingExclusion,
       pageSize,page,pageCount,pageRows,turnPage,expanded,toggleDetail,mergeOptions,markedIds,
@@ -496,6 +503,31 @@ window.CoverageReview = {
     </section>
     <template v-if="!running">
     <slot></slot>
+    <details v-if="reviewMatrix?.length" open class="cr-round-matrix">
+      <summary>本轮测试覆盖矩阵 · {{reviewMatrix.length}} 个测试点</summary>
+      <div class="cm-grid" :key="matrixPage">
+        <table aria-label="本轮测试覆盖矩阵">
+          <thead><tr><th>规则 / 测试点</th><th>测试内容与依据</th><th>覆盖状态</th></tr></thead>
+          <tbody>
+            <tr v-for="{p,state,tag,ids} in matrixPageRows" :key="p.id">
+              <td>{{p.rule_id || '补录'}}<br>
+                <button type="button" :aria-label="'定位测试点 '+p.id" @click="locate({row:p})">{{p.id}} ↘</button>
+              </td>
+              <td>{{p.point}}
+                <details v-if="p.source"><summary>{{p.dimension || '规则'}} · 查看依据</summary>
+                  <p>{{p.source}}</p><p v-if="p.clarification">{{p.clarification}}</p>
+                </details>
+              </td>
+              <td><el-tag size="small" :type="tag">{{state}}</el-tag>
+                <el-button v-for="id in ids" :key="id" link type="primary" @click="$emit('open',id)">#{{id}}</el-button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <el-pagination v-if="reviewMatrix.length>20" small class="cr-pages" layout="prev, pager, next"
+                     :pager-count="5" v-model:current-page="matrixPage" :page-size="20" :total="reviewMatrix.length"/>
+    </details>
     <div class="cr-bar cr-source" v-if="card.parts?.length">
       <details>
         <summary>资料范围 · 查看分段明细</summary>
@@ -584,7 +616,7 @@ window.CoverageReview = {
       <button type="button" :aria-pressed="view==='scenes'" @click="view='scenes'">业务场景</button>
       <button type="button" :aria-pressed="view==='points'" @click="view='points'">原测试点</button>
     </div>
-    <scenario-review v-if="showingScenes" :key="view" :groups="scenes.groups" :flows="view==='flows'?flows:null"
+    <scenario-review v-if="showingScenes" :open-deferred="openDeferred" :key="view" :groups="scenes.groups" :flows="view==='flows'?flows:null"
       :rows="rows" :editable="canRefine" :busy="readonly" @locate="locate" @narrow="narrow"/>
     <template v-else>
     <template v-if="assessment">

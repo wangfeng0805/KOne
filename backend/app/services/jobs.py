@@ -82,13 +82,15 @@ def _restore_story(job, card):
         zentao.clean_document_fields(draft)
 
 
-def load(db, owner, job_id, lock=False):
+def load(db, owner, job_id, lock=False, *, authorize=True):
     query = db.query(GenerationJob).filter_by(id=job_id, owner=owner)
     if lock:
         query = query.with_for_update()
     job = query.first()
     if not job:
         raise HTTPException(404, "任务不存在")
+    if authorize and job.state.get("delivery_review"):
+        delegated_work.check_access(db, job)
     story = card_of(job, "zentao_story")
     if story:
         _restore_story(job, story)
@@ -144,7 +146,7 @@ STORY_REQUIRED = "请先读取禅道研发需求（Story）编号或链接，再
 
 
 def require_source(job):
-    if not card_of(job, "zentao_story") and not job.state.get("bug_id"):
+    if not (card_of(job, "zentao_story") or job.state.get("bug_id") or job.state.get("delivery_review")):
         raise HTTPException(422, STORY_REQUIRED)
 
 
@@ -277,7 +279,7 @@ def prepare(db, owner, body, *, automatic=False):
     job.status = JobStatus.GENERATING if kind == "confirm_coverage" else JobStatus.ANALYSIS
     label = {"analyze": state["message"], "confirm_generation": "确认需求，分析测试点",
              "confirm_coverage": "确认测试范围，生成草稿"}
-    if kind == "confirm_generation" and decision_scope.all_ignored(card_of(job, "decision_card"), state["confirmed"]):
+    if kind == "confirm_generation" and decision_scope.all_ignored(card_of(job, "decision_card") or {}, state["confirmed"]):
         label[kind] = "确认本次不测试"
     if automatic and kind != "analyze":
         label[kind] = "小卡自动处理 · " + label[kind]
@@ -449,7 +451,7 @@ def generate(db, job, emit, *, retry_missing=True):
                     continue
                 draft.update(point_ids=ids, draft_id=uuid4().hex, attachment_ids=attachments)
                 confirmed = state["confirmed"].get("meta") or {}
-                if confirmed.get("requirement_ids") and not draft.get("requirement_ids"):
+                if confirmed.get("requirement_ids") and (state.get("delivery_review") or not draft.get("requirement_ids")):
                     draft["requirement_ids"] = confirmed["requirement_ids"]
                 for key in zentao.DOCUMENT_FIELDS:
                     if key in confirmed:
@@ -518,7 +520,7 @@ def _step(db, job, emit):
                          "note":state.get("message")}, summary=f"共 {len(files)} 份资料")
         status, text, cards = decision(db, job, emit, files)
     elif state["stage"] == "confirm_generation" and decision_scope.all_ignored(
-            card_of(job, "decision_card"), state["confirmed"]):
+            card_of(job, "decision_card") or {}, state["confirmed"]):
         status, text, cards = "completed", "本次已忽略全部测试范围，未生成测试点或用例。", []
     elif state["stage"] == "confirm_generation":
         label = "提取测试点并匹配历史用例" if matrix.source_allowed(job, "database") else "提取测试点"

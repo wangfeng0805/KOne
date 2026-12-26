@@ -17,8 +17,8 @@ const frontend = path.resolve(__dirname, '../../frontend');
     await page.evaluate(() => {
       window.calls = [];
       const articles = [
-        {id:'intro',title:'快速入门',group:'导读',summary:'先选任务',steps:['进入工作台'],tips:['保存草稿'],keywords:[],related:['tests']},
-        {id:'tests',title:'生成用例',group:'测试',summary:'阅读 <b>文档</b>',steps:['填写编号'],tips:['确认测试点'],keywords:['Story'],related:['intro']}
+        {id:'intro',title:'快速入门',group:'导读',summary:'先选任务',steps:['进入工作台'],tips:['保存草稿'],keywords:[],related:['tests'],questions:[{text:'如何入门？',answer:['先选任务']}]},
+        {id:'tests',title:'生成用例',group:'测试',summary:'阅读 <b>文档</b>',steps:['填写编号'],tips:['确认测试点'],keywords:['Story'],related:['intro'],questions:[{text:'怎么输入需求号？',answer:['填写编号']},{text:'下一步做什么？',answer:['确认测试点']}]}
       ];
       async function api(url,opts) {
         if (url==='/api/guide') {
@@ -55,6 +55,20 @@ const frontend = path.resolve(__dirname, '../../frontend');
     }
     await page.getByText(/文字提问先查手册/).waitFor();
     await page.getByText(/未匹配的文字问题/).waitFor();
+    await question.fill('还没写完');
+    await b('如何入门？').click();
+    const faqAnswer = page.locator('.og-faq-answer');
+    assert.equal(await faqAnswer.innerText(),'先选任务');
+    await page.locator('.og-nav button').filter({hasText:'生成用例'}).click();
+    await b('下一步做什么？').press('Enter');
+    assert.equal(await faqAnswer.innerText(),'确认测试点');
+    await search.fill('需求号');
+    await search.press('Enter');
+    assert.equal(await faqAnswer.innerText(),'填写编号');
+    assert.equal(await b('下一步做什么？').count(),0);
+    await b('阅读本章 →').click();
+    assert.equal(await question.inputValue(),'还没写完');
+    assert.deepEqual(await call(),[]);
     await search.fill('story');
     await search.press('Enter');
     await page.getByRole('heading',{name:'生成用例'}).waitFor();
@@ -91,6 +105,12 @@ const frontend = path.resolve(__dirname, '../../frontend');
     await page.getByRole('alert').filter({hasText:'5 MB'}).waitFor();
     const image = await page.evaluate(()=>document.createElement('canvas').toDataURL().split(',')[1]);
     await file.setInputFiles({name:'a.png',mimeType:'image/png',buffer:Buffer.from(image,'base64')});
+    await page.locator('.og-faq-toggle').click();
+    await b('怎么输入需求号？').click();
+    assert.equal(await faqAnswer.innerText(),'填写编号');
+    await b('阅读本章 →').click();
+    await page.getByAltText('待发送截图').waitFor();
+    assert.equal((await call()).length,2);
     await b('移除截图').click();
     assert.ok(await b('发送').isDisabled());
     for (const action of ['drop','paste']) {
@@ -121,10 +141,18 @@ const frontend = path.resolve(__dirname, '../../frontend');
     await page.getByRole('alert').filter({hasText:'无法读取手册'}).waitFor();
     await page.evaluate(()=>window.offline=false);
     await b('重试').click();
+    await page.locator('.og-faq-toggle').filter({hasText:'3'}).click();
+    await b('查看其他章节').click();
+    await search.fill('需求号');
+    await page.locator('.og-nav button').filter({hasText:'生成用例'}).click();
+    await b('怎么输入需求号？').click();
+    assert.equal(await faqAnswer.innerText(),'填写编号');
+    assert.ok(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await b('阅读本章 →').click();
     await b('提问').click();
     await question.waitFor();
     await page.getByText(/云端视觉模型/).waitFor();
-    await page.getByText(/手册直答不会发往云端/).waitFor();
+    await page.getByText(/需求数据直答和手册直答不会发往云端/).waitFor();
     assert.ok(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth));
     await b('目录').click();
     await search.fill('测试');

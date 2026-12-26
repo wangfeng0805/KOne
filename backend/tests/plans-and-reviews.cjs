@@ -17,14 +17,24 @@ const { once } = require('node:events');
 
   const proc = require('node:child_process').spawn(process.env.KASI_PYTHON || 'python3', ['-c', `
 import socket, uvicorn
-from datetime import datetime, timedelta
+from pathlib import Path
+from os import environ
+from openpyxl import Workbook
+from pypdf import PdfWriter
 from app.main import app
 from app.config import require_test_database
-from app.db import Base, engine, SessionLocal
-from app.models import Library, TestCase, UserRequirement
+from app.db import Base, engine
 
 require_test_database(str(engine.url))
 Base.metadata.create_all(engine)
+
+fixtures = Path(environ["TMPDIR"])
+book = Workbook()
+book.active.append(["旧码核销", "已失效"])
+book.save(fixtures / "results.xlsx")
+pdf = PdfWriter()
+pdf.add_blank_page(width=200, height=300)
+pdf.write(fixtures / "instructions.pdf")
 
 sock = socket.socket()
 sock.bind(('127.0.0.1', 0))
@@ -46,13 +56,55 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     page.on('pageerror', e => errors.push('pageerror: ' + e.message));
     page.on('response', r => { if (r.status() >= 400) errors.push(r.status() + ' ' + r.url()); });
 
-    // Login and seed 2 test cases + 1 cancelled Zentao requirement via API
+    // Seed a case with distinct attachments on two steps and no files on the third.
     const login = await page.request.post(origin + '/api/auth/login', {
       data: { username: 'qa_lead', password: 'qa_fixture_123' },
     });
     const { token } = await login.json();
     const authHeaders = { Authorization: 'Bearer ' + token };
 
+    async function upload(name, mimeType, buffer) {
+      const res = await page.request.post(origin + '/api/attachments', {
+        headers: authHeaders, multipart: {file: {name, mimeType, buffer}},
+      });
+      assert.equal(res.status(), 200);
+      return (await res.json()).id;
+    }
+    const image = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1]);
+    const screenId = await upload('转赠.png', 'image/png', Buffer.from(image, 'base64'));
+    const pdfId = await upload('转赠流程.pdf', 'application/pdf', fs.readFileSync(path.join(tmp, 'instructions.pdf')));
+    const sheet = fs.readFileSync(path.join(tmp, 'results.xlsx'));
+    const noteId = await upload('旧码核对.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', sheet);
+    async function checkStepFiles(view) {
+      const table = view.locator('.tg-steps-table');
+      const steps = table.locator('tbody');
+      const first = steps.filter({hasText: '发起转赠并由好友领取'});
+      const second = steps.filter({hasText: '原持有人出示旧核销码'});
+      await first.locator('.step-file img').waitFor();
+      await first.getByText('复制图片', {exact: true}).waitFor();
+      await first.locator('.step-file').getByText('转赠流程.pdf', {exact: true}).waitFor();
+      const noteName = second.locator('.step-file').getByText('旧码核对.xlsx', {exact: true});
+      await noteName.waitFor();
+      await second.getByText('复制链接', {exact: true}).waitFor();
+      assert.equal(await steps.count(), 3);
+      assert.ok(await table.evaluate(el => el.scrollWidth <= el.parentElement.clientWidth + 1));
+      assert.equal(await table.locator('[href*="token="],[src*="token="]').count(), 0);
+      assert.equal(await first.locator('.step-file').count(), 2);
+      assert.equal(await second.locator('.step-file').count(), 1);
+      assert.equal(await steps.filter({hasText: '重新进入卡包'}).locator('.step-files').count(), 0);
+      assert.equal(await steps.getByText(/添加附件|关联已有/).count(), 0);
+      assert.equal(await steps.getByTitle('解除步骤关联').count(), 0);
+      await noteName.click();
+      const viewer = page.locator('.case-file-preview:visible');
+      await viewer.getByText(/旧码核销.*已失效/).waitFor();
+      const download = page.waitForEvent('download');
+      await viewer.getByText('下载', {exact: true}).click();
+      const note = await download;
+      assert.equal(note.suggestedFilename(), '旧码核对.xlsx');
+      assert.deepEqual(fs.readFileSync(await note.path()), sheet);
+      await viewer.getByText('关闭', {exact: true}).click();
+      await viewer.waitFor({state: 'hidden'});
+    }
     const c1Res = await page.request.post(origin + '/api/cases', {
       headers: authHeaders,
       data: {
@@ -62,9 +114,13 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
         menu_l1: '转赠',
         title: '次卡转赠后原码核销拦截',
         precondition: '已持有3次有效卡',
+        attachment_ids: [screenId, pdfId, noteId],
         steps: [
-          { step: '发起转赠并由好友领取', expected: '转赠成功' },
-          { step: '原持有人出示旧核销码', expected: '提示核销码已失效' },
+          { attachment_ids: [screenId, pdfId], step: '发起转赠并由好友领取', expected: '转赠成功', expected_overrides: [
+            { project: '甲/门店', environment: 'UAT', expected: '模拟转赠成功' },
+          ] },
+          { attachment_ids: [noteId], step: '原持有人出示旧核销码', expected: '提示核销码已失效' },
+          { step: '重新进入卡包', expected: '显示已转赠' },
         ],
         priority: 1,
         version: 'V3.2',
@@ -77,7 +133,8 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     // Create two test plans referencing the exact same case c1 to verify UI flow
     const pA = await (await page.request.post(origin + '/api/test-plans', {
       headers: authHeaders,
-      data: { library_id: 1, name: 'V3.2 会员回归计划', version: 'V3.2', product: '会员卡', case_ids: [c1], default_assignee: 'qa_lead' },
+      data: { library_id: 1, name: 'V3.2 会员回归计划', version: 'V3.2', product: '会员卡',
+              project: '甲/门店', environment: 'UAT', default_assignee: 'qa_lead' },
     })).json();
     const pB = await (await page.request.post(origin + '/api/test-plans', {
       headers: authHeaders,
@@ -96,15 +153,35 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     await tg.getByText('V3.2 会员回归计划').waitFor();
     await tg.getByText('V3.3 预发布冒烟计划').waitFor();
 
-    // Open Plan A and mark Passed
+    // A scoped plan can reference the same unclassified case and resolve its UAT override.
     await tg.getByText(`#${pA.id} V3.2 会员回归计划`).click();
+    await tg.getByRole('button', { name: /添加引用用例/ }).click();
+    const picker = page.locator('.el-dialog:visible');
+    await picker.getByText('次卡转赠后原码核销拦截').waitFor();
+    await picker.locator('.el-table__body .el-checkbox').first().click();
+    await picker.getByText('加入当前计划', { exact: true }).click();
     await tg.getByText('次卡转赠后原码核销拦截').waitFor();
-    await tg.locator('.tg-exec-btn', { hasText: '通过' }).first().click();
+    await tg.getByText('定制预期', { exact: true }).waitFor();
+    await tg.getByText('分步执行', { exact: true }).first().click();
+    const drawer = page.locator('.el-drawer:visible');
+    await drawer.getByText('模拟转赠成功', { exact: true }).waitFor();
+    await checkStepFiles(drawer);
+    await drawer.getByText('标准预期', { exact: true }).click();
+    await drawer.getByText('转赠成功', { exact: true }).waitFor();
+    await drawer.getByText('保存本计划执行结果', { exact: true }).click();
+    await drawer.waitFor({ state: 'hidden' });
     await tg.locator('.tg-exec-btn.is-passed').waitFor();
+    await tg.getByText('分步执行', { exact: true }).first().click();
+    await drawer.getByText('上次执行预期 · 甲/门店 · UAT').click();
+    await drawer.getByText('发起转赠并由好友领取 → 模拟转赠成功').waitFor();
+    await drawer.getByText('取消', { exact: true }).click();
+    await drawer.waitFor({ state: 'hidden' });
 
     // Return to Plan list, open Plan B, verify c1 is still unexecuted, and mark Failed
     await tg.getByRole('button', { name: /返回计划列表/ }).click();
     await tg.getByText(`#${pB.id} V3.3 预发布冒烟计划`).click();
+    await tg.getByText('次卡转赠后原码核销拦截').waitFor();
+    assert.equal(await tg.getByText('定制预期', { exact: true }).count(), 0);
     assert.equal(await tg.locator('.tg-exec-btn.is-passed').count(), 0);
     await tg.locator('.tg-exec-btn', { hasText: '失败' }).first().click();
     await tg.locator('.tg-exec-btn.is-failed').waitFor();
@@ -126,6 +203,7 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
 
     // 4. Inside Online Case Review workspace: post step comment & approve
     await tg.getByText('操作步骤与预期结果').waitFor();
+    await checkStepFiles(tg);
     await tg.getByRole('button', { name: '评预期' }).nth(1).click();
     await tg.getByPlaceholder(/提出具体评审意见/).fill('请确认旧码扫码后的错误码为 409');
     await tg.getByRole('button', { name: '发表评论' }).click();
@@ -134,6 +212,21 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     await tg.getByPlaceholder(/填写评审结论说明/).fill('步骤与预期完整，评审通过');
     await tg.getByRole('button', { name: /评审通过/ }).click();
     await tg.getByText('已完成').first().waitFor();
+
+    // Closing a review preserves the result and thread but hides all writes until reopened.
+    await tg.getByRole('button', { name: '关闭评审单' }).click();
+    await tg.getByRole('button', { name: '重新开启' }).waitFor();
+    const review = tg.locator('.tg-review-detail');
+    await review.getByText('步骤与预期完整，评审通过', { exact: true }).waitFor();
+    await review.getByText('请确认旧码扫码后的错误码为 409', { exact: true }).waitFor();
+    await checkStepFiles(review);
+    assert.equal(await review.locator('button:not(.step-files *)').count(), 0);
+    assert.equal(await review.getByRole('textbox').count(), 0);
+    assert.equal(await tg.getByRole('button', { name: '标记评审完成' }).count(), 0);
+    await tg.getByRole('button', { name: '重新开启' }).click();
+    await review.getByRole('button', { name: '发表评论' }).waitFor();
+    await review.getByRole('button', { name: '回复', exact: true }).waitFor();
+    await review.getByRole('button', { name: /评审通过/ }).waitFor();
 
     // 5. Switch to 长期未使用自动复核 tab and verify clean render
     await tg.getByRole('button', { name: /长期未使用自动复核/ }).click();
@@ -146,7 +239,30 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     await page.getByRole('tab', { name: '评审与执行' }).click();
     await page.getByText('各测试计划独立执行结果（2 个计划引用）').waitFor();
 
+    const history = page.locator('.expectation-history');
+    await history.locator(':scope > summary').click();
+    await history.locator('details summary').filter({hasText:'V3.2 会员回归计划'}).click();
+    await history.locator('details[open]').getByText('定制预期 模拟转赠成功', {exact:true}).waitFor();
+    await history.locator('details[open]').getByText('标准预期 转赠成功', {exact:true}).waitFor();
+    // 7. Both kinds of removal must preserve the log and the expected result at execution.
+    const removed = await page.request.post(origin + '/api/test-plans/' + pA.id + '/cases/remove', {
+      headers: authHeaders, data: {case_ids: [c1]},
+    });
+    assert.equal((await removed.json()).removed, 1);
+    const deleted = await page.request.delete(origin + '/api/test-plans/' + pB.id, {headers: authHeaders});
+    assert.ok(deleted.ok());
+    await page.goto(origin);
+    await page.getByRole('button', {name: '测试 Agent', exact: false}).first().click();
+    await page.locator('.ks-menu:visible').getByText('用例管理', {exact: true}).click();
+    await page.locator('.case-grid').getByText('0计划·2次').waitFor();
+    await page.locator('.case-grid').getByText('次卡转赠后原码核销拦截').click();
+    await page.getByRole('tab', {name: '评审与执行'}).click();
+    await history.locator(':scope > summary').click();
+    await history.locator('details summary').filter({hasText:/V3.3 预发布冒烟计划.*计划已删除/}).waitFor();
+    await history.locator('details summary').filter({hasText:/V3.2 会员回归计划.*已移出计划/}).click();
+    await history.locator('details[open]').getByText('定制预期 模拟转赠成功', {exact:true}).waitFor();
     assert.deepEqual(errors, []);
+    console.log('PASS step-scoped read-only attachments in execution and open/closed review, execution history and statistics');
   } finally {
     await browser?.close();
     proc.kill('SIGTERM');

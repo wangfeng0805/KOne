@@ -43,10 +43,13 @@ CLOSED_ABORT_REASONS = {
 }
 
 
-def _load_review(db: Session, review_id: int) -> CaseReview:
-    rev = db.get(CaseReview, review_id)
+def _load_review(db: Session, review_id: int, *, write=False, reopen=False) -> CaseReview:
+    # Serialize writes on the review itself, including comments and status changes.
+    rev = db.get(CaseReview, review_id, with_for_update=write, populate_existing=write)
     if not rev:
         raise HTTPException(404, "在线评审单不存在")
+    if write and rev.status == "closed" and not reopen:
+        raise HTTPException(409, "评审单已关闭，如需修改请先重新开启")
     return rev
 
 
@@ -237,7 +240,10 @@ def update_review(
     due_date: str | None = None,
     add_case_ids: list[int] | None = None,
 ) -> dict:
-    rev = _load_review(db, review_id)
+    reopen = status == "in_progress" and all(
+        value is None for value in (title, description, reviewers, due_date, add_case_ids)
+    )
+    rev = _load_review(db, review_id, write=True, reopen=reopen)
     if status is not None:
         if status not in REVIEW_STATUSES:
             raise HTTPException(422, "不支持的评审状态")
@@ -316,6 +322,7 @@ def get_review(db: Session, review_id: int) -> dict:
 
     rows = (
         db.query(CaseReviewItem, TestCase)
+        .options(case_steps.STEP_FILES)
         .join(TestCase, TestCase.id == CaseReviewItem.case_id)
         .filter(CaseReviewItem.review_id == rev.id, TestCase.status != "deleted")
         .order_by(CaseReviewItem.id.asc())
@@ -364,6 +371,7 @@ def get_review(db: Session, review_id: int) -> dict:
             "menu_l2": p3,
             "precondition": c.precondition,
             "steps": case_steps.read_steps(c.steps, c.id),
+            "attachments": case_steps.step_files(c),
             "requirement_ids": c.requirement_ids,
             "owner": c.owner,
             "initial_revision": item.initial_revision,
@@ -417,7 +425,7 @@ def add_comment(
         raise HTTPException(422, "评论内容不能为空")
     if target_field not in TARGET_FIELDS:
         raise HTTPException(422, "不支持的评论定位字段")
-    rev = _load_review(db, review_id)
+    rev = _load_review(db, review_id, write=True)
     item = db.query(CaseReviewItem).filter_by(review_id=rev.id, case_id=case_id).first()
     if not item:
         raise HTTPException(404, "该用例不在当前评审单中")
@@ -476,15 +484,14 @@ def update_comment_resolution(
     cm = db.get(CaseReviewComment, comment_id)
     if not cm:
         raise HTTPException(404, "评审评论不存在")
+    rev = _load_review(db, cm.review_id, write=True)
     case = db.get(TestCase, cm.case_id)
     cm.resolution = resolution
     cm.resolved_by = actor if resolution != "open" else ""
     cm.resolved_revision = (case.revision if case else None) if resolution in ("fixed", "verified") else None
     cm.updated_at = datetime.now()
 
-    rev = db.get(CaseReview, cm.review_id)
-    if rev:
-        rev.updated_at = datetime.now()
+    rev.updated_at = datetime.now()
 
     record(
         db,
@@ -509,13 +516,14 @@ def decide_review_item(
 ) -> dict:
     if review_status not in REVIEW_ITEM_STATUSES:
         raise HTTPException(422, "不支持的用例评审结论")
-    rev = _load_review(db, review_id)
+    # Case edits lock the case first and may then update the review.
+    case = db.get(TestCase, case_id, with_for_update=True)
+    if not case or case.status == "deleted":
+        raise HTTPException(404, "用例不存在或已删除")
+    rev = _load_review(db, review_id, write=True)
     item = db.query(CaseReviewItem).filter_by(review_id=rev.id, case_id=case_id).first()
     if not item:
         raise HTTPException(404, "该用例不在当前评审单中")
-    case = db.get(TestCase, case_id)
-    if not case or case.status == "deleted":
-        raise HTTPException(404, "用例不存在或已删除")
 
     now = datetime.now()
     decisions = dict(item.decisions or {})
@@ -582,12 +590,14 @@ def on_case_updated(db: Session, case: TestCase) -> None:
             CaseReviewItem.case_id == case.id,
             CaseReviewItem.review_status == "changes_requested",
             CaseReview.status.in_(["open", "in_progress"]),
+            CaseReviewItem.reviewed_revision < case.revision,
         )
+        .order_by(CaseReview.id)
+        .with_for_update()
         .all()
     )
     for item in pending_items:
-        if case.revision > item.reviewed_revision:
-            item.review_status = "modified"
+        item.review_status = "modified"
 
 
 def case_review_history(db: Session, case_id: int) -> dict:

@@ -3,9 +3,66 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'../../frontend');
+// A decision-only report can appear after an idle interval, independently of QA.
+async function checkPatrolPolling(browser){
+  const page=await browser.newPage({viewport:{width:390,height:760}});
+  page.setDefaultTimeout(3000);
+  await page.setContent('<main id="app"><work-report v-if="live" :api="api" @patrol-update="rows=$event" @patrol="chosen=$event"></work-report></main>');
+  for(const f of ['vendor/vue.global.prod','vendor/index.full.min','workbench','work-report'])
+    await page.addScriptTag({path:path.join(root,f+'.js')});
+  await page.clock.install();
+  await page.evaluate(()=>{
+    const item = {key:'sprint:92',project_id:23,target_id:92,title:'协调迭代交付',project_name:'工作台',reason:'已延期 3 天'};
+    window.reportApp=Vue.createApp({
+      components:{WorkReport},
+      data:()=>({live:true,rows:[],chosen:null,calls:0}),
+      methods:{api(){
+        this.calls++;
+        if(this.calls===1) return Promise.resolve({});
+        if(this.calls===2) return Promise.resolve({patrol:[item]});
+        if(this.calls===3) return Promise.reject(new Error('unavailable'));
+        return new Promise(resolve=>window.finishReport=()=>resolve({patrol:[item]}));
+      }}
+    }).use(ElementPlus);
+    window.activity=reportApp.mount('#app');
+  });
+  await page.clock.fastForward(60000);
+  const inbox=page.getByRole('region',{name:'巡检待办'});
+  await inbox.waitFor();
+  await inbox.getByRole('button').click();
+  assert.equal(await page.evaluate(()=>activity.rows[0].key),'sprint:92');
+  assert.equal(await page.evaluate(()=>activity.chosen.target_id),92);
+  await page.clock.fastForward(60000);
+  await page.getByRole('alert').waitFor();
+  assert.deepEqual(await page.evaluate(()=>activity.rows),[]);
+  await page.getByRole('button',{name:'刷新'}).click();
+  await page.evaluate(async()=>{
+    activity.live=false;
+    await Vue.nextTick();
+    finishReport();
+  });
+  await page.clock.fastForward(61000);
+  assert.deepEqual(await page.evaluate(()=>[activity.rows,activity.calls]),[[],4]);
+  // Personal inbox works for people without QA and dispatches a delivery action, not a QA job.
+  await page.evaluate(()=>{
+    reportApp.unmount();
+    window.inboxApp=Vue.createApp({
+      components:{AgentHub,SplitPane:{template:'<aside><slot/></aside>'}},
+      data:()=>({user:{agents:{}},rows:[activity.chosen],selected:null}),
+      template:'<agent-hub :user="user" :jobs="[]" :patrol="rows" @patrol="selected=$event"/>'
+    }).mount('#app');
+  });
+  await page.getByRole('button',{name:'我的待办'}).click();
+  await inbox.getByRole('button').click();
+  assert.equal(await page.evaluate(()=>inboxApp.selected.key),'sprint:92');
+  assert.equal(await page.locator('.ks-task').count(),0);
+  await page.close();
+}
+
 (async()=>{
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE});
   try {
+    await checkPatrolPolling(browser);
     const page=await browser.newPage({viewport:{width:1440,height:900}});
     page.setDefaultTimeout(6000);
     const errors=[],questions=[],chats=[],delegations=[],reads=[];
@@ -19,6 +76,9 @@ const root=path.resolve(__dirname,'../../frontend');
     }));
     const personal={id:'mine',title:'手动分析的需求',status:'tasks'};
     const running=[];
+    const decision={key:'release:37',project_id:7,project_name:'票务新版',kind:'versions',target_id:37,owner:1,
+      title:'确认 V2 发布安排',reason:'迭代尚未完成',advice:'核实阻塞项，再决定是否调整发布日期。'};
+    let patrol=[];
     let release;
     const allowResponse=new Promise(resolve=>{release=resolve;});
     let visible=agents, failed=false;
@@ -29,6 +89,7 @@ const root=path.resolve(__dirname,'../../frontend');
       if(url==='/api/platform/work-report'){
         if(failed)return route.fulfill({status:503,json:{detail:'测试服务不可用'}});
         const report={date:'2026-12-20'};
+        if(patrol.length)report.patrol=patrol;
         if(visible.kasiqa && !visible.kasiqa.planned){
           report.kasiqa={analyses:1,generated:5,reused:0,conflicts:0,clarifications:0,reviews:0,tasks:[personal]};
           report.delegated={analyses:3,generated:36,reused:12,conflicts:0,clarifications:4,reviews:0,tasks:[job,second],running,assigned:3,workers,
@@ -73,7 +134,7 @@ const root=path.resolve(__dirname,'../../frontend');
     });
     await page.addInitScript(()=>{
       localStorage.setItem('tc_token','fixture');
-      localStorage.setItem('kasi.uiStyle','ai');
+      if (!localStorage.getItem('kasi.uiStyle')) localStorage.setItem('kasi.uiStyle','ai');
       // Old choices must not hide a valid task or trigger delegation.
       localStorage.setItem('kasi.aiHome.dispatch.v1.1','["product"]');
     });
@@ -129,6 +190,22 @@ const root=path.resolve(__dirname,'../../frontend');
     assert.equal(await form.locator('.el-select').count(),0);
     await checkPersonal(report);
     await shot('personal');
+    // Inspection decisions are separate from personal/delegated QA counts and job actions.
+    const inbox=scope=>scope.getByRole('region',{name:'巡检待办'});
+    assert.equal(await inbox(report).count(),0);
+    patrol=[decision,{...decision,key:'release:38',target_id:38,project_name:'多门店',title:'V3-'+('release'.repeat(30))}];
+    await tab(report,'刷新').click();
+    await inbox(report).getByText(decision.title,{exact:true}).waitFor();
+    assert.equal(await inbox(report).getByRole('button').count(),2);
+    assert.match(await inbox(report).innerText(),/票务新版/);
+    assert.match(await inbox(report).innerText(),/迭代尚未完成/);
+    await checkPersonal(report);
+    await page.setViewportSize({width:390,height:844});
+    assert.ok(await inbox(report).evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    patrol=[];
+    await page.setViewportSize({width:1440,height:900});
+    await tab(report,'刷新').click();
+    await inbox(report).waitFor({state:'detached'});
     await tab(report,'产品').click();
     await report.getByText('今日产品问答').waitFor();
     assert.equal(await report.locator('.wr-tasks').count(),0);
@@ -191,11 +268,29 @@ const root=path.resolve(__dirname,'../../frontend');
     await checkPersonal(report);
     assert.ok(await report.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     await page.setViewportSize({width:1440,height:900});
+    patrol=[decision];
     await page.getByText('传统风格',{exact:true}).click();
     const traditional=page.locator('.kw .work-report');
     await traditional.getByText('生成用例草稿').waitFor();
     assert.match(await traditional.locator('.wr-heading').innerText(), /^今日工作概览\s*刷新$/);
     await checkPersonal(traditional);
+    await inbox(traditional).getByText(decision.title).waitFor();
+    if(process.env.KASI_SHOTS)
+      await traditional.screenshot({path:path.join(process.env.KASI_SHOTS,'巡检待办-今日工作概览.png')});
+    await button('我的待办').click();
+    const hub=page.locator('.kw-content');
+    await inbox(hub).getByText(decision.title).waitFor();
+    await hub.locator('button.ks-task').filter({hasText:job.title}).waitFor();
+    assert.equal(await hub.locator('button.ks-task').count(),2);
+    if(process.env.KASI_SHOTS)
+      await page.screenshot({path:path.join(process.env.KASI_SHOTS,'巡检待办-传统工作台.png')});
+    await button('我的工作台').click();
+    patrol=[];
+    await tab(traditional,'刷新').click();
+    await inbox(traditional).waitFor({state:'detached'});
+    await button('我的待办').click();
+    assert.equal(await inbox(hub).count(),0);
+    await button('我的工作台').click();
     await tab(traditional,managed).click();
     await traditional.getByText(job.title).waitFor();
     await checkRoles(traditional,'测试');
@@ -357,7 +452,26 @@ const root=path.resolve(__dirname,'../../frontend');
     assert.equal(await input.inputValue(),task);
     assert.equal(await home.locator('.el-alert').count(),0);
     assert.equal(await page.locator('.assign-story:visible').count(),0);
+    // A single-role engineer can own a delivery decision without any enabled AI employee.
+    failed=false;
+    patrol=[decision];
+    await page.reload();
+    await inbox(home).getByText(decision.title).waitFor();
+    assert.ok(await submit.isDisabled());
+    await page.getByText('传统风格',{exact:true}).click();
+    await page.reload();
+    await page.locator('.kw-title').getByText('研发 Agent').waitFor();
+    await inbox(hub).getByText(decision.title).waitFor();
+    await button('返回工作台').click();
+    await button('我的待办').click();
+    await inbox(hub).getByText(decision.title).waitFor();
+    assert.equal(await hub.locator('.ks-task').count(),0);
+    visible={product:agents.product};
+    await page.reload();
+    await page.locator('.kw-title').getByText('产品 Agent').waitFor();
+    await inbox(hub).getByText(decision.title).waitFor();
+    assert.equal(await hub.locator('.wr-roles:visible').count(),0);
     assert.deepEqual(errors,[]);
-    console.log('PASS: employee reporting, manual work, delegation, task isolation, role checks, ordinary questions and error handling');
+    console.log('PASS: patrol notifications, employee reporting, manual work, delegation, task isolation, role checks, ordinary questions and error handling');
   } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1)});

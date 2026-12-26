@@ -10,7 +10,7 @@ from ..ai_platform.model_mode import current_mode, use_mode
 from ..config import settings
 from ..db import SessionLocal
 from ..models import CaseHistory, TestCase
-from . import case_steps, llm, field_search, scope, zentao
+from . import case_steps, expectations, llm, field_search, scope, zentao
 from .modules import module_paths, split_hierarchy, subtree_ids, sync_hierarchy_fields
 from .search_index import case_text, index, text_hash
 
@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 _FIELDS = ["library_id", "module_id", "product", "module_name", "menu_l1", "menu_l2",
            "title", "precondition", "steps", "case_type", "stage",
            "priority", "keywords", "version", "requirement_ids", "prd_doc", "design_doc",
-           "bug_ids", "status", "projects", "tags"]
+           "bug_ids", "status", "projects", "tags", "environments"]
 
 
 def prepare_documents(data, existing=None):
@@ -40,9 +40,11 @@ def prepare_documents(data, existing=None):
             raise HTTPException(422, f"{label}合计不能超过 1024 个字符，请缩短名称或链接")
 
 
-def activity_conditions(filters):
+def activity_conditions(filters, db):
     """Use the same local calendar days as the timestamps displayed in the case table."""
     conditions = []
+    if filters.get("environment"):
+        conditions.append(scope.environment_condition(db, filters["environment"]))
     if filters.get("step_gap"):
         conditions.append(field_search.gap_condition(filters["step_gap"]))
     for key, column in (("created_by", TestCase.owner), ("updated_by", TestCase.updated_by)):
@@ -97,7 +99,7 @@ def brief(case: TestCase, path: str) -> dict:
         "product": p0, "module_name": p1, "menu_l1": p2, "menu_l2": p3,
         "priority": case.priority, "case_type": case.case_type, "stage": case.stage,
         "version": case.version, "keywords": case.keywords,
-        "projects": case.projects, "tags": case.tags,
+        "projects": case.projects, "tags": case.tags, "environments": case.environments,
         "requirement_ids": case.requirement_ids, **zentao.split_references(case.prd_doc, case.design_doc),
         "attachment_count": len(atts), "image_count": img_cnt,
         "status": case.status, "source": case.source,
@@ -124,6 +126,7 @@ def create_case(db: Session, data: dict, user: str, source: str = "manual",
     data = sync_hierarchy_fields(db, lib_id, dict(data))
     kwargs = {k: v for k, v in data.items() if k in _FIELDS}
     kwargs["steps"] = case_steps.prepare(kwargs.get("steps") or [])
+    expectations.validate_case(kwargs.get("projects", []), kwargs.get("environments", []), kwargs["steps"])
     if case_id is not None:
         kwargs["id"] = case_id
     case = TestCase(**kwargs, source=source, owner=user, zentao_id=zentao_id, reviewer=reviewer)
@@ -157,6 +160,9 @@ def update_case(db: Session, case: TestCase, data: dict, user: str, note: str = 
         data["steps"] = case_steps.prepare(data["steps"], previous)
         if data["steps"] == previous:
             data.pop("steps")
+    if data.keys() & {"steps", "projects", "environments"}:
+        expectations.validate_case(data.get("projects", case.projects), data.get("environments", case.environments),
+                                   data.get("steps", case.steps))
     changed = False
     for k in _FIELDS:
         if k in data and data[k] != getattr(case, k):
@@ -172,6 +178,10 @@ def update_case(db: Session, case: TestCase, data: dict, user: str, note: str = 
         link_case(db, case)
         db.add(CaseHistory(case_id=case.id, revision=case.revision, snapshot=snapshot_case(case),
                            changed_by=user, note=note or "编辑"))
+        # Imports and interactive edits must advance open reviews in the same transaction.
+        if case.status != "deleted":
+            from .case_reviews import on_case_updated
+            on_case_updated(db, case)
     return case
 
 
@@ -286,7 +296,7 @@ def search(db: Session, query: str, filters: dict, top_k: int = 50, mode: str = 
     f = {k: v for k, v in filters.items() if k != "module_id"}
     if filters.get("module_id"):
         f["module_ids"] = set(subtree_ids(db, filters["module_id"]))
-    conditions = activity_conditions(f)
+    conditions = activity_conditions(f, db)
     if mode == "exact":
         q = field_search.query_cases(db, f, query, []).filter(*conditions)
         return literal_results(db, q, query, [], 0, top_k)
@@ -325,7 +335,7 @@ def search(db: Session, query: str, filters: dict, top_k: int = 50, mode: str = 
 def literal_query(db, body, filters):
     if filters.get("module_id"):
         filters["module_ids"] = subtree_ids(db, filters["module_id"])
-    return field_search.query_cases(db, filters, body.query, body.rules).filter(*activity_conditions(filters))
+    return field_search.query_cases(db, filters, body.query, body.rules).filter(*activity_conditions(filters, db))
 
 
 def literal_results(db, q, query, rules, offset, limit):

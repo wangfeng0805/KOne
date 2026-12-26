@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import datetime
 
@@ -22,7 +23,7 @@ from ..models import (
     TestPlan,
     TestPlanCase,
 )
-from . import case_steps
+from . import case_steps, expectations, scope
 from .audit import record
 from .modules import module_paths, split_hierarchy, subtree_ids
 
@@ -60,15 +61,60 @@ def _add_status(b: dict, status: str) -> None:
         b[st] += 1
 
 
-def _plan_dict(plan: TestPlan, counts: dict | None = None) -> dict:
-    m = _finalize_metrics(counts or _metrics_bucket())
+def _context(plan):
+    customer, project, environment = expectations.context(plan.customer, plan.project, plan.environment)
+    return dict(customer=customer, project=project, environment=environment)
+
+
+def _set_context(plan, customer, project, environment):
+    # Project names predate override rules and may be longer than a rule key.
+    try:
+        if "/" in customer or customer in ("*", "?") or (project and not all(p.strip() for p in project.split("/"))):
+            raise ValueError("请填写客户名称和项目名称，或在关联项目中填写客户/项目")
+        if customer:
+            scope.normalize([customer])
+        if environment:
+            expectations.normalize_environments([environment])
+        customer, project, environment = expectations.context(customer, project, environment)
+        if len(project) > 128 or len(customer) > 96:
+            raise ValueError("客户或完整项目名称过长")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    plan.customer, plan.project, plan.environment = customer, project, environment
+
+
+def _expectation_key(plan, case):
+    # A result must refer to the revision and plan scope shown in the drawer.
+    return json.dumps([case.revision, *_context(plan).values()], ensure_ascii=False)
+
+
+def _execution_steps(plan, case):
+    return expectations.resolve_steps(case_steps.read_steps(case.steps, case.id), **_context(plan))
+
+
+def _snapshot(plan, case, key):
+    if not expectations.applicable(case, **_context(plan)):
+        raise HTTPException(409, f"用例 #{case.id} 不适用于本计划，请核对客户、项目和环境")
+    if key is not None and key != _expectation_key(plan, case):
+        raise HTTPException(409, "计划范围或用例版本已变化，请刷新并重新核对预期")
+    return dict(**_context(plan), steps=_execution_steps(plan, case))
+
+
+def _execution_source(plan: TestPlan, case: TestCase) -> dict:
+    return {
+        "source_plan_id": plan.id, "plan_name": plan.name,
+        "version": plan.version.strip() or case.version.strip() or "未指定版本",
+    }
+
+
+def _plan_dict(plan: TestPlan, metrics: dict) -> dict:
     return {
         "id": plan.id,
         "library_id": plan.library_id,
         "name": plan.name,
         "version": plan.version,
         "product": plan.product,
-        "project": plan.project,
+        **_context(plan),
         "owner": plan.owner,
         "status": plan.status,
         "status_label": PLAN_STATUSES.get(plan.status, plan.status),
@@ -78,15 +124,35 @@ def _plan_dict(plan: TestPlan, counts: dict | None = None) -> dict:
         "created_by": plan.created_by,
         "created_at": plan.created_at.isoformat() if plan.created_at else None,
         "updated_at": plan.updated_at.isoformat() if plan.updated_at else None,
-        "metrics": m,
+        "metrics": metrics,
     }
 
 
-def _load_plan(db: Session, plan_id: int) -> TestPlan:
-    plan = db.get(TestPlan, plan_id)
+def _load_plan(db: Session, plan_id: int, *, lock: bool = False) -> TestPlan:
+    plan = db.get(TestPlan, plan_id, with_for_update=lock)
     if not plan:
         raise HTTPException(404, "测试计划不存在")
     return plan
+
+
+def plan_case_counts(db: Session, plan_ids: list[int]) -> dict[int, dict]:
+    """Count current, non-deleted cases once per plan for QA and delivery views."""
+    buckets: dict[int, dict] = {pid: _metrics_bucket() for pid in plan_ids}
+    if plan_ids:
+        rows = (
+            db.query(TestPlanCase.plan_id, TestPlanCase.exec_status, func.count(TestPlanCase.id))
+            .join(TestCase, TestCase.id == TestPlanCase.case_id)
+            .filter(TestPlanCase.plan_id.in_(plan_ids), TestCase.status != "deleted")
+            .group_by(TestPlanCase.plan_id, TestPlanCase.exec_status)
+            .all()
+        )
+        for pid, st, cnt in rows:
+            b = buckets[pid]
+            st_key = st if st in EXEC_STATUSES else "unexecuted"
+            b["total"] += cnt
+            if st_key != "unexecuted":
+                b[st_key] += cnt
+    return {pid: _finalize_metrics(bucket) for pid, bucket in buckets.items()}
 
 
 def list_plans(
@@ -112,24 +178,13 @@ def list_plans(
             | (TestPlan.version.ilike(like))
             | (TestPlan.product.ilike(like))
             | (TestPlan.owner.ilike(like))
+            | (TestPlan.customer.ilike(like))
+            | (TestPlan.project.ilike(like))
+            | (TestPlan.environment.ilike(like))
         )
     plans = query.order_by(TestPlan.updated_at.desc(), TestPlan.id.desc()).all()
     plan_ids = [p.id for p in plans]
-    buckets: dict[int, dict] = {pid: _metrics_bucket() for pid in plan_ids}
-    if plan_ids:
-        rows = (
-            db.query(TestPlanCase.plan_id, TestPlanCase.exec_status, func.count(TestPlanCase.id))
-            .join(TestCase, TestCase.id == TestPlanCase.case_id)
-            .filter(TestPlanCase.plan_id.in_(plan_ids), TestCase.status != "deleted")
-            .group_by(TestPlanCase.plan_id, TestPlanCase.exec_status)
-            .all()
-        )
-        for pid, st, cnt in rows:
-            b = buckets[pid]
-            st_key = st if st in EXEC_STATUSES else "unexecuted"
-            b["total"] += cnt
-            if st_key != "unexecuted":
-                b[st_key] += cnt
+    buckets = plan_case_counts(db, plan_ids)
 
     versions = sorted({
         v for (v,) in db.query(TestPlan.version)
@@ -159,6 +214,8 @@ def create_plan(
     name: str,
     version: str = "",
     product: str = "",
+    customer: str = "",
+    environment: str = "",
     project: str = "",
     owner: str = "",
     status: str = "active",
@@ -182,7 +239,6 @@ def create_plan(
         name=clean_name[:256],
         version=(version or "").strip()[:64],
         product=(product or "").strip()[:128],
-        project=(project or "").strip()[:128],
         owner=(owner or actor).strip()[:64],
         status=status,
         description=(description or "").strip(),
@@ -190,17 +246,19 @@ def create_plan(
         end_date=(end_date or "").strip()[:16],
         created_by=actor,
     )
+    _set_context(plan, customer, project, environment)
     db.add(plan)
     db.flush()
 
-    added = 0
+    added = inapplicable = 0
     if case_ids or module_id is not None:
         res = _bind_cases(db, plan, actor, case_ids=case_ids, module_id=module_id, assignee=default_assignee)
         added = res["added"]
+        inapplicable = res["inapplicable"]
 
     record(db, actor, "创建测试计划", f"#{plan.id} {plan.name}", f"版本 {plan.version or '—'} · 初始用例 {added} 条")
     db.commit()
-    return get_plan(db, plan.id)
+    return dict(get_plan(db, plan.id), inapplicable=inapplicable)
 
 
 def update_plan(
@@ -211,6 +269,8 @@ def update_plan(
     name: str | None = None,
     version: str | None = None,
     product: str | None = None,
+    customer: str | None = None,
+    environment: str | None = None,
     project: str | None = None,
     owner: str | None = None,
     status: str | None = None,
@@ -218,7 +278,7 @@ def update_plan(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> dict:
-    plan = _load_plan(db, plan_id)
+    plan = _load_plan(db, plan_id, lock=True)
     if status is not None:
         if status not in PLAN_STATUSES:
             raise HTTPException(422, "不支持的计划状态")
@@ -231,8 +291,19 @@ def update_plan(
         plan.version = version.strip()[:64]
     if product is not None:
         plan.product = product.strip()[:128]
-    if project is not None:
-        plan.project = project.strip()[:128]
+    original = _context(plan)
+    changes = dict(customer=customer, project=project, environment=environment)
+    if any(value is not None and original[key] != value for key, value in changes.items()):
+        if project and "/" in project and customer is None:
+            # Changing a qualified project alone also changes the inferred customer.
+            changes["customer"] = ""
+        _set_context(plan, **{k: original[k] if v is None else v for k, v in changes.items()})
+        if original != _context(plan):
+            refs = db.query(TestPlanCase).filter(TestPlanCase.plan_id == plan.id)
+            if refs.filter(TestPlanCase.exec_status != "unexecuted").first():
+                raise HTTPException(409, "计划已有执行结果，请新建计划或先重置为未执行再调整客户、项目和环境")
+            # A reset retains previous results in the log, never prefill a different context.
+            refs.update({"actual_result": "", "bug_ids": "", "step_results": []}, synchronize_session=False)
     if owner is not None:
         plan.owner = owner.strip()[:64]
     if description is not None:
@@ -248,7 +319,15 @@ def update_plan(
 
 
 def delete_plan(db: Session, plan_id: int, actor: str) -> dict:
-    plan = _load_plan(db, plan_id)
+    from .delivery import Entry
+    plan = _load_plan(db, plan_id, lock=True)
+    # The binding is reused for retests, acceptance, sprint completion and release.
+    if db.query(Entry.id).filter(
+        Entry.kind == "stories",
+        Entry.fields["plan_id"].as_integer() == plan.id,
+        Entry.fields["status"].as_string() != "已发布",
+    ).first():
+        raise HTTPException(409, "仍有未发布的研发需求关联此测试计划，发布完成后才能删除")
     title = f"#{plan.id} {plan.name}"
     db.delete(plan)
     record(db, actor, "删除测试计划", title, "")
@@ -274,17 +353,20 @@ def _bind_cases(
     elif module_id is not None:
         q = q.filter(TestCase.module_id.in_(subtree_ids(db, module_id)))
     else:
-        return {"added": 0, "skipped": 0}
+        return {"added": 0, "skipped": 0, "inapplicable": 0}
 
     cases = q.order_by(TestCase.id).all()
     existing_ids = {
         cid for (cid,) in db.query(TestPlanCase.case_id).filter_by(plan_id=plan.id).all()
     }
-    added, skipped = 0, 0
+    added = skipped = inapplicable = 0
     clean_assignee = (assignee or "").strip()[:64]
     for c in cases:
         if c.id in existing_ids:
             skipped += 1
+            continue
+        if not expectations.applicable(c, **_context(plan)):
+            inapplicable += 1
             continue
         db.add(TestPlanCase(
             plan_id=plan.id,
@@ -297,7 +379,7 @@ def _bind_cases(
         existing_ids.add(c.id)
         added += 1
     plan.updated_at = datetime.now()
-    return {"added": added, "skipped": skipped}
+    return {"added": added, "skipped": skipped, "inapplicable": inapplicable}
 
 
 def add_cases_to_plan(
@@ -309,17 +391,17 @@ def add_cases_to_plan(
     module_id: int | None = None,
     assignee: str = "",
 ) -> dict:
-    plan = _load_plan(db, plan_id)
+    plan = _load_plan(db, plan_id, lock=True)
     if not case_ids and module_id is None:
         raise HTTPException(422, "请指定要加入计划的用例或目录")
     res = _bind_cases(db, plan, actor, case_ids=case_ids, module_id=module_id, assignee=assignee)
-    record(db, actor, "测试计划添加用例", f"#{plan.id} {plan.name}", f"新增 {res['added']} 条，跳过已存在 {res['skipped']} 条")
+    record(db, actor, "测试计划添加用例", f"#{plan.id} {plan.name}", f"新增 {res['added']} 条，已存在 {res['skipped']} 条，不适用 {res['inapplicable']} 条")
     db.commit()
     return res
 
 
 def remove_cases_from_plan(db: Session, *, plan_id: int, actor: str, case_ids: list[int]) -> dict:
-    plan = _load_plan(db, plan_id)
+    plan = _load_plan(db, plan_id, lock=True)
     removed = (
         db.query(TestPlanCase)
         .filter(TestPlanCase.plan_id == plan.id, TestPlanCase.case_id.in_(case_ids))
@@ -347,6 +429,7 @@ def get_plan(
 
     all_rows = (
         db.query(TestPlanCase, TestCase)
+        .options(case_steps.STEP_FILES)
         .join(TestCase, TestCase.id == TestPlanCase.case_id)
         .filter(TestPlanCase.plan_id == plan.id, TestCase.status != "deleted")
         .order_by(TestPlanCase.id.asc())
@@ -384,6 +467,11 @@ def get_plan(
 
     total_filtered = len(filtered)
     sliced = filtered[(page - 1) * size : page * size]
+    last_ids = (db.query(func.max(TestExecutionLog.id)).filter(
+        TestExecutionLog.plan_case_id.in_([pc.id for pc, _, _ in sliced if pc.execution_count])
+    ).group_by(TestExecutionLog.plan_case_id))
+    previous = dict(db.query(TestExecutionLog.plan_case_id, TestExecutionLog.expectation_snapshot)
+                    .filter(TestExecutionLog.id.in_(last_ids)).all()) if sliced else {}
     items = []
     for pc, c, path in sliced:
         p0, p1, p2, p3 = split_hierarchy(path) if path else (c.product, c.module_name, c.menu_l1, c.menu_l2)
@@ -403,7 +491,11 @@ def get_plan(
             "menu_l1": p2,
             "menu_l2": p3,
             "precondition": c.precondition,
-            "steps": case_steps.read_steps(c.steps, c.id),
+            "steps": _execution_steps(plan, c),
+            "attachments": case_steps.step_files(c),
+            "applicable": expectations.applicable(c, **_context(plan)),
+            "expectation_key": _expectation_key(plan, c),
+            "last_expectation": previous.get(pc.id) or None,
             "requirement_ids": c.requirement_ids,
             "case_revision": pc.case_revision,
             "latest_case_revision": c.revision,
@@ -419,7 +511,7 @@ def get_plan(
             "execution_count": pc.execution_count,
         })
 
-    out = _plan_dict(plan, overall)
+    out = _plan_dict(plan, _finalize_metrics(overall))
     out.update({
         "items": items,
         "filtered_total": total_filtered,
@@ -440,15 +532,19 @@ def record_execution(
     actual_result: str | None = None,
     bug_ids: str | None = None,
     step_results: list | None = None,
+    expectation_key: str | None = None,
     assignee: str | None = None,
 ) -> dict:
     if exec_status not in EXEC_STATUSES:
         raise HTTPException(422, "不支持的执行结果状态")
-    plan = _load_plan(db, plan_id)
+    plan = _load_plan(db, plan_id, lock=True)
     pc = db.query(TestPlanCase).filter_by(plan_id=plan.id, case_id=case_id).first()
     if not pc:
         raise HTTPException(404, "该用例不在当前测试计划中")
     case = db.get(TestCase, case_id)
+    if not case or case.status == "deleted":
+        raise HTTPException(404, "用例不存在")
+    snapshot = _snapshot(plan, case, expectation_key) if exec_status != "unexecuted" else None
     now = datetime.now()
     pc.exec_status = exec_status
     if actual_result is not None:
@@ -457,10 +553,11 @@ def record_execution(
         pc.bug_ids = bug_ids.strip()[:256]
     if step_results is not None:
         pc.step_results = step_results
+    elif pc.case_revision != case.revision:
+        pc.step_results = []
     if assignee is not None:
         pc.assignee = assignee.strip()[:64]
-    if case:
-        pc.case_revision = case.revision
+    pc.case_revision = case.revision
 
     if exec_status == "unexecuted":
         pc.executed_by = ""
@@ -472,8 +569,10 @@ def record_execution(
         db.add(TestExecutionLog(
             plan_id=plan.id,
             plan_case_id=pc.id,
+            **_execution_source(plan, case),
             case_id=case_id,
             case_revision=pc.case_revision,
+            expectation_snapshot=snapshot,
             exec_status=exec_status,
             actual_result=pc.actual_result,
             bug_ids=pc.bug_ids,
@@ -510,6 +609,7 @@ def batch_execute_or_assign(
     actor: str,
     case_ids: list[int],
     exec_status: str | None = None,
+    expectation_keys: dict[int, str] | None = None,
     assignee: str | None = None,
     actual_result: str = "",
     bug_ids: str = "",
@@ -518,7 +618,7 @@ def batch_execute_or_assign(
         raise HTTPException(422, "不支持的执行结果状态")
     if exec_status is None and assignee is None:
         raise HTTPException(422, "请指定要批量更新的执行结果或执行人")
-    plan = _load_plan(db, plan_id)
+    plan = _load_plan(db, plan_id, lock=True)
     rows = (
         db.query(TestPlanCase, TestCase)
         .join(TestCase, TestCase.id == TestPlanCase.case_id)
@@ -532,6 +632,8 @@ def batch_execute_or_assign(
             pc.assignee = assignee.strip()[:64]
         if exec_status is not None:
             pc.exec_status = exec_status
+            if pc.case_revision != c.revision:
+                pc.step_results = []
             pc.case_revision = c.revision
             if actual_result:
                 pc.actual_result = actual_result.strip()
@@ -547,8 +649,10 @@ def batch_execute_or_assign(
                 db.add(TestExecutionLog(
                     plan_id=plan.id,
                     plan_case_id=pc.id,
+                    **_execution_source(plan, c),
                     case_id=c.id,
                     case_revision=c.revision,
+                    expectation_snapshot=_snapshot(plan, c, None if expectation_keys is None else expectation_keys.get(c.id, "")),
                     exec_status=exec_status,
                     actual_result=pc.actual_result,
                     bug_ids=pc.bug_ids,
@@ -577,41 +681,47 @@ def execution_statistics(
 ) -> dict:
     """按版本、模块、执行人多维统计用例总数、已执行数、未执行数、通过率、失败率及阻塞情况。"""
     paths = module_paths(db, library_id)
-    plan_query = db.query(TestPlan).filter(TestPlan.library_id == library_id)
+    # A plan with no target version can contain several different case versions.
+    # Use exactly the same expression in the selector, filters and breakdown.
+    effective_version = func.coalesce(
+        func.nullif(func.trim(TestPlan.version), ""),
+        func.nullif(func.trim(TestCase.version), ""),
+        "未指定版本",
+    )
+    rows = (
+        db.query(
+            TestPlanCase.exec_status, TestPlanCase.executed_by, TestPlanCase.assignee,
+            TestCase.module_id, TestCase.product, TestCase.module_name,
+            effective_version.label("effective_version"),
+        )
+        .select_from(TestPlanCase)
+        .join(TestPlan, TestPlan.id == TestPlanCase.plan_id)
+        .join(TestCase, TestCase.id == TestPlanCase.case_id)
+        .filter(TestPlan.library_id == library_id, TestCase.status != "deleted")
+    )
+    all_versions = sorted((v for v, in rows.with_entities(effective_version).distinct()), reverse=True)
     if plan_id is not None:
-        plan_query = plan_query.filter(TestPlan.id == plan_id)
+        rows = rows.filter(TestPlan.id == plan_id)
     if version:
-        plan_query = plan_query.filter(TestPlan.version == version)
+        rows = rows.filter(effective_version == version)
     if product:
-        plan_query = plan_query.filter(TestPlan.product == product)
-
-    plans = plan_query.order_by(TestPlan.id.desc()).all()
-    plan_map = {p.id: p for p in plans}
+        rows = rows.filter(TestPlan.product == product)
 
     summary = _metrics_bucket()
     by_version_map: dict[str, dict] = defaultdict(_metrics_bucket)
     by_module_map: dict[str, dict] = defaultdict(_metrics_bucket)
     by_executor_map: dict[str, dict] = defaultdict(_metrics_bucket)
 
-    if plan_map:
-        rows = (
-            db.query(TestPlanCase, TestCase)
-            .join(TestCase, TestCase.id == TestPlanCase.case_id)
-            .filter(TestPlanCase.plan_id.in_(list(plan_map.keys())), TestCase.status != "deleted")
-            .all()
-        )
-        for pc, c in rows:
-            p = plan_map[pc.plan_id]
-            ver_key = p.version or c.version or "未指定版本"
-            path = paths.get(c.module_id, "")
-            p0, p1, _, _ = split_hierarchy(path) if path else (c.product, c.module_name, c.menu_l1, c.menu_l2)
-            mod_key = " / ".join(x for x in (p0, p1) if x) or "未归类模块"
-            exec_key = pc.executed_by or pc.assignee or "未指派"
+    for row in rows:
+        path = paths.get(row.module_id, "")
+        p0, p1, _, _ = split_hierarchy(path) if path else (row.product, row.module_name, "", "")
+        mod_key = " / ".join(x for x in (p0, p1) if x) or "未归类模块"
+        exec_key = row.executed_by or row.assignee or "未指派"
 
-            _add_status(summary, pc.exec_status)
-            _add_status(by_version_map[ver_key], pc.exec_status)
-            _add_status(by_module_map[mod_key], pc.exec_status)
-            _add_status(by_executor_map[exec_key], pc.exec_status)
+        _add_status(summary, row.exec_status)
+        _add_status(by_version_map[row.effective_version], row.exec_status)
+        _add_status(by_module_map[mod_key], row.exec_status)
+        _add_status(by_executor_map[exec_key], row.exec_status)
 
     def format_group(mapping: dict[str, dict], key_name: str) -> list[dict]:
         items = [{key_name: k, "label": k, **_finalize_metrics(v)} for k, v in mapping.items()]
@@ -624,7 +734,6 @@ def execution_statistics(
         .order_by(TestPlan.id.desc())
         .all()
     )
-    all_versions = sorted({p.version for p in all_plans if p.version}, reverse=True)
 
     return {
         "summary": _finalize_metrics(summary),
@@ -646,8 +755,7 @@ def case_execution_history(db: Session, case_id: int) -> dict:
         .all()
     )
     logs = (
-        db.query(TestExecutionLog, TestPlan.name, TestPlan.version)
-        .join(TestPlan, TestPlan.id == TestExecutionLog.plan_id)
+        db.query(TestExecutionLog)
         .filter(TestExecutionLog.case_id == case_id)
         .order_by(TestExecutionLog.executed_at.desc(), TestExecutionLog.id.desc())
         .limit(50)
@@ -675,10 +783,13 @@ def case_execution_history(db: Session, case_id: int) -> dict:
         "logs": [
             {
                 "id": lg.id,
-                "plan_id": lg.plan_id,
-                "plan_name": pname,
-                "version": pver,
+                "plan_id": lg.source_plan_id or lg.plan_id,
+                "plan_name": lg.plan_name,
+                "version": lg.version,
+                "plan_removed": lg.plan_id is None,
+                "reference_removed": lg.plan_case_id is None,
                 "case_revision": lg.case_revision,
+                "expectation_snapshot": lg.expectation_snapshot or None,
                 "exec_status": lg.exec_status,
                 "exec_status_label": EXEC_STATUSES.get(lg.exec_status, lg.exec_status),
                 "actual_result": lg.actual_result,
@@ -686,7 +797,7 @@ def case_execution_history(db: Session, case_id: int) -> dict:
                 "executed_by": lg.executed_by,
                 "executed_at": lg.executed_at.isoformat() if lg.executed_at else None,
             }
-            for lg, pname, pver in logs
+            for lg in logs
         ],
     }
 
@@ -712,4 +823,16 @@ def batch_case_exec_summaries(db: Session, case_ids: list[int]) -> dict[int, dic
             "execution_count": int(exec_cnt or 0),
             "last_executed_at": last_at.isoformat() if last_at else None,
         }
+    # The active membership count can drop to zero. Historical executions
+    # still count, including those before a reset or a later re-addition.
+    logs = (
+        db.query(TestExecutionLog.case_id, func.count(TestExecutionLog.id), func.max(TestExecutionLog.executed_at))
+        .filter(TestExecutionLog.case_id.in_(case_ids))
+        .group_by(TestExecutionLog.case_id)
+    )
+    for cid, count, last_at in logs:
+        item = out.setdefault(cid, {"plan_count": 0, "execution_count": 0, "last_executed_at": None})
+        item["execution_count"] = max(item["execution_count"], count)
+        if last_at:
+            item["last_executed_at"] = max(item["last_executed_at"] or "", last_at.isoformat())
     return out

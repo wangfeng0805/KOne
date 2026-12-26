@@ -49,7 +49,9 @@
 
   window.CaseReviewsView = {
     name: 'CaseReviewsView',
+    components: { CaseStepFiles: window.CaseStepFiles },
     props: {
+      token: { type: String, required: true },
       api: { type: Function, required: true },
       libraryId: { type: Number, default: 1 },
       tree: { type: Array, default: () => [] },
@@ -70,6 +72,7 @@
 
       // 当前打开的评审单详情
       const activeReview = ref(null);
+      const reviewClosed = computed(() => activeReview.value?.status === 'closed');
       const activeDetailLoading = ref(false);
       const itemFilter = ref('all');
       const selectedCaseId = ref(null);
@@ -136,8 +139,12 @@
         return items.filter(it => it.review_status === itemFilter.value);
       });
 
-      watch(currentItem, item => {
-        decisionForm.conclusion = item?.conclusion || '';
+      watch(currentItem, (item, previous) => {
+        // A thread refresh on this item may finish after the reviewer starts typing.
+        if (item?.id !== previous?.id || item?.conclusion !== previous?.conclusion || reviewClosed.value) {
+          decisionForm.conclusion = item?.conclusion || '';
+        }
+        if (item?.id !== previous?.id || reviewClosed.value) commentDraft.value = '';
         setCommentTarget('general', null, '整条用例');
         replyBox.parentId = null;
         replyBox.text = '';
@@ -454,6 +461,7 @@
         reviewScope,
         reviewFilters,
         activeReview,
+        reviewClosed,
         activeDetailLoading,
         itemFilter,
         selectedCaseId,
@@ -595,8 +603,9 @@
             <span>· 待闭环评论 <b style="color:#d97706">{{ activeReview.counts.open_comments }}</b></span>
             <div class="spacer"></div>
             <el-button size="small" @click="openReview(activeReview.id, selectedCaseId)">刷新最新内容</el-button>
-            <el-button v-if="activeReview.status!=='completed'" size="small" type="success" plain @click="updateReviewStatus('completed')">标记评审完成</el-button>
-            <el-button v-if="activeReview.status!=='closed'" size="small" @click="updateReviewStatus('closed')">关闭评审单</el-button>
+            <span v-if="reviewClosed" class="tg-sub">评审单已关闭，仅供查看。如需修改请先重新开启。</span>
+            <el-button v-if="!reviewClosed && activeReview.status!=='completed'" size="small" type="success" plain @click="updateReviewStatus('completed')">标记评审完成</el-button>
+            <el-button v-if="!reviewClosed" size="small" @click="updateReviewStatus('closed')">关闭评审单</el-button>
             <el-button v-else size="small" @click="updateReviewStatus('in_progress')">重新开启</el-button>
           </div>
 
@@ -653,7 +662,7 @@
                   </div>
                 </div>
                 <div style="display:flex;gap:8px">
-                  <el-button size="small" type="primary" plain @click="$emit('open-case', currentItem.case_id)">✎ 编辑修改此用例</el-button>
+                  <el-button v-if="!reviewClosed" size="small" type="primary" plain @click="$emit('open-case', currentItem.case_id)">✎ 编辑修改此用例</el-button>
                 </div>
               </div>
 
@@ -665,7 +674,8 @@
                     最近由 <b>{{ currentItem.decided_by_label }}</b> 于 {{ fmtTime(currentItem.decided_at) }} 判定为「{{ currentItem.review_status_label }}」（基于 R{{ currentItem.reviewed_revision }}）
                   </span>
                 </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <div v-if="reviewClosed" style="white-space:pre-wrap">{{ currentItem.conclusion || '暂无结论说明' }}</div>
+                <div v-else style="display:flex;gap:8px;flex-wrap:wrap">
                   <el-input v-model="decisionForm.conclusion" placeholder="填写评审结论说明（如：异常分支已补齐，准予通过；或需补充并发锁票步骤）" style="flex:1;min-width:240px" />
                   <el-button type="success" :loading="decisionForm.saving" @click="submitDecision('approved')">✓ 评审通过</el-button>
                   <el-button type="warning" :loading="decisionForm.saving" @click="submitDecision('changes_requested')">✎ 需修改</el-button>
@@ -677,7 +687,7 @@
               <div :class="['tg-section-block', { targeted: commentTarget.field === 'title' }]">
                 <div class="tg-section-head">
                   <span>用例名称</span>
-                  <el-button link type="primary" size="small" @click="setCommentTarget('title', null, '用例名称')">＋ 针对名称评论</el-button>
+                  <el-button v-if="!reviewClosed" link type="primary" size="small" @click="setCommentTarget('title', null, '用例名称')">＋ 针对名称评论</el-button>
                 </div>
                 <div style="font-size:14px;color:#0f172a">{{ currentItem.title }}</div>
               </div>
@@ -685,27 +695,33 @@
               <div :class="['tg-section-block', { targeted: commentTarget.field === 'precondition' }]">
                 <div class="tg-section-head">
                   <span>前置条件</span>
-                  <el-button link type="primary" size="small" @click="setCommentTarget('precondition', null, '前置条件')">＋ 针对前置条件评论</el-button>
+                  <el-button v-if="!reviewClosed" link type="primary" size="small" @click="setCommentTarget('precondition', null, '前置条件')">＋ 针对前置条件评论</el-button>
                 </div>
                 <div style="font-size:13px;color:#334155;white-space:pre-wrap">{{ currentItem.precondition || '（未填写前置条件）' }}</div>
               </div>
 
               <div class="tg-section-block">
                 <div class="tg-section-head">
-                  <span>操作步骤与预期结果（点击右侧按钮可定位到具体步骤评论）</span>
+                  <span>操作步骤与预期结果<template v-if="!reviewClosed">（点击右侧按钮可定位到具体步骤评论）</template></span>
                 </div>
                 <table class="tg-steps-table">
                   <thead>
-                    <tr><th width="44">#</th><th>操作步骤</th><th>预期结果</th><th width="144">精准评论</th></tr>
+                    <tr><th width="44">#</th><th>操作步骤</th><th>预期结果</th><th v-if="!reviewClosed" width="144">精准评论</th></tr>
                   </thead>
-                  <tbody>
-                    <tr v-for="(st, idx) in currentItem.steps" :key="idx" :class="{ 'has-comment': stepHasComment(idx) }">
+                  <tbody v-for="(st, idx) in currentItem.steps" :key="st.step_id || idx">
+                    <tr :class="{ 'has-comment': stepHasComment(idx) }">
                       <td><b>{{ idx + 1 }}</b></td>
                       <td style="white-space:pre-wrap">{{ st.step || '—' }}</td>
                       <td style="white-space:pre-wrap">{{ st.expected || '—' }}</td>
-                      <td>
+                      <td v-if="!reviewClosed">
                         <el-button link type="primary" size="small" @click="setCommentTarget('step', idx, '步骤 #' + (idx + 1) + ' · 操作步骤')">评步骤</el-button>
                         <el-button link type="primary" size="small" @click="setCommentTarget('expected', idx, '步骤 #' + (idx + 1) + ' · 预期结果')">评预期</el-button>
+                      </td>
+                    </tr>
+                    <tr v-if="st.attachment_ids?.length">
+                      <td :colspan="reviewClosed ? 3 : 4">
+                        <span class="tg-sub">步骤 {{ idx + 1 }} 附件</span>
+                        <case-step-files :step="st" :files="currentItem.attachments || []" :token="token" readonly />
                       </td>
                     </tr>
                   </tbody>
@@ -713,7 +729,7 @@
               </div>
 
               <!-- 发表评论区 -->
-              <div class="tg-section-block" style="background:#f8fafc">
+              <div v-if="!reviewClosed" class="tg-section-block" style="background:#f8fafc">
                 <div class="tg-section-head">
                   <span>
                     发表评审意见 · 当前定位：<el-tag size="small" type="primary">{{ commentTarget.label }}</el-tag>
@@ -739,11 +755,13 @@
                     </el-tag>
                     <span class="tg-sub">{{ fmtTime(cm.created_at) }}</span>
                     <div class="spacer"></div>
-                    <el-button v-if="cm.resolution==='open'" size="small" link type="primary" @click="changeResolution(cm, 'fixed')">标记已修改</el-button>
-                    <el-button v-if="cm.resolution==='open' || cm.resolution==='fixed'" size="small" link type="success" @click="changeResolution(cm, 'verified')">确认已解决</el-button>
-                    <el-button v-if="cm.resolution==='open'" size="small" link @click="changeResolution(cm, 'wontfix')">无需修改</el-button>
-                    <el-button v-if="cm.resolution!=='open'" size="small" link type="warning" @click="changeResolution(cm, 'open')">重开待修改</el-button>
-                    <el-button size="small" link type="primary" @click="replyBox.parentId = replyBox.parentId === cm.id ? null : cm.id; replyBox.text = ''">回复</el-button>
+                    <template v-if="!reviewClosed">
+                      <el-button v-if="cm.resolution==='open'" size="small" link type="primary" @click="changeResolution(cm, 'fixed')">标记已修改</el-button>
+                      <el-button v-if="cm.resolution==='open' || cm.resolution==='fixed'" size="small" link type="success" @click="changeResolution(cm, 'verified')">确认已解决</el-button>
+                      <el-button v-if="cm.resolution==='open'" size="small" link @click="changeResolution(cm, 'wontfix')">无需修改</el-button>
+                      <el-button v-if="cm.resolution!=='open'" size="small" link type="warning" @click="changeResolution(cm, 'open')">重开待修改</el-button>
+                      <el-button size="small" link type="primary" @click="replyBox.parentId = replyBox.parentId === cm.id ? null : cm.id; replyBox.text = ''">回复</el-button>
+                    </template>
                   </div>
 
                   <blockquote v-if="cm.target_snapshot" class="tg-quote">原文快照：{{ cm.target_snapshot }}</blockquote>
@@ -756,13 +774,13 @@
                     </div>
                   </div>
 
-                  <div v-if="replyBox.parentId === cm.id" style="display:flex;gap:8px;margin-left:16px">
+                  <div v-if="!reviewClosed && replyBox.parentId === cm.id" style="display:flex;gap:8px;margin-left:16px">
                     <el-input v-model="replyBox.text" size="small" placeholder="输入回复说明（例如：已在 R2 补充该异常分支）…"
                               @keydown.enter="submitReply(cm.id)" />
                     <el-button size="small" type="primary" :loading="replyBox.saving" @click="submitReply(cm.id)">发送回复</el-button>
                   </div>
                 </article>
-                <p v-if="!currentItem.comments.length" class="tg-sub">暂无评论意见，可点击上方字段或步骤添加评论，或直接给出评审结论。</p>
+                <p v-if="!currentItem.comments.length" class="tg-sub">暂无评论意见<template v-if="!reviewClosed">，可点击上方字段或步骤添加评论，或直接给出评审结论</template>。</p>
               </div>
             </section>
           </div>

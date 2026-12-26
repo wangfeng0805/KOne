@@ -1,7 +1,7 @@
 # 03 · 需求分析、覆盖矩阵与五层精简漏斗（Test Design & Matrix）
 
 - **版本基线**：`v1.2.0`
-- **关联源码**：`backend/app/services/jobs.py`、`services/zentao.py`、`services/external_docs.py`、`services/review_files.py`、`services/yuque_agent.py`、`services/coverage.py`、`services/matrix.py`、`services/matrix_batches.py`、`services/refinement.py`、`services/point_evaluation.py`、`services/business_scenarios.py`、`services/business_flows.py`、`services/risk_scope.py`、`services/change_impact.py`、`services/bugs.py`、`services/design_assist.py`、`chrome-yuque/`
+- **关联源码**：`backend/app/services/jobs.py`、`services/zentao.py`、`services/external_docs.py`、`services/review_files.py`、`services/yuque_agent.py`、`services/coverage.py`、`services/matrix.py`、`services/matrix_batches.py`、`services/delivery_analysis.py`、`api/delivery_delegate.py`、`services/refinement.py`、`services/point_evaluation.py`、`services/business_scenarios.py`、`services/business_flows.py`、`services/risk_scope.py`、`services/change_impact.py`、`services/bugs.py`、`services/design_assist.py`、`chrome-yuque/`
 
 ## 1. 定位与非目标
 
@@ -12,16 +12,18 @@
 
 ```mermaid
 stateDiagram-v2
-    [*] --> reading: 委派提交
+    [*] --> reading: 委派禅道需求
+    [*] --> queued: 委派当前已通过评审的研发需求
     [*] --> tasks: 手动读取禅道 Story/Bug
     reading --> tasks: 读取完成(遇未处理附件/超20任务则暂停)
     reading --> failed: 上游读取失败
     tasks --> queued: 提交分析(确认任务与附件)
     queued --> analysis: 调度器派单
-    analysis --> decision: 生成决策确认卡
+    analysis --> decision: 常规分析生成决策确认卡
+    analysis --> coverage: 按已评审资料直接生成矩阵
     decision --> completed: 全部范围明确忽略
     decision --> coverage: 确认范围/答案 -> 提取测试点
-    coverage --> coverage: 自动分批分析 / 人工编辑 / 5层精简与撤销
+    coverage --> coverage: 自动分批分析 / 澄清并重新匹配 / 精简与撤销
     coverage --> generating: 确认测试范围(每批最多6点)
     generating --> reviewing: 委派任务触发独立自检
     generating --> drafts: 手动任务产出草稿
@@ -40,7 +42,7 @@ stateDiagram-v2
 | `R-MAT-01` | **禅道需求与关联任务分步确认**：读取禅道 Story（含描述、验收标准、正文内嵌图本地 OCR 及附件清单）后，列出关联研发任务由测试人员勾选读取或跳过；同批重复的语雀/飞书链接自动去重，避免重复计入上下文。 | `[已实现]` |
 | `R-MAT-02` | **个人浏览器语雀通道（1.5.1）**：未配置语雀 Token 时，通过用户本机 Chrome 扩展经 WebSocket 回传正文与附件清单。扩展按下载请求的完整 Origin 校验授权，不接收 KasiQA JWT 或导出语雀 Cookie；读取通道强绑定发起用户，离线即报错，不借用服务器或其他同事身份。 | `[已实现]` |
 | `R-MAT-03` | **语雀附件手动上传与显式跳过**：语雀附件自动下载已关闭，界面列出名称与大小由用户自行下载并在对应行上传（服务端校验归属、阶段、文件名与重名序号）。存在未处理可选附件时，允许点击「使用现有资料，分析测试范围」经二次确认显式跳过。 | `[已实现]` |
-| `R-MAT-04` | **决策确认卡与范围排除**：分析资料后弹出 `decision_card` 确认四级归属、版本、多份 PRD/设计文档引用、产品规则候选（最多 3 条）及待澄清问题。支持逐项标记「本次需求忽略此范围」，排除清单贯穿提取与生成；若全部范围忽略则确认后直接结束任务。 | `[已实现]` |
+| `R-MAT-04` | **决策确认卡与范围排除**：常规分析资料后弹出 `decision_card`（研发评审委派按 R-MAT-14 直接生成矩阵），确认四级归属、版本、多份 PRD/设计文档引用、产品规则候选（最多 3 条）及待澄清问题。支持逐项标记「本次需求忽略此范围」，排除清单贯穿提取与生成；若全部范围忽略则确认后直接结束任务。 | `[已实现]` |
 | `R-MAT-05` | **自动分批分析与用量统计**：长资料按段落窗口（每窗 12,000 字 / 24 句，每批总预算 36,000 字）分批提取测试点并落盘进度，支持暂停、关闭页面后恢复与失败重试。统计并展示已处理段数、模型调用次数与 Token 消耗。提取结果校验引文在原文存在且不凭空捏造数字。 | `[已实现]` |
 | `R-MAT-06` | **覆盖矩阵审核、逐点引用与已完成归档视图**：动作分「复用 / 补充 / 新增 / 待确认」。支持修改、拆分、合并、补录（单次最多 40 条）、批量勾选/忽略与恢复。修改测试点文本后须保存并重新匹配候选；复用必须人工确认并锁定历史用例 ID 与修订号；每个测试点独立绑定企业知识规则引用，检测到显式数值或手续费政策冲突时强制澄清。「测试点覆盖矩阵」页面仅展示 `completed`（已完成用例入库）的分析任务，已完成态下主覆盖率按「已覆盖 ÷ 本轮已纳入项」计算，未勾选/未澄清项以中性灰「未纳入（本轮未选 / 未澄清）」留痕，且已覆盖项默认置顶排序。 | `[已实现]` |
 | `R-MAT-07` | **五层无损可逆精简漏斗（本地规则，不调用大模型）**：全部资料分析完成后，依次支持 ① **精简测试点**（本地向量 + 规则去重/标出仅参考与范围外）→ ② **聚合业务场景** → ③ **聚合端到端流程**（异常/边界强制独立保护）→ ④ **三档风险评估**（冒烟/标准/完整 + 按策略预选）→ ⑤ **变更影响裁剪**（基于已保存需求与任务正文，保留全部 P0 与冒烟）。每层均校验无损集合划分、支持一键撤销，且不自动提交生成。 | `[已实现]` |
@@ -49,9 +51,13 @@ stateDiagram-v2
 | `R-MAT-10` | **辅助设计来源（自测模式模拟）**：小卡输入框可勾选「公司代码」「公司知识库」（默认关闭）。自测模式下 `design_assist.py` 仅按关键词匹配内置样例，不入正式引用清单；委派模式勾选公司知识库则走真实 `enterprise.py` 已授权规则与代码片段。 | `[模拟/演示]` |
 | `R-MAT-11` | **脱敏与图片地址安全约束**：密钥表脱敏占位符不得作为草稿输入或预期显示值；正文图片 OCR 识别的域名/地址在生成阶段遮蔽，强制标记待对照原图核实。 | `[已实现]` |
 | `R-MAT-12` | **单文件上传上限统一**：手动上传、禅道下载与语雀传输统一走系统参数 `max_upload_mb`，未配置时回退至 `settings.MAX_UPLOAD_MB`（默认 10 MiB），与文档及操作指引一致。 | `[已实现]` |
+| `R-MAT-13` | **禅道内嵌 Figma 设计稿**　测试人员自行读取 Story 时自动读取其中的设计链接，关联任务按确认范围读取。整份文件只取有限目录，具体节点可读取文字并尝试渲染截图。失败与缺图须区分，不能把无权访问或限流当作设计依据。资料沿用当前分析任务范围，不自动写入 PRD 或知识库。 | `[已实现]` |
+| `R-MAT-14` | **按研发评审资料分析**　依 R-WF-11 使用本轮需求、验收标准、所选 PRD 正文、产品评审补充和技术设计文字。普通配图仅使用图注，Figma 快照在本地识别文字，相关测试点默认待确认且未勾选，没有文字时保留待确认项。须对照原图核实，不从文字推断交互。外链和线上新稿不自动读取。直接生成测试点与覆盖矩阵。表内可展开依据、按测试点编号定位审核项。待确认项在矩阵中填写依据并重新匹配。用户主动确认范围后才生成用例草稿，审核采纳前不入正式库。 | `[已实现]` |
 
 ## 4. 验收标准（AC）
 
 1. 提交含 12 个关联任务及 3 份语雀附件的禅道 Story，重复语雀链接合并为 1 份；跳过未下载的 2 份语雀附件后可正常进入范围分析。
 2. 对含数百测试点的覆盖矩阵依次执行「精简 → 聚合场景 → 聚合流程 → 风险评估 → 变更影响」并逐层撤销，每层成员集合与未排除测试点 100% 一致无遗漏，且原有人工勾选与草稿未被擅自改动。
 3. 重复点击采纳同一草稿，服务端返回已创建的正式用例 ID，不产生重复用例与重复采纳统计。
+4. 需求含 Figma 文件链接，两个关联任务各含不同节点。仅勾选一个任务，确认后核对目录、节点和本次引用来源，未选任务的节点不得混入。
+5. 按已评审版本分析退款需求，对照 PRD 和技术设计核查测试点与来源。核对有文字及无文字的快照，旧版截图和规则应可追溯。生成矩阵时尚无新增草稿或正式用例。填写「澄清结果及依据」，点「保存并重新匹配」，再确认范围生成草稿。

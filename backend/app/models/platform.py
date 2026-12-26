@@ -233,3 +233,18 @@ class TraceEvent(Base):
     code_version: Mapped[str] = mapped_column(String(48))
     summary: Mapped[str] = mapped_column(String(512))
     detail: Mapped[dict] = mapped_column(JSON, deferred=True)
+
+
+class HomeItem(Base):
+    """Personal shortcuts and read-only summaries, separate from the shared knowledge base."""
+    __tablename__ = "ai_home_items"
+    __table_args__ = (UniqueConstraint("owner", "shortcut"), Index("ix_home_user_kind", "owner", "kind", "id"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))
+    target: Mapped[str] = mapped_column(String(16))
+    shortcut: Mapped[str | None] = mapped_column(String(256))
+    pinned: Mapped[bool] = mapped_column(default=False)
+    title: Mapped[str] = mapped_column(String(100))
+    text: Mapped[str] = mapped_column(String(12000))
+    updated: Mapped[datetime] = mapped_column(DateTime, default=_utc_now, onupdate=_utc_now)

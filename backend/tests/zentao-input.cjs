@@ -16,6 +16,13 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
     const job = {id:'story-job',title:'#4482 邮件对接',status:'tasks'};
     await page.route('**/*', route => {
       const req = route.request(), p = new URL(req.url()).pathname;
+      // The intentionally rejected request emits a diagnostic, not a second business operation.
+      if (p === '/api/platform/runtime-logs/browser' && req.method() === 'POST') {
+        const diagnostic = req.postDataJSON();
+        assert.equal(diagnostic.kind, 'http');
+        assert.equal(diagnostic.status, 400);
+        return route.fulfill({json:{ok:true}});
+      }
       if (p === '/' || p.startsWith('/static/'))
         return route.fulfill({path:path.join(root,p === '/' ? 'index.html' : p.slice(8))});
       if (p === '/api/zentao/story') {

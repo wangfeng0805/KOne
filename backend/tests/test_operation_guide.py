@@ -30,7 +30,165 @@ def test_manual(client):
     assert "本人工作 → 测试 → 待处理任务" in md.text
     assert "数字人管理 → 测试 → 我的待办" in md.text
     assert "「系统操作指引」右侧的「提意见」" in md.text
+    assert "预览生效预期" in md.text and "仅模拟退款" in md.text
+    assert "FIGMA_TOKEN" in md.text and "file_content:read" in md.text
+    for source in ("prd_editor", "archive_purify", "sources"):
+        assert "figma" in guide.BY_ID[source]["related"]
+    assert "关联 PRD 评审版本" in md.text and "打开小卡任务" in md.text
+    delegation = guide.excerpt(guide.BY_ID["rd_delegate"])
+    assert "待你决策" not in delegation and "确认范围并分析测试点" not in delegation
+    assert delegation.index("生成前测试范围审核") < delegation.index("澄清结果及依据")
+    assert delegation.index("保存并重新匹配") < delegation.index("确认测试范围并生成用例")
+    assert "待确认" in delegation and "外链" in delegation and "图注" in delegation
+    assert "默认待确认" in delegation and "未勾选" in delegation and "对照原图" in delegation
+    for source in ("rd_story", "figma", "prd_editor"):
+        assert "rd_review" in guide.BY_ID[source]["related"]
+    for source in ("rd_review", "delegate", "matrix"):
+        assert "rd_delegate" in guide.BY_ID[source]["related"]
     assert "下载手册" not in md.text
+    assert "「所属产品」下拉" in md.text and "「日常研发」" in md.text
+    assert "我的产品 → 新建产品" in md.text and "产品团队 → 编辑团队" in md.text
+    assert "项目交付 → 新建交付项目" in md.text and "其他关联产品" in md.text
+    assert "暂不关联版本" in md.text and "调整版本" in md.text and "待关联版本" in md.text
+    assert "迭代与版本」页点「规划版本" in md.text and "→ 新建版本" not in md.text
+    assert "重置筛选" in md.text and "计划结束" in md.text
+    assert "执行总览" in md.text and "需求跟踪矩阵" in md.text and "测试总览" in md.text
+    assert "rd_project_tracking" in guide.BY_ID["rd_project"]["related"]
+    assert "rd_execution" in guide.BY_ID["rd_focus"]["related"]
+    assert "rd_dashboard" in guide.BY_ID["rd_overview"]["related"]
+    assert "rd_risk" in guide.BY_ID["rd_release"]["related"]
+    assert "rd_patrol" in guide.BY_ID["rd_focus"]["related"]
+    assert "跨项目研发大盘" in md.text and "发布风险评估" in md.text and "数字员工巡检" in md.text
+    assert "rd_matrix" in guide.BY_ID["rd_progress"]["related"]
+    assert "rd_track_plan" in guide.BY_ID["rd_qa"]["related"]
+    assert "跟踪计划" in md.text and "正式绑定" in md.text
+    assert "rd_testing" in guide.BY_ID["rd_qa"]["related"]
+    assert "rd_product" in guide.BY_ID["rd_iteration"]["related"]
+    assert "rd_iteration" in guide.BY_ID["rd_project"]["related"]
+    assert "rd_project" in guide.BY_ID["rd_iteration"]["related"]
+    assert {"rd_request", "rd_story", "rd_task", "rd_qa", "rd_release"} <= set(guide.BY_ID["rd_iteration"]["related"])
+    assert "rd_project" in guide.BY_ID["roles"]["related"]
+
+
+def test_chapter_questions(client):
+    articles = client.get("/api/guide").json()["articles"]
+    manual = client.get("/api/guide/manual.md").text
+    seen = set()
+    for item in articles:
+        chapter = manual.split(f'<a id="{item["id"]}"></a>', 1)[1].split('<a id=', 1)[0]
+        for entry in item["questions"]:
+            question = entry["text"]
+            assert question.strip() and question not in seen and question in chapter
+            seen.add(question)
+            assert guide.direct_match(question)["id"] == item["id"]
+            assert entry["answer"] and all(line and line in chapter for line in entry["answer"])
+    missing = [a["id"] for a in articles if not a["questions"]]
+    assert not missing, f"章节缺少常见问答 {missing}"
+    assert len(seen) >= 321
+    assert guide.direct_match("现行 PRD 版本冲突怎么办？请帮我覆盖 #123 的内容") is None
+    for key, prompt, expected in [
+        ("navigation", "输入框里怎么换行？按回车就发出去了", "Shift"),
+        ("rd_directory", "关闭「纳入统计」会影响项目总数吗？", "项目总数和原单不变"),
+        ("inline_images", "验收标准为空为什么暂停？", "资料范围"),
+        ("selection", "为什么新增4却只勾选了1？", "全列表本次只勾选了 1 个测试点"),
+        ("case_expectations", "怎么预览生效预期？", "优先匹配项目"),
+        ("prd_editor", "现行 PRD 版本冲突怎么办？", "合并保存"),
+        ("credentials", "清除云端密钥后会重新使用旧密钥吗？", "不会自动启用"),
+        ("cloud_retry", "已有部分草稿，怎么只补生成剩余测试点？", "继续生成剩余测试点"),
+        ("rd_project_tracking", "交付项目怎么算逾期？", "北京时间"),
+        ("rd_execution", "执行总览的进度怎么算？", "已完成任务数"),
+        ("rd_dashboard", "怎么打开跨项目研发大盘？", "研发管理"),
+        ("rd_risk", "版本发布风险评估会自动发版吗？", "指定发版人"),
+        ("rd_patrol", "数字员工巡检发现的问题在哪里决策？", "我的待办"),
+        ("rd_matrix", "怎么用需求跟踪矩阵查任务？", "研发需求"),
+        ("rd_track_plan", "怎么提前跟踪测试计划？", "平台测试权限"),
+        ("rd_testing", "测试总览在哪里看？", "测试总览"),
+        ("rd_qa", "迭代 Bug 关闭后还要提交测试结果吗？", "仍要提交测试结果"),
+        ("rd_progress", "怎么按迭代 Bug 编号反查版本？", "回归人"),
+        ("case_import", "怎么导入禅道用例？", "确认导入"),
+        ("case_steps", "在线评审时怎么看步骤附件？", "只读"),
+        ("case_steps", "分步执行怎么查看附件？", "分步执行"),
+        ("case_steps", "步骤附件能预览 PDF 和 Excel 吗？", "文字摘录"),
+        ("case_reviews", "评审单关闭后还能看附件吗？", "仍可查看步骤附件"),
+        ("test_plans", "测试计划中能修改步骤附件吗？", "仅供查看"),
+        ("case_steps", "局域网里复制附件链接失败怎么办？", "手动复制"),
+        ("case_steps", "为什么打不开同事发的附件链接？", "测试权限"),
+        ("case_import", "无编号导入会覆盖定制预期吗？", "冲突时整行跳过"),
+        ("case_import", "导入换文件后为什么要重新预览？", "原预览立即失效"),
+        ("duplicates", "不同环境的用例查重会建议复用吗？", "适用环境未完全覆盖"),
+        ("case_reviews", "评审单关闭后如何修改结论？", "重新开启"),
+        ("case_reviews", "重新导入用例后要复审吗？", "产生新修订"),
+        ("test_plans", "移出测试计划后还能看执行历史吗？", "已移出计划"),
+        ("test_plans", "测试计划没填版本怎么按版本统计？", "未指定版本"),
+        ("match", "保存并重新匹配是干嘛的？", "按新内容再找候选用例"),
+        ("quality", "质量提示里的预期数值是什么意思？", "UUID"),
+        ("disabled", "待确认0为什么确认测试点（20）还是灰色的？", "本次勾选数"),
+        ("rd_product", "新建产品怎么开启两人协作？", "所有初始模块"),
+        ("rd_iteration", "新建迭代必须先建版本吗？", "暂不关联版本"),
+        ("figma", "怎么在 PRD 里插入 Figma 设计稿？", "插入快照"),
+        ("figma", "Figma 链接没有节点怎么办？", "读取画框"),
+        ("figma", "Figma 改稿后 PRD 会自动更新吗？", "历史版本"),
+        ("figma", "禅道任务里的 Figma 链接会自动读取吗？", "确认读取关联任务"),
+        ("figma", "知识中心怎么导入 Figma？", "通过地址上传"),
+        ("figma", "Figma 读取失败怎么办？", "429"),
+        ("rd_review", "研发需求怎么关联 PRD 评审版本？", "添加版本"),
+        ("rd_review", "一次评审能关联几篇 PRD？", "10 篇"),
+        ("rd_review", "在哪里看历次评审的技术设计？", "历次评审"),
+        ("rd_review", "没有权限看评审资料怎么办？", "退回"),
+        ("rd_delegate", "如何从研发需求直接委派小卡？", "委派小卡分析测试点并生成覆盖矩阵"),
+        ("rd_delegate", "为什么不能从研发需求委派小卡？", "平台测试权限"),
+        ("rd_delegate", "重复委派同一轮评审会新建任务吗？", "原任务"),
+        ("rd_review", "关联的 PRD 版本过期了怎么办？", "刷新版本"),
+        ("rd_delegate", "评审后委派小卡遇到待澄清怎么办？", "保存并重新匹配"),
+        ("rd_delegate", "研发需求的 Figma 快照怎么参与分析？", "本地 OCR"),
+        ("rd_delegate", "Figma 里有文字，为什么测试点还要确认？", "默认待确认"),
+        ("decision", "研发管理委派后为什么没有决策卡？", "直接生成覆盖矩阵"),
+        ("rd_delegate", "删除小卡任务后能重新委派吗？", "重新委派"),
+        ("rd_delegate", "退出项目后还能查看原任务吗？", "失去"),
+        ("rd_delegate", "研发需求委派后在哪里看矩阵和定位测试点？", "本轮测试覆盖矩阵"),
+        ("rd_delegate", "评审后委派小卡会自动生成用例吗？", "不会自动生成用例草稿"),
+        ("figma", "Figma 原型链接会自动生成快照吗？", "仅插入链接"),
+        ("prd_editor", "为什么不能删除已评审的 PRD？", "评审记录"),
+        ("matrix", "范围审核里的矩阵和已完成任务有什么区别？", "正式用例"),
+    ]:
+        entry = next(q for q in guide.BY_ID[key]["questions"] if q["text"] == prompt)
+        assert expected in " ".join(entry["answer"])
+
+
+def test_delivery_navigation_and_screenshot_context(client, monkeypatch):
+    """A long screenshot question must retain the selected workflow and other chapter titles."""
+    sections = {a["id"] for a in guide.ARTICLES if a["group"] == "研发管理与交付"}
+    assert sections and sections <= set(guide.BY_ID["navigation"]["related"])
+    assert all(guide.BY_ID[k]["title"] in guide.manual() for k in sections)
+    assert guide.direct_match("帮我关闭研发管理中的 Bug #891") is None
+    assert guide.direct_match("把迭代 #123 关联到版本 V1.0") is None
+    assert guide.direct_match("帮我决定巡检待办 #123") is None
+    assert guide.direct_match("版本 V8.4.6 今天能否发版？") is None
+    assert guide.direct_match("帮我把交付项目 #23 改为已关闭") is None
+    assert guide.direct_match("执行总览里迭代 #56 延期了几天？") is None
+    assert guide.direct_match("测试总览中需求 #123 的测试计划通过了吗？") is None
+    assert guide.direct_match("我的产品有多少个未关闭的 Bug？") is None
+    assert guide.direct_match("研发管理能自动部署到生产环境吗？") is None
+    sent = []
+
+    def respond(payload):
+        message = payload["messages"][-1]
+        assert message.get("images")
+        sent.append(json.loads(message["content"]))
+        return {"message": {"content": json.dumps({"answer": "核对迭代 Bug。", "sources": ["rd_qa"]})}}
+
+    monkeypatch.setattr(ollama, "_send", respond)
+    monkeypatch.setattr(settings, "LOCAL_CHAT_MODEL", "test-local")
+    monkeypatch.setattr(settings, "LOCAL_CHAT_CONTEXT", 16384)
+    question = "为什么无法提交测试结果？".ljust(2000, "。")
+    for mode in ("local", "hybrid"):
+        item = client.post("/api/guide/ask", files=screenshot(), headers={"X-AI-Mode": mode},
+                           data={"article_id": "rd_qa", "question": question}).json()
+        assert item["route"] == "model" and item["sources"][0]["id"] == "rd_qa"
+        prompt = sent[-1]
+        assert prompt["question"] == question and prompt["current_chapter"] == "rd_qa"
+        assert all(step in prompt["manual"]["rd_qa"] for step in guide.BY_ID["rd_qa"]["steps"])
+        assert all(guide.BY_ID[k]["title"] in prompt["manual"][k] for k in sections)
 
 
 def test_validation(client):
@@ -118,6 +276,117 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         monkeypatch.setattr(obj, name, unexpected)
 
     queries = [
+        ("如何查看常见问题？", "guide"),
+        ("研发管理里怎么新建产品？", "rd_product"),
+        ("我的产品在哪里？", "rd_product"),
+        ("如何进入研发管理？", "rd_product"),
+        ("怎么查看迭代看板？", "rd_overview"),
+        ("版本发布入口在哪里？", "rd_overview"),
+        ("创建产品需要什么权限？", "rd_product"),
+        ("创建产品时提示重名怎么办？", "rd_product"),
+        ("如何从目录选择产品？", "rd_product"),
+        ("怎么编辑产品团队？", "rd_product"),
+        ("如何进入产品概览？", "rd_product"),
+        ("研发管理里为什么看不到产品知识库？", "rd_product"),
+        ("为什么看不到产品知识库？", "rule_search"),
+        ("怎么查看产品路线图？", "rd_progress"),
+        ("产品待开发数字怎么统计？", "rd_overview"),
+        ("产品待开发包括哪些状态？", "rd_overview"),
+        ("当前迭代怎么选取？", "rd_overview"),
+        ("如何修改需求来源？", "rd_request"),
+        ("产品和项目有什么区别？", "rd_project"),
+        ("产品研发必须先建项目吗？", "rd_project"),
+        ("项目交付和我的产品有什么区别？", "rd_project"),
+        ("交付项目如何更新 UAT 验收记录？", "rd_project"),
+        ("如何新建交付项目？", "rd_project"),
+        ("一个交付项目能关联多个产品吗？", "rd_project"),
+        ("如何创建项目？", "rd_project"),
+        ("研发管理里的项目是什么概念？", "rd_project"),
+        ("新建项目时怎么从下拉框选择所属产品？", "rd_project"),
+        ("为什么有研发角色却看不到研发项目？", "rd_project"),
+        ("产品升级每次都要新建项目吗？", "rd_project"),
+        ("如何直接在已有产品上新建版本？", "rd_iteration"),
+        ("新建迭代必须先建版本吗？", "rd_iteration"),
+        ("没有版本能创建迭代吗？", "rd_iteration"),
+        ("怎么给迭代换版本？", "rd_iteration"),
+        ("迭代已完成还能关联版本吗？", "rd_iteration"),
+        ("研发管理里怎么直接新建迭代？", "rd_iteration"),
+        ("如何给迭代关联版本？", "rd_iteration"),
+        ("怎么调整版本或解除关联？", "rd_iteration"),
+        ("研发需求如何做迭代排期？", "rd_iteration"),
+        ("待关联版本是什么意思？", "rd_iteration"),
+        ("第一次创建版本需要新建项目吗？", "rd_iteration"),
+        ("首次建版怎么开启两人协作？", "rd_iteration"),
+        ("产品和研发两个人怎么从新建版本走到发版？", "rd_iteration"),
+        ("已有项目怎么给两个账号分配岗位？", "rd_project"),
+        ("不关联测试计划也能提交测试结果吗？", "rd_qa"),
+        ("为什么有发版岗位却不能发布版本？", "rd_release"),
+        ("如何给账号设置产品和研发角色？", "roles"),
+        ("流程与规范在哪里？", "rd_rules"),
+        ("订单管理怎么直接升级版本，不新建项目？", "rd_product"),
+        ("产品的回归清单为什么项目列是空的？", "rd_release"),
+        ("怎么筛选我参与的逾期交付项目？", "rd_project_tracking"),
+        ("交付项目怎么算逾期？", "rd_project_tracking"),
+        ("怎么在执行总览查看迭代工时？", "rd_execution"),
+        ("怎么打开跨项目研发大盘？", "rd_dashboard"),
+        ("跨项目研发大盘能看到哪些团队？", "rd_dashboard"),
+        ("版本发布风险评估会自动发版吗？", "rd_risk"),
+        ("发布风险评估如何判断受阻？", "rd_risk"),
+        ("数字员工巡检发现的问题在哪里决策？", "rd_patrol"),
+        ("数字员工自动巡检什么时候执行？", "rd_patrol"),
+        ("执行总览的进度怎么算？", "rd_execution"),
+        ("怎么用需求跟踪矩阵查任务？", "rd_matrix"),
+        ("需求跟踪矩阵怎么导出 CSV？", "rd_matrix"),
+        ("测试总览的计划结果怎么算？", "rd_testing"),
+        ("怎么提前跟踪测试计划？", "rd_track_plan"),
+        ("测试计划正式绑定后能换一个吗？", "rd_track_plan"),
+        ("测试总览在哪里看？", "rd_testing"),
+        ("如何核对禅道名单？", "rd_directory"),
+        ("待指派怎么查看还没拆的岗位？", "rd_dispatch"),
+        ("月度 Bug 怎么统计？", "rd_month"),
+        ("如何查看版本记录？", "rd_progress"),
+        ("怎么关联已有研发需求？", "rd_story"),
+        ("工单超期怎么筛选？", "rd_request"),
+        ("分流总览看什么？", "rd_focus"),
+        ("报表怎么导出？", "rd_load"),
+        ("怎么提工单？", "rd_request"),
+        ("怎么处理工单？", "rd_request"),
+        ("怎么拆分用户需求？", "rd_story"),
+        ("怎么创建迭代？", "rd_iteration"),
+        ("UI 任务如何确认？", "rd_task"),
+        ("为什么测试不能启动？", "rd_qa"),
+        ("为什么测试计划无法删除？", "test_plans"),
+        ("怎么提交生产 Bug？", "rd_bug"),
+        ("线上 Bug 怎么关闭？", "rd_verify"),
+        ("修复人可以自己验证吗？", "rd_verify"),
+        ("非生产 Bug 要发版吗？", "rd_verify"),
+        ("如何使用 Bug 双周报？", "rd_quality"),
+        ("研发管理怎么新建项目并添加成员？", "rd_project"),
+        ("研发健康度在哪里看逾期任务？", "rd_focus"),
+        ("怎么用协同看板筛选迭代？", "rd_focus"),
+        ("每日进度怎么看今日交接？", "rd_focus"),
+        ("成员负载里的剩余工时怎么算？", "rd_load"),
+        ("怎么导出成员月报 CSV？", "rd_load"),
+        ("怎么在需求与工单里提交技术支持工单？", "rd_request"),
+        ("公共账号怎么登记用户需求？", "rd_request"),
+        ("需求评审超期怎么办？", "rd_request"),
+        ("怎么把一条用户需求拆分成多个研发需求？", "rd_story"),
+        ("如何关联 PRD 评审版本和 Figma 设计稿？", "rd_review"),
+        ("研发需求怎么一键分析测试点并生成测试覆盖矩阵？", "rd_delegate"),
+        ("技术评审退回后怎么办？", "rd_story"),
+        ("怎么在产品计划总览查看承诺交付日期？", "rd_iteration"),
+        ("如何新建迭代并启动迭代？", "rd_iteration"),
+        ("研发任务怎么登记工时？", "rd_task"),
+        ("设计师怎么创建 UI 任务？", "rd_task"),
+        ("为什么无法提交测试结果？", "rd_qa"),
+        ("产品验收不通过怎么退回开发？", "rd_qa"),
+        ("在 UAT 发现的迭代 Bug 怎么提交？", "rd_bug"),
+        ("Bug 管理怎么转需求或转工单？", "rd_bug"),
+        ("线上生产 Bug 无需发版还要验证吗？", "rd_verify"),
+        ("Bug 验证失败怎么重新激活？", "rd_verify"),
+        ("Bug 双周报的净增怎么算？", "rd_quality"),
+        ("待发版怎么导出回归清单？", "rd_release"),
+        ("如何完成迭代并发布版本？", "rd_release"),
         ("请问，虚拟数字员工是什么意思？", "worker"),
         ("测试点和测试用例有什么区别", "point"),
         ("什么是测试点覆盖矩阵？", "matrix"),
@@ -132,6 +401,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("账号并发那里的待回收是什么意思？", "capacity"),
         ("怎么把待办转派给其他小卡？", "transfer"),
         ("怎么在操作指引里粘贴截图提问？", "guide"),
+        ("需求数据直答是什么意思？", "guide"),
         ("在哪里提意见？", "admin"),
         ("如何切换 AI 模型？", "modes"),
         ("如何修改 DeepSeek API Key？", "credentials"),
@@ -203,6 +473,13 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("保留原稿是什么意思？", "review"),
         ("为什么只显示基础检查完成？", "review"),
         ("如何使用高级搜索查用例？", "case_search"),
+        ("在线评审时怎么看步骤附件？", "case_steps"),
+        ("分步执行怎么查看附件？", "case_steps"),
+        ("步骤附件能预览 PDF 和 Excel 吗？", "case_steps"),
+        ("评审单关闭后还能看附件吗？", "case_reviews"),
+        ("测试计划中能修改步骤附件吗？", "test_plans"),
+        ("局域网里复制附件链接失败怎么办？", "case_steps"),
+        ("为什么打不开同事发的附件链接？", "case_steps"),
         ("怎样给步骤添加截图？", "case_steps"),
         ("如何回退用例版本？", "versions"),
         ("怎么打开产品问答？", "product"),
@@ -235,6 +512,13 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("怎么回退用例版本？", "versions"),
         ("怎么给用例步骤添加截图？", "case_steps"),
         ("如何批量移动用例？", "case_move"),
+        ('怎么在首页上传设计文档？', 'home_files'),
+        ('如何在首页创建自己的 Skill？', 'home_shortcuts'),
+        ('怎么从首页导入离线用例？', 'case_import'),
+        ('默认路径是什么？', 'case_import'),
+        ('怎样继续上次的聊天？', 'home_shortcuts'),
+        ('如何把 Word 里的测试用例导入用例库？', 'home_files'),
+        ('PRD 缺少验收标准怎么办？', 'home_files'),
         ("怎么导入禅道用例？", "case_import"),
         ("如何按客户模板导出用例？", "client_excel"),
         ("精简后怎么找回被合并的测试点？", "refine"),
@@ -278,11 +562,28 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("怎么用历史文档纯化中心勾选喂AI对比版本差异？", "archive_purify"),
         ("怎么把历史文档进入AI知识库？", "archive_purify"),
         ("怎么按产品与模块澄清现行PRD？", "feature_prd"),
+        ("怎么设置 PRD 默认模板？", "prd_templates"),
+        ("产品如何新建 PRD 文件？", "prd_files"),
+        ("现行 PRD 怎么粘贴截图和插入表格？", "prd_editor"),
+        ("如何把 Figma 链接插入 PRD？", "figma"),
+        ("知识中心怎么导入 Figma？", "figma"),
+        ("无编号导入会覆盖定制预期吗？", "case_import"),
+        ("导入换文件后为什么要重新预览？", "case_import"),
+        ("不同环境的用例查重会建议复用吗？", "duplicates"),
+        ("评审单关闭后如何修改结论？", "case_reviews"),
+        ("重新导入用例后要复审吗？", "case_reviews"),
+        ("移出测试计划后还能看执行历史吗？", "test_plans"),
+        ("测试计划没填版本怎么按版本统计？", "test_plans"),
+        ("如何给用例设置定制预期？", "case_expectations"),
         ("怎么创建测试计划并查看按版本模块执行人的多维统计报告？", "test_plans"),
         ("怎么在用例库发起在线评审并自动复核长期未使用的用例？", "case_reviews"),
     ]
     # New chapters must be discoverable from a user's question, not just their exact title.
     assert {key for _, key in queries} == set(guide.BY_ID)
+    # Keep independent paraphrases above, then check every clickable question in all three modes.
+    queries = list(dict.fromkeys(queries + [
+        (q["text"], a["id"]) for a in guide.ARTICLES for q in a["questions"]
+    ]))
     for question, key in queries:
         assert guide.search(question, "start")[0]["id"] == key, question
     for mode in ("local", "hybrid", "cloud"):
@@ -330,6 +631,12 @@ def test_guide_current_paths_and_discovery():
         ("handoff", "用户需求"), ("yuque", "手动补充"), ("assist", "模拟"), ("impact", "原标准范围"),
         ("product", "高级筛选"), ("feedback", "关联分析任务"), ("trace", "仅看异常和提醒"),
         ("retention", "保留设置"), ("diagnose", "漏测"),
+        ("rd_product", "我的产品"), ("rd_project", "项目交付"), ("rd_overview", "当前迭代"),
+        ("rd_project_tracking", "项目状态"), ("rd_execution", "执行总览"),
+        ("rd_track_plan", "跟踪计划"),
+        ("rd_dashboard", "跨项目研发大盘"), ("rd_risk", "发布风险评估"), ("rd_patrol", "数字员工巡检"),
+        ("rd_matrix", "需求跟踪矩阵"), ("rd_testing", "测试总览"),
+        ("rd_iteration", "暂不关联版本"), ("rd_request", "需求来源"),
     ]:
         assert phrase in guide.excerpt(guide.BY_ID[key])
         assert guide.search(phrase, "start")[0]["id"] == key
@@ -341,6 +648,70 @@ def test_guide_current_paths_and_discovery():
 
 
 @pytest.mark.parametrize("question, key, label", [
+    ('怎么在首页上传设计文档？', 'home_files', '上传文件'),
+    ('如何在首页创建自己的 Skill？', 'home_shortcuts', '新建 Skill'),
+    ('怎么从首页导入离线用例？', 'case_import', '智能导入'),
+    ('默认路径是什么？', 'case_import', '暂不分模块'),
+    ('怎样继续上次的聊天？', 'home_shortcuts', '历史对话'),
+    ('如何把 Word 里的测试用例导入用例库？', 'home_files', '预览并导入用例'),
+    ('PRD 缺少验收标准怎么办？', 'home_files', '确认并继续'),
+    ("订单管理怎么直接升级版本，不新建项目？", "rd_product", "所属产品 · 订单管理"),
+    ("产品的回归清单为什么项目列是空的？", "rd_release", "项目列留空"),
+    ("跨项目研发大盘怎么查逾期？", "rd_dashboard", "有逾期"),
+    ("在哪看版本发布风险评估？", "rd_risk", "迭代 Bug"),
+    ("怎么处理巡检待办？", "rd_patrol", "我的待办"),
+    ("传统风格在哪里看巡检待办？", "rd_patrol", "工作台 → 我的待办"),
+    ("为什么巡检问题没有进入我的待办？", "rd_patrol", "指定责任人"),
+    ("小卡巡检会自动发版吗？", "rd_patrol", "不会代替"),
+    ("工作台怎么没有巡检待办？", "rd_patrol", "无对话权限"),
+    ("没有对话权限能看到巡检待办吗？", "rd_patrol", "仍可在工作台"),
+    ("在哪里看巡检处理记录？", "rd_patrol", "最近 50 条"),
+    ("巡检决策说明怎么填？", "rd_patrol", "500 字"),
+    ("明天提醒是等到明天同一时间吗？", "rd_patrol", "北京时间"),
+    ("巡检结果已变化怎么办？", "rd_patrol", "重新核对"),
+    ("发布风险评估怎么查看证据？", "rd_risk", "事项详情"),
+    ("为什么大盘没有巡检数据？", "rd_dashboard", "立即巡检"),
+    ("发布风险评估就绪后能直接发版吗？", "rd_risk", "指定发版人"),
+    ("跨项目研发大盘的数据怎么算？", "rd_dashboard", "统计一次"),
+    ("跨项目研发大盘怎么打开测试总览？", "rd_dashboard", "待完成测试"),
+    ("测试总览怎么导出 CSV？", "rd_testing", "导出 CSV"),
+    ("测试总览中的计划未通过是什么意思？", "rd_testing", "已删除用例"),
+    ("需求跟踪矩阵的待验收怎么算？", "rd_matrix", "测试完毕"),
+    ("怎么更换已跟踪的计划？", "rd_track_plan", "调整跟踪"),
+    ("怎么保存跟踪计划？", "rd_track_plan", "保存跟踪"),
+    ("跟踪中和已关联有什么区别？", "rd_track_plan", "正式绑定"),
+    ("需求跟踪矩阵怎么查未拆分的用户需求？", "rd_matrix", "未拆分"),
+    ("没有平台测试权限为什么看不到测试总览里的计划详情？", "rd_testing", "隐藏计划详情"),
+    ("测试总览怎么取消跟踪？", "rd_track_plan", "取消跟踪"),
+    ("项目交付怎么设置计划开始和计划结束？", "rd_project_tracking", "不得早于"),
+    ("项目交付里怎么只看我参与的项目？", "rd_project_tracking", "我参与的"),
+    ("怎么在执行总览查看已延期的迭代？", "rd_execution", "最近动态"),
+    ("三人协作怎么分配岗位？", "rd_product", "改由测试账号"),
+    ("迭代 Bug 的影响版本怎么填？", "rd_bug", "另填测试包号"),
+    ("Bug 提交冲突后怎么保留输入？", "rd_bug", "保留输入"),
+    ("迭代 Bug 回归通过后怎么关闭？", "rd_verify", "自动关闭"),
+    ("迭代 Bug 关闭后还要提交测试结果吗？", "rd_qa", "仍要提交测试结果"),
+    ("怎么按迭代 Bug 编号反查版本？", "rd_progress", "回归人"),
+    ("研发管理提交冲突后怎么保留输入？", "rd_focus", "先复制内容"),
+    ("测试验收待办什么时候出现？", "rd_focus", "依次提醒测试"),
+    ("研发管理里为什么看不到产品知识库？", "rd_product", "本人创建的独立 PRD"),
+    ("新建产品怎么开启两人协作？", "rd_product", "所有初始模块"),
+    ("两人协作可以选同一个账号吗？", "rd_iteration", "两个不同的账号"),
+    ("两人协作怎么选开发岗位？", "rd_iteration", "后端、前端B、前端C"),
+    ("研发管理怎么开启两人协作？", "rd_iteration", "首次建版"),
+    ("产品和研发两个账号怎么从新建版本、提需求、拆分任务、开发、测试、验收到发版？", "rd_iteration", "发布版本"),
+    ("两人协作怎么分工？", "rd_iteration", "产品负责人兼测试"),
+    ("提需求到发版怎么走？", "rd_iteration", "完成迭代"),
+    ("产品和研发怎么走完双人流程？", "rd_iteration", "提交产品评审"),
+    ("两人协作怎么从提需求到发布版本？", "rd_iteration", "提交测试结果"),
+    ("已有项目怎么设置双人分工？", "rd_project", "产品、测试、发版"),
+    ("已有项目怎么开启两人协作？", "rd_project", "项目设置 → 编辑项目"),
+    ("研发负责人怎么拆任务？", "rd_task", "拆分任务"),
+    ("没有平台测试权限能提交测试结果吗？", "rd_qa", "无需平台测试权限"),
+    ("没有 QA 权限怎么提交测试结果？", "rd_qa", "无需平台测试权限"),
+    ("谁能发布版本？", "rd_release", "指定发版人"),
+    ("更换项目发版人后未发布版本会移交吗？", "rd_release", "未发布版本"),
+    ("更换发版人后版本归谁？", "rd_release", "已发布记录不变"),
     ("分析测试范围为什么还是灰色？", "materials", "跳过并分析"),
     ("补充资料是必填的吗？", "materials", "读取补充资料"),
     ("如何安装语雀助手？", "yuque", "授权并连接"),
@@ -357,6 +728,13 @@ def test_guide_current_paths_and_discovery():
     ("如何使用高级搜索查用例？", "case_search", "完整编号"),
     ("管理员怎么调整单文件上传大小限制？", "limits", "语雀"),
     ("如何按用例编号查找用例？", "case_search", "高级搜索"),
+    ("在线评审时怎么看步骤附件？", "case_steps", "只读"),
+    ("分步执行怎么查看附件？", "case_steps", "分步执行"),
+    ("步骤附件能预览 PDF 和 Excel 吗？", "case_steps", "文字摘录"),
+    ("评审单关闭后还能看附件吗？", "case_reviews", "仍可查看步骤附件"),
+    ("测试计划中能修改步骤附件吗？", "test_plans", "仅供查看"),
+    ("局域网里复制附件链接失败怎么办？", "case_steps", "手动复制"),
+    ("为什么打不开同事发的附件链接？", "case_steps", "测试权限"),
     ("如何检查用例步骤完整性？", "case_steps", "关联已有"),
     ("如何用客户模板导出 Excel？", "client_excel", "预览导出"),
     ("产品知识问答怎么用？", "product", "高级筛选"),
@@ -368,6 +746,60 @@ def test_guide_current_paths_and_discovery():
     ("如何找回已忽略的测试点？", "match", "恢复"),
     ("历史文档归档池会被小卡自动召回吗？", "archive_purify", "进入AI知识库"),
     ("如何用AI合成现行PRD？", "feature_prd", "同步至 AI 知识库"),
+    ("知识库里怎么直接新建 PRD 文档？", "prd_files", "创建并编辑"),
+    ("新建 PRD 怎么选择所属产品和模块？", "prd_files", "切换产品会清空原模块"),
+    ("在哪里管理 PRD 模板？", "prd_templates", "系统管理"),
+    ("加载模板会覆盖 PRD 正文吗？", "prd_templates", "替换正文"),
+    ("如何选择 202701抬头样式？", "prd_templates", "修订信息"),
+    ("文档编辑功能在哪里？", "prd_files", "编辑为 PRD"),
+    ("编辑为 PRD 会覆盖归档原文吗？", "prd_files", "归档原文不变"),
+    ("在哪里打开 PRD 编辑器？", "prd_editor", "产品与模块目录"),
+    ("如何在现行 PRD 里用斜杠命令？", "prd_editor", "行首"),
+    ("PRD 编辑器怎么上传图片？", "prd_editor", "截图"),
+    ("怎么在 PRD 里粘贴截图？", "prd_editor", "关键规则"),
+    ("如何用 Markdown 编辑 PRD？", "prd_editor", "预览"),
+    ("Mermaid 流程图无法预览怎么办？", "prd_editor", "flowchart"),
+    ("现行 PRD 图片大小限制", "prd_editor", "5 MB"),
+    ("PRD 图片过期怎么办？", "prd_editor", "重新上传"),
+    ("现行 PRD 版本冲突怎么办？", "prd_editor", "复制"),
+    ("怎么在 PRD 里插入表格？", "prd_editor", "工具栏"),
+    ("怎样用 Markdown 预览 Mermaid 流程图？", "prd_editor", "Mermaid"),
+    ("怎么对比和恢复 PRD 历史版本？", "prd_editor", "保存现行口径"),
+    ("保存现行口径会自动同步至 AI 知识库吗？", "prd_editor", "管理员"),
+    ("现行 PRD 会自动回写语雀和飞书吗？", "prd_editor", "不会回写"),
+    ("PRD 编辑器支持多人实时协作吗？", "prd_editor", "多人实时协作"),
+    ("怎么在 PRD 里粘贴 Figma 节点链接？", "figma", "仅插入链接"),
+    ("怎么选 Figma 画框？", "figma", "读取画框"),
+    ("禅道需求里的 Figma 会自动读取吗？", "figma", "确认读取关联任务"),
+    ("Figma 设计稿怎么归档？", "figma", "不会自动进入 AI 知识库"),
+    ("Figma 返回 429 怎么办？", "figma", "限流"),
+    ("Figma 没有权限怎么办？", "figma", "服务账号"),
+    ("怎么在研发需求里关联多个 PRD 版本？", "rd_review", "10 篇"),
+    ("怎么把技术设计和 PRD 评审版本关联起来？", "rd_review", "技术评审"),
+    ("评审资料里的 Figma 会自动更新吗？", "rd_review", "快照"),
+    ("研发需求怎么委派小卡？", "rd_delegate", "打开小卡任务"),
+    ("怎么把研发需求委派给小卡？", "rd_delegate", "打开小卡任务"),
+    ("怎么委派研发需求给小卡？", "rd_delegate", "打开小卡任务"),
+    ("研发需求如何生成测试覆盖矩阵？", "rd_delegate", "范围审核"),
+    ("研发需求的覆盖矩阵在哪？", "rd_delegate", "范围审核"),
+    ("评审后怎么直接委派给小卡？", "rd_delegate", "原任务"),
+    ("研发需求怎么关联 Figma？", "rd_review", "Figma 快照"),
+    ("研发需求怎么绑定 PRD？", "rd_review", "添加版本"),
+    ("研发需求怎么关联技术设计？", "rd_review", "技术评审"),
+    ("技术评审通过后如何一键生成测试点覆盖矩阵？", "rd_delegate", "范围审核"),
+    ("评审后委派小卡会读取公司知识库吗？", "rd_delegate", "历史用例库"),
+    ("评审后委派小卡怎么处理待确认项？", "rd_delegate", "澄清结果及依据"),
+    ("研发需求的 Figma 快照怎么参与分析？", "rd_delegate", "图注"),
+    ("怎么刷新版本后重新选择 PRD？", "rd_review", "移除"),
+    ("怎么打开小卡任务？", "rd_delegate", "打开小卡任务"),
+    ("无编号导入会覆盖定制预期吗？", "case_import", "冲突时整行跳过"),
+    ("导入换文件后为什么要重新预览？", "case_import", "原预览立即失效"),
+    ("不同环境的用例查重会建议复用吗？", "duplicates", "适用环境未完全覆盖"),
+    ("评审单关闭后如何修改结论？", "case_reviews", "重新开启"),
+    ("重新导入用例后要复审吗？", "case_reviews", "产生新修订"),
+    ("移出测试计划后还能看执行历史吗？", "test_plans", "已移出计划"),
+    ("测试计划没填版本怎么按版本统计？", "test_plans", "未指定版本"),
+    ("怎么预览生效预期？", "case_expectations", "查看结果"),
     ("同一条用例被多个测试计划引用时执行结果相互独立吗？", "test_plans", "多维统计报告"),
     ("怎么自动复核长期未使用的用例？", "case_reviews", "确认仍有效"),
 ])
@@ -381,6 +813,10 @@ def test_workflow_help(question, key, label):
 
 def test_no_confident_answer_for_unknown_or_task_specific_questions():
     for q in ("为什么我的采纳率是38%？", "如何在数字人管理里设置周末值班？", "为什么我的需求 #1234 有 226 项待澄清？", "语雀助手能替我删除附件吗？",
+              "现行 PRD 怎么导出成 PPT？", "替我把 PRD 恢复到版本 123",
+              "帮我把 Figma 改成深色主题", "禅道 #1234 里的 Figma 为什么读取失败？",
+              "帮我通过研发需求 #23 的技术评审", "替我把 SR #9 委派给小卡",
+              "研发需求 #205 这轮评审用的是哪一版 PRD？",
               "按策略预选后如何自动发布到生产环境？"):
         assert guide.direct_match(q) is None
 

@@ -308,3 +308,243 @@ def test_official_product_catalog_auto_extract_and_alias_search(client):
 
 
 
+
+
+def _new_prd(client, name="退款", body=""):
+    res = client.post(FEAT, json=dict(product="订单管理", name=name, current_prd=body))
+    assert res.status_code == 201, res.text
+    return f"{FEAT}/{res.json()['id']}", res.json()
+
+
+def test_prd_revisions_legacy_recovery_and_conflicts(client):
+    url, initial = _new_prd(client, body="原稿")
+    # Simulate an existing document without a revision ledger.
+    from app.models import FeaturePrdRevision
+    with SessionLocal() as db:
+        db.query(FeaturePrdRevision).filter_by(feature_id=initial["id"]).delete()
+        db.commit()
+    stale = dict(expected_updated_at=initial["updated_at"])
+    body = "## 退款\n\n|类型|费率|\n|---|---|\n|普通|5%|"
+    saved = client.put(url, json=dict(**stale, current_prd=body)).json()
+    assert saved["current_prd"] == body
+    assert client.put(url, json=dict(**stale, current_prd="过期")).status_code == 409
+    assert client.post(url + "/docs", json=dict(**stale, doc_ids=[1])).status_code == 409
+    assert client.delete(url + "/docs/1", params=stale).status_code == 409
+    assert client.delete(url, params=stale).status_code == 409
+    assert client.post(url + "/promote", json=dict(**stale, team_confirmed=True, folder="退款")).status_code == 409
+    same = client.put(url, json={"current_prd": body, "version": "v2", "expected_updated_at": saved["updated_at"]})
+    assert same.status_code == 200, same.text
+    articles = client.get(url + "/revisions").json()["items"]
+    latest, original = articles
+    assert latest["actor"] == "admin" and latest["chars"] == len(body) and latest["created_at"]
+    assert "current_prd" not in latest
+    old = client.get(url + f"/revisions/{original['id']}").json()
+    assert old["current_prd"] == "原稿"
+    assert client.get(url + "/revisions?library_id=2").status_code == 404
+    other, _ = _new_prd(client, "另一文档")
+    assert client.get(other + f"/revisions/{latest['id']}").status_code == 404
+    assert client.get(url + "/revisions", headers={"Authorization": "Bearer invalid"}).status_code == 401
+    assert client.get(url).json()["current_prd"] == body
+    client.put(url, json={"current_prd": old["current_prd"]})
+    assert len(client.get(url + "/revisions").json()["items"]) == 3
+
+
+def test_prd_uploaded_images_authenticated_scoped_cached_and_published_text_only(client, tmp_path):
+    url, initial = _new_prd(client)
+    other, _ = _new_prd(client, "其他规则")
+    endpoint = url + "/images?library_id=1"
+    _make_png(tmp_path / "shot.png")
+    files = dict(file=("shot.png", (tmp_path / "shot.png").read_bytes(), "image/png"))
+    assert client.post(endpoint, files=files, headers={"Authorization": "Bearer invalid"}).status_code == 401
+    assert client.post(endpoint, files={"file": ("file.png", b"<svg/>", "image/png")}).status_code == 422
+    assert client.post(endpoint, files={"file": ("file.png", bytes(5*1024**2+1), "image/png")}).status_code == 413
+    image = client.post(endpoint, files=files)
+    assert image.status_code == 201, image.text
+    ref = image.json()["url"]
+    assert ref.startswith(url + "/images/") and ref.endswith("?library_id=1")
+    req = client.get(ref)
+    assert req.status_code == 200 and req.headers["content-type"] == "image/png"
+    assert Image.open(BytesIO(req.content)).size == (64, 48)
+    assert req.headers["x-content-type-options"] == "nosniff" and "no-store" in req.headers["cache-control"]
+    assert client.get(ref, headers={"Authorization": ""}).status_code == 401
+    assert client.get(ref.replace(url, other)).status_code == 404
+    assert client.get(ref.replace("library_id=1", "library_id=2")).status_code == 404
+    body = f"## 退款\n到账次日可查\n\n![退款界面]({ref})"
+    assert client.put(other, json={"current_prd": body}).status_code == 422
+    for bad in (ref.replace(url, other), ref + "&token=wrong", "blob:test", "data:image/png;base64,AAAA"):
+        assert client.put(url, json={"current_prd": f"![注]({bad})"}).status_code == 422
+    res = client.put(url, json=dict(current_prd=body, expected_updated_at=initial["updated_at"]))
+    assert res.status_code == 200 and res.json()["current_prd"] == body
+    assert res.json()["promoted_source"] is None
+    promoted = client.post(url + "/promote", json={"folder": "退款", "team_confirmed": True,
+                                                   "expected_updated_at": res.json()["updated_at"]}).json()
+    assert promoted["feature"]["promoted_source"]["content_current"]
+    with SessionLocal() as db:
+        rows = db.query(EnterprisePassage).filter_by(source_id=promoted["source"]["id"]).all()
+        text = "\n".join(row.text for row in rows)
+        assert "【配图说明：退款界面】" in text and "/api/" not in text and "![" not in text
+    edited = client.put(url, json={"current_prd": "更改规则"}).json()
+    assert not edited["promoted_source"]["content_current"]
+    assert client.get(ref).status_code == 200  # still referenced in history
+    assert client.delete(url).status_code == 200
+    assert client.get(ref).status_code == 404
+
+
+def test_prd_draft_image_access_permissions_and_expiry(client, tmp_path):
+    from datetime import timedelta
+    from app.models import FeaturePrdImage, Profile
+
+    url, _ = _new_prd(client)
+    endpoint = url + "/images"
+    _make_png(tmp_path / "shot.png")
+    files = {"file": ("shot.png", (tmp_path / "shot.png").read_bytes(), "image/png")}
+    ref, abandoned = [client.post(endpoint, files=files).json()["url"] for _ in range(2)]
+    with SessionLocal() as db:
+        member = User(username="feat_member", role="member", password_hash="unused")
+        db.add(member)
+        db.commit()
+        member_id = member.id
+        auth = {"Authorization": "Bearer " + create_token(member)}
+    md = f"![退款明细]({ref})"
+    assert client.get(ref, headers=auth).status_code == 404
+    assert client.put(url, json={"current_prd": md}, headers=auth).status_code == 422
+    assert client.put(url, json={"current_prd": md}).status_code == 200
+    assert client.get(ref, headers=auth).status_code == 200
+    with SessionLocal() as db:
+        db.add(Profile(user_id=member_id, jobs=["PM"]))
+        db.query(FeaturePrdImage).filter_by(feature_id=int(url.split("/")[-1])).update(
+            {FeaturePrdImage.created_at: datetime.now(timezone.utc) - timedelta(days=2)}
+        )
+        db.commit()
+    assert client.get(ref, headers=auth).status_code == 403
+    assert client.post(endpoint, files=files, headers=auth).status_code == 403
+    assert client.get(url + "/revisions", headers=auth).status_code == 403
+    assert client.post(endpoint, files=files).status_code == 201
+    assert client.get(ref).status_code == 200
+    assert client.get(abandoned).status_code == 404
+    assert client.put(url, json={"current_prd": f"![未保存]({abandoned})"}).status_code == 422
+    assert client.get(url).json()["current_prd"] == md
+    assert len(client.get(url + "/revisions").json()["items"]) == 1
+
+
+def test_prd_files_are_separate_from_scope_and_reopen_archive(client, tmp_path):
+    scope = {"product": "会员卡", "module_name": "次卡"}
+    url = FEAT + "/files"
+    first = client.post(url, json={**scope, "name": "次卡"}).json()
+    second = client.post(url, json={**scope, "name": "退款规则"}).json()
+    assert first["id"] != second["id"]
+    assert client.post(FEAT + "/ensure-scope", json=scope).json()["id"] not in (first["id"], second["id"])
+    assert client.post(url, json={**scope, "name": "   "}).status_code == 422
+    _make_png(tmp_path / "flow.png")
+    original = "# 退款\n\n![流程](./flow.png)"
+    with SessionLocal() as db:
+        doc = ArchiveDocument(library_id=1, source_key="example:prd-file", title="退款",
+                              local_path=str(tmp_path / "doc.md"), body_text=original,
+                              imported_at=datetime.now(timezone.utc))
+        db.add(doc)
+        db.commit()
+        doc_id = doc.id
+    params = {**scope, "name": "退款", "archive_id": doc_id}
+    copy = client.post(url, json=params).json()
+    assert copy["id"] not in (first["id"], second["id"])
+    assert copy["current_prd"].startswith("# 退款\n\n![流程](/api/enterprise/features/")
+    assert client.get(copy["current_prd"].split("](")[1][:-1]).status_code == 200
+    response = client.put(f'{FEAT}/{copy["id"]}', json={"current_prd": "修订", "expected_updated_at":copy["updated_at"]})
+    assert response.status_code == 200
+    again = client.post(url, json=params).json()
+    assert again["id"] == copy["id"] and again["current_prd"] == "修订"
+    assert client.get(f'{ARCHIVE}/{doc_id}').json()["body_text"] == original
+    assert {a['id'] for a in client.get(url, params=scope).json()['items']} == {first['id'],second['id'],copy['id']}
+
+
+def test_product_author_can_write_only_own_prd_files(client, tmp_path):
+    from app.models import Profile
+    with SessionLocal() as db:
+        member = User(username="feat_member", role="member", password_hash="unused")
+        db.add(member)
+        db.flush()
+        db.add(Profile(user_id=member.id, jobs=["PM"]))
+        db.commit()
+        auth = {"Authorization": "Bearer " + create_token(member)}
+        uid = member.id
+    params = {"product":"会员卡", "name":"退卡"}
+    url = FEAT + "/files"
+    other = client.post(url, json=params).json()
+    assert client.get(f'{FEAT}/{other["id"]}', headers=auth).status_code == 403
+    assert client.post(url, json={**params,"archive_id":123}, headers=auth).status_code == 403
+    assert client.post(url, json={**params,"library_id":99}, headers=auth).status_code == 403
+    options = FEAT + "/file-options"
+    assert client.get(options + "?library_id=99", headers=auth).status_code == 403
+    catalog = client.get(options, headers=auth).json()
+    assert set(catalog) == {"product_groups", "product_modules"}
+    assert "会员卡" in catalog["product_groups"]["标准产品"]
+    assert "次卡" in catalog["product_modules"]["会员卡"]
+    assert client.post(url, json={**params, "module_name":"目录外模块"}, headers=auth).status_code == 422
+    assert client.post(url, json={**params, "product":"随意输入产品"}, headers=auth).status_code == 422
+    own = client.post(url, json=params, headers=auth).json()
+    path = f'{FEAT}/{own["id"]}'
+    assert [r['id'] for r in client.get(url, headers=auth).json()['items']] == [own['id']]
+    assert client.get(FEAT + "/tree", headers=auth).status_code == 403
+    assert client.post(path+"/promote", json={"folder":"PRD","team_confirmed":True}, headers=auth).status_code == 403
+    assert client.put(path, json={"status":"verified"}, headers=auth).status_code == 403
+    _make_png(tmp_path / "shot.png")
+    files = {"file": ("shot.png", (tmp_path / "shot.png").read_bytes(), "image/png")}
+    ref = client.post(path+"/images", files=files, headers=auth).json()["url"]
+    body = {"current_prd": f"![截图]({ref})", "expected_updated_at":own["updated_at"]}
+    result = client.put(path, json=body, headers=auth).json()
+    assert result["current_prd"] == body["current_prd"] and not result.get("suggested_docs")
+    assert client.put(path, json=body, headers=auth).status_code == 409
+    assert client.get(ref, headers=auth).status_code == 200
+    assert client.get(path+"/revisions", headers=auth).json()["items"]
+    with SessionLocal() as db:
+        db.get(Profile, uid).jobs = ["BA"]
+        db.commit()
+    assert client.get(path, headers=auth).status_code == 403
+    assert client.get(options, headers=auth).status_code == 403
+    assert client.post(url, json=params, headers=auth).status_code == 403
+
+
+def test_prd_templates_default_render_settings_and_permissions(client):
+    from app.models import Profile
+    path = FEAT + "/templates"
+    files = FEAT + "/files"
+    params = {"product":"会员卡", "module_name":"次卡", "name":"转赠", "version":"V2.1"}
+    settings = client.get(path).json()
+    assert settings["default_id"] == "header-202701"
+    assert settings["items"][0]["name"] == "202701抬头样式"
+    doc = client.post(files, json=params).json()
+    body = doc["current_prd"]
+    assert body.startswith("# 转赠") and "会员卡V2.1" in body
+    for text in ("文档信息", "产品评审通过日期", "技术评审通过日期", "禅道迭代链接", "修订信息", "文档创建"):
+        assert text in body
+    from zoneinfo import ZoneInfo
+    assert "{{" not in body and datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat() in body
+    assert client.post(files, json={**params,"template_id":""}).json()["current_prd"] == ""
+    assert client.post(files, json={**params,"template_id":"deleted"}).status_code == 422
+    with SessionLocal() as db:
+        author = User(username="template_writer", display_name="产品甲", role="member", password_hash="unused")
+        db.add(author)
+        db.flush()
+        db.add(Profile(user_id=author.id, jobs=["PM"]))
+        db.commit()
+        auth = {"Authorization":"Bearer "+create_token(author)}
+    custom = {"id":"intro","name":"功能介绍","body":"# {{文档标题}}\n\n{{产品}} / {{模块}} / {{创建人}}"}
+    change = {"revision":settings["revision"], "items":[custom], "default_id":"intro"}
+    assert client.put(path, json=change, headers=auth).status_code == 403
+    assert client.put(path, json={**change,"items":[custom,custom]}).status_code == 422
+    assert client.put(path, json={**change,"default_id":"missing"}).status_code == 422
+    assert client.put(path, json=change).status_code == 200
+    assert client.put(path, json=change).status_code == 409
+    assert client.get(path,headers=auth).json()["default_id"] == "intro"
+    own = client.post(files, json=params, headers=auth).json()
+    assert own["current_prd"] == "# 转赠\n\n会员卡 / 次卡 / 产品甲"
+    select = {**params, "template_id":"header-202701"}
+    assert client.post(f'{FEAT}/{doc["id"]}/template',json=select,headers=auth).status_code == 403
+    rendered = client.post(f'{FEAT}/{own["id"]}/template',json=select,headers=auth).json()
+    assert "修订信息" in rendered["body"]
+    assert client.get(f'{FEAT}/{own["id"]}', headers=auth).json()["current_prd"] == own["current_prd"]
+    change.update(revision=client.get(path).json()["revision"], items=[], default_id="")
+    assert client.put(path,json=change).status_code == 200
+    assert client.post(files,json=params).json()["current_prd"] == ""
+    assert client.get(f'{FEAT}/{doc["id"]}').json()["current_prd"] == body
+    assert client.put(path,json={**change,"default_id":"header-202701","revision":change["revision"]+1}).status_code == 200

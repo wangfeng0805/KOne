@@ -13,7 +13,7 @@ from ..ai_platform.model_mode import current_mode
 from ..config import settings
 from ..db import get_db
 from ..models import User
-from ..services import llm, ollama, operation_guide as guide
+from ..services import guide_impact, llm, ollama, operation_guide as guide
 from ..services.auth import current_user
 from ..services.uploads import MAX_PIXELS, max_upload_mb, read_screenshot
 
@@ -100,7 +100,8 @@ def _guide_context(hits, article_id, question, picture):
 
 @router.post("/ask")
 def ask(response: Response, question: str = Form("", max_length=2000),
-        article_id: str = Form("", max_length=80), image: UploadFile | None = File(None),
+        job_id: str = Form("", max_length=64), article_id: str = Form("", max_length=80),
+        image: UploadFile | None = File(None),
         db: Session = Depends(get_db), user: User = Depends(current_user)):
     response.headers["Cache-Control"] = "no-store"
     question = question.strip()
@@ -116,6 +117,9 @@ def ask(response: Response, question: str = Form("", max_length=2000),
         if article:
             return dict(answer=guide.excerpt(article), sources=_refs([article["id"]]),
                         route="manual", model="", fallback=False)
+        data = guide_impact.answer(db, user, question, job_id)
+        if data is not None:
+            return dict(**data, sources=_refs(["impact", "risk"]), route="data", model="", fallback=False)
     picture = _screenshot(image) if image else None
     hits = guide.search(question, article_id)
     text, keys = _guide_context(hits, article_id, question or "请解释截图中的页面、提示和下一步操作。", picture)

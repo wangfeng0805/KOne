@@ -23,6 +23,13 @@ const ui = path.resolve(__dirname,'../../frontend');
     const job={title:'#1225 停车场',status:'tasks',id:'one',messages:[{role:'bot',cards:[card]}]};
     await page.route('**/*',route=>{
       const req=route.request(), {pathname} = new URL(req.url());
+      // The intentionally rejected request emits a diagnostic, not a second business operation.
+      if (pathname === '/api/platform/runtime-logs/browser' && req.method() === 'POST') {
+        const diagnostic = req.postDataJSON();
+        assert.equal(diagnostic.kind, 'http');
+        assert.equal(diagnostic.status, 409);
+        return route.fulfill({json:{ok:true}});
+      }
       if(pathname==='/' || pathname.startsWith('/static/'))
         return route.fulfill({path:path.join(ui,pathname==='/'?'index.html':pathname.slice(8))});
       if(pathname.endsWith('/review-files/f0/upload')){

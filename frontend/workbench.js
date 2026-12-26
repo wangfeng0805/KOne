@@ -400,9 +400,27 @@ const StoryPreview={
   </section>`
 };
 
+// Both entry points open the same decision. Never pass a patrol key to the QA job API.
+window.PatrolInbox = {
+  props:['items','busy'],
+  emits:['patrol'],
+  template:`
+    <section v-if="items?.length" class="wr-patrol" aria-label="巡检待办">
+      <details open>
+        <summary>巡检待办（{{items.length}}）<small>数字员工发现以下事项需要你决策</small></summary>
+        <div class="wr-patrol-list">
+          <button type="button" v-for="item in items" :key="item.key" :disabled="busy" @click="$emit('patrol',item)">
+            <span><b>{{item.project_name}}</b><strong>{{item.title}}</strong><small>{{item.reason}}</small></span>
+            <span>去决策　→</span>
+          </button>
+        </div>
+      </details>
+    </section>`
+};
+
 window.AgentHub={
-  components:{StoryPreview,ProjectPreview,TestRail:window.TestRail,PlatformPanel:window.PlatformPanel},
-  props:['user','api','jobs','labels','busy'], emits:['workspace','navigate','refresh','resume'],
+  components:{StoryPreview,ProjectPreview,TestRail:window.TestRail,PlatformPanel:window.PlatformPanel,PatrolInbox:window.PatrolInbox},
+  props:['user','api','jobs','labels','busy','patrol'], emits:['workspace','navigate','refresh','resume','patrol'],
   setup(props,{emit}){
     const {computed,ref}=Vue;
 
@@ -485,6 +503,7 @@ window.AgentHub={
       <div class="kw-content">
         <div v-if="personal!=='home'">
           <h1>{{panels[personal]}}</h1>
+          <patrol-inbox v-if="personal==='todo'" :items="patrol" :busy="busy" @patrol="$emit('patrol',$event)"/>
           <template v-if="personal==='recent'">
             <p>本次登录打开过的 Agent，按最近使用顺序排列。</p>
             <button class="ks-task" v-for="id in recent" @click="pick(id)">{{user.agents[id].name}}　→</button>
@@ -497,16 +516,20 @@ window.AgentHub={
             </button>
             <p v-if="!(personal==='todo'?pending:jobs).length">暂无符合条件的分析任务</p>
           </template>
-          <p v-else>当前仅接入本人测试分析任务，其他岗位待接入。</p>
+          <p v-else-if="personal==='todo' && !patrol?.length">暂无需要你处理的巡检待办</p>
+          <p v-else-if="personal!=='todo'">当前仅接入本人测试分析任务，其他岗位待接入。</p>
         </div>
-        <div v-else-if="!active">
+        <!-- Keep the report slot alive when switching to the personal inbox during a refresh. -->
+        <div v-if="!active" v-show="personal==='home'">
           <div class="kw-hero">
             <div class="kw-kicker">KASI ONE · AI NATIVE WORKSPACE</div>
             <h1>你好，{{user.display_name || user.username}}</h1>
             <p>你的工作台有 {{list.length}} 个研发协作 Agent，{{list.filter(a=>!a.planned).length}} 个已启用。</p>
             <div class="kw-stack" aria-hidden="true"><i></i><i></i><i></i><b>K</b></div>
           </div>
-          <slot></slot>
+        </div>
+        <div v-show="personal==='home'"><slot :inRole="!!active"></slot></div>
+        <div v-if="!active" v-show="personal==='home'">
           <div v-if="list.length" class="kw-heading"><h2>研发协作</h2><span>按当前账号的业务角色展示</span></div>
           <div class="kw-grid">
             <button class="kw-card" v-for="a in list" :key="a.id" :style="{'--tone':a.color}" @click="pick(a.id)">

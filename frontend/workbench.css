@@ -488,7 +488,7 @@
 
 /* Daily report shared by both workspace layouts */
 .work-report{box-sizing:border-box;margin:24px auto;padding:18px 22px;background:white;border:1px solid #dce5f3;border-radius:16px;color:#1d365a;line-height:1.5}
-.ai-native-home .work-report{max-width:926px;margin:var(--home-gap) auto 0}
+.ai-native-home>.wr-patrol,.ai-native-home .work-report{max-width:926px;margin:var(--home-gap) auto 0}
 .work-report .wr-heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:17px}
 .work-report .wr-heading span,.work-report .wr-note,.work-report dt,.work-report dd small{font-size:12px;color:#627695;font-weight:400}
 .work-report .wr-heading .el-button{margin-left:auto}
@@ -516,6 +516,17 @@
 .work-report dd{margin:2px 0 0;font-size:21px;font-weight:600;font-variant-numeric:tabular-nums}
 .work-report dd small{margin-left:5px}
 .work-report dd.attention{color:#a4540d}
+.wr-patrol{box-sizing:border-box;margin:12px 0;padding:10px 14px;border:1px solid #ebd9b9;background:#fffbf3;color:#87500d;border-radius:10px;font-size:13px;text-align:left}
+.wr-patrol summary{cursor:pointer;font-weight:600}
+.wr-patrol summary small{display:inline-block;margin:0;font-size:12px;font-weight:400;color:#865e2c}
+.wr-patrol-list{margin-top:6px;overflow:auto;max-height:min(240px,40vh)}
+.wr-patrol-list button:not(.el-button){display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap;width:100%;background:none;border:0;border-top:1px solid #efdfc4;padding:8px 0;font:inherit;line-height:1.5;text-align:left;color:#25436b;cursor:pointer}
+.wr-patrol-list button:disabled{cursor:wait;opacity:.6}
+.wr-patrol-list button:hover:not(:disabled){background:#fff4df}
+.wr-patrol-list button span:first-child{min-width:0;flex:1 1 190px;overflow-wrap:anywhere;white-space:normal}
+.wr-patrol-list b{color:#87500d;padding-right:10px;font-weight:500}
+.wr-patrol-list button span:last-child{color:#2056ba}
+.wr-patrol-list small{display:block;margin:0;color:#5d6c80;font-size:12px}
 .work-report .wr-tasks,.work-report .wr-note{margin-top:12px}
 .work-report .wr-tasks summary{cursor:pointer;font-size:13px;font-weight:500;color:#2859b6}
 .work-report .wr-tasks .wr-open{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;width:100%;font-size:13px;text-align:left;padding:10px 4px;border-bottom:1px solid #e7edf6;overflow-wrap:anywhere}

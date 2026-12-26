@@ -1,11 +1,13 @@
 // Independent modal so opening a guide never navigates away from an in-progress task.
 window.OperationGuide = {
-  props: {api: {type:Function, required:true}, mode: {type:String, default:'hybrid'}, showMode: Boolean},
+  props: {api: {type:Function, required:true}, mode: {type:String, default:'hybrid'}, showMode: Boolean, jobId: String},
   emits: ['close'],
   setup(props, {emit}) {
     const {ref, computed, nextTick, onMounted, onBeforeUnmount} = Vue;
     const modal = ref(null), reader = ref(null), upload = ref(null), editor = ref(null), response = ref(null);
     const pane = ref('read'), articles = ref([]), active = ref(''), search = ref('');
+    const faq = ref(false), expanded = ref('');
+    const faqCount = computed(()=>articles.value.reduce((n,item)=>n+(item.questions?.length || 0),0));
     const fetching = ref(false), loadError = ref('');
     const question = ref(''), image = ref(null), preview = ref(''), error = ref(''), dragging = ref(false);
     const sending = ref(false), result = ref(null);
@@ -18,20 +20,35 @@ window.OperationGuide = {
       const filtered = new Map(), words = search.value.trim().toLowerCase().split(/\s+/);
       const priority = item => words.every(word=>item.title.toLowerCase().includes(word)) ? 2
         : words.every(word=>(item.keywords || []).join(' ').toLowerCase().includes(word)) ? 1 : 0;
-      const ordered = search.value.trim() ? [...articles.value].sort((a,b)=>priority(b)-priority(a)) : articles.value;
+      const ordered = !faq.value && search.value.trim() ? [...articles.value].sort((a,b)=>priority(b)-priority(a)) : articles.value;
       for (const item of ordered) {
-        const text = [item.group,item.title,item.summary,...(item.keywords||[]),...(item.steps||[]),...(item.tips||[])].join(' ').toLowerCase();
-        if (!words.every(word=>text.includes(word))) continue;
+        const heading = [item.group,item.title].join(' ').toLowerCase();
+        const questions = item.questions || [];
+        let match = item;
+        if (faq.value) {
+          const hits = questions.filter(q=>words.every(word=>heading.includes(word) || q.text.toLowerCase().includes(word)));
+          if (!hits.length) continue;
+          match = {...item,questions:hits};
+        } else {
+          const text = [heading,item.summary,...(item.keywords||[]),...(item.steps||[]),...(item.tips||[]),
+            ...questions.map(q=>q.text)].join(' ').toLowerCase();
+          if (!words.every(word=>text.includes(word))) continue;
+        }
         if (!filtered.has(item.group)) filtered.set(item.group,[]);
-        filtered.get(item.group).push(item);
+        filtered.get(item.group).push(match);
       }
       return [...filtered];
     });
+    const faqChapters = computed(()=>groups.value.flatMap(([,items])=>items));
+    const hitCount = computed(()=>faqChapters.value.reduce((n,item)=>n+item.questions.length,0));
+    const faqChapter = computed(()=>faqChapters.value.find(item=>item.id===active.value) || faqChapters.value[0]);
+    const current = computed(()=>faq.value ? faqChapter.value : article.value);
     const modeLabel = computed(()=>({local:'本地模式',hybrid:'混合模式',cloud:'云端模式'})[props.mode]);
     const canSend = computed(()=>!sending.value && Boolean(question.value.trim() || image.value));
     const answerSource = computed(()=>{
       const reply = result.value;
       if (!reply) return '';
+      if (reply.route === 'data') return '需求数据直答 · 未调用模型';
       if (reply.route === 'manual') return '手册直答 · 未调用模型';
       if (reply.route === 'fallback' || reply.fallback) return '手册参考 · 模型未能作答';
       return reply.model ? '模型解答 · ' + reply.model : '模型解答';
@@ -49,11 +66,13 @@ window.OperationGuide = {
       } catch (e) { loadError.value = e.message || '手册加载失败'; }
       finally { fetching.value = false; }
     }
-    function navigate(id) {
+    function navigate(id, showFaq=false, prompt='') {
       if (!byId.value.has(id)) return;
+      if (!showFaq || !faq.value) search.value = '';
+      faq.value = showFaq;
+      expanded.value = prompt;
       active.value = id;
       pane.value = 'read';
-      search.value = '';
       nextTick(()=>{
         reader.value?.scrollTo(0,0);
         const selected = modal.value?.querySelector('[aria-current="page"]');
@@ -62,6 +81,14 @@ window.OperationGuide = {
           selected.scrollIntoView({block:'nearest'});
         }
         reader.value?.focus({preventScroll:true});
+        if (prompt) reader.value?.querySelector('[aria-expanded="true"]')?.scrollIntoView({block:'nearest'});
+      });
+    }
+    function toggleQuestion(text, button) {
+      expanded.value = expanded.value===text ? '' : text;
+      if (expanded.value) nextTick(()=>{
+        const entry = button.parentElement;
+        if (entry && reader.value) entry.scrollIntoView({block:entry.offsetHeight>reader.value.clientHeight?'start':'nearest'});
       });
     }
     function removeImage() {
@@ -101,7 +128,8 @@ window.OperationGuide = {
       if (!e.repeat) action();
     }
     function searchFirst() {
-      if (groups.value.length) navigate(groups.value[0][1][0].id);
+      const first = groups.value[0]?.[1][0];
+      if (first) navigate(first.id,faq.value,faq.value ? first.questions[0].text : '');
     }
     // Use only the already loaded manual while inference is queued. Never send a second request.
     const pendingTitle = ref(''), suggestions = ref([]), elapsed = ref(0);
@@ -122,12 +150,13 @@ window.OperationGuide = {
     }
     async function ask() {
       if (!canSend.value) return;
-      const text = question.value.trim(), chapter = active.value;
+      const text = question.value.trim(), chapter = current.value?.id || active.value;
       const body = new FormData();
       body.append('question', text);
       body.append('article_id', chapter);
+      if (props.jobId && !image.value) body.append('job_id', props.jobId);
       if (image.value) body.append('image', image.value, 'screenshot.'+image.value.type.split('/')[1]);
-      pendingTitle.value = article.value?.title || '';
+      pendingTitle.value = current.value?.title || '';
       suggestions.value = suggest(text);
       const start = Date.now();
       elapsed.value = 0;
@@ -162,9 +191,9 @@ window.OperationGuide = {
       removeImage();
       modal.value?.close();
     });
-    return {modal,reader,editor,upload,response,pane,active,search,groups,byId,article,related,fetching,loadError,
+    return {modal,reader,editor,upload,response,pane,faq,faqCount,faqChapter,faqChapters,hitCount,current,expanded,search,groups,byId,article,related,fetching,loadError,
       pendingTitle,suggestions,elapsed,question,image,preview,dragging,error,sending,result,modeLabel,canSend,answerSource,
-      load,navigate,removeImage,attach,paste,drag,drop,enter,searchFirst,ask,close:()=>emit('close')};
+      load,navigate,toggleQuestion,removeImage,attach,paste,drag,drop,enter,searchFirst,ask,close:()=>emit('close')};
   },
   template: `
     <dialog ref="modal" class="og-dialog" aria-labelledby="og-title" @cancel.prevent="close" @keydown.stop
@@ -173,36 +202,61 @@ window.OperationGuide = {
         <header class="og-bar">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-2-2-6-3-10-2v15c4-1 8 0 10 2 2-2 6-3 10-2V4c-4-1-8 0-10 2Zm0 0v15"/></svg>
           <h2 id="og-title">系统操作指引</h2>
+          <button type="button" v-if="faqCount" class="og-faq-toggle" :aria-pressed="faq"
+            @click="navigate(current?.id || article.id,!faq)">常见问题 <span>{{faqCount}}</span></button>
           <button type="button" class="og-close" @click="close" aria-label="关闭操作指引" title="关闭并返回工作台（Esc）">
             <span>返回工作台</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
           </button>
         </header>
         <div class="og-tabs">
-          <button type="button" v-for="(label,key) in {nav:'目录',read:'阅读手册',ask:'提问'}" :key="key"
+          <button type="button" v-for="(label,key) in {nav:'目录',read:faq?'常见问题':'阅读手册',ask:'提问'}" :key="key"
             :aria-pressed="pane===key" @click="pane=key">{{label}}</button>
         </div>
         <div class="og-body">
           <nav class="og-nav" aria-label="章节目录">
             <label class="og-search">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
-              <input v-model="search" type="search" aria-label="搜索手册" placeholder="搜索章节或关键词" @keydown.enter="enter($event,searchFirst)"/>
+              <input v-model="search" type="search" aria-label="搜索手册" :placeholder="faq?'搜索问题或章节':'搜索章节或关键词'" @input="expanded=''" @keydown.enter="enter($event,searchFirst)"/>
             </label>
-            <div class="og-list">
-              <p v-if="!groups.length">{{fetching ? '加载中…' : loadError || '未找到相关章节'}}</p>
+            <div class="og-list" :key="faq">
+              <div class="og-index-title" v-if="faq">共 {{faqChapters.length}} 章 · {{hitCount}} 条问题</div>
+              <p v-if="!groups.length">{{fetching ? '加载中…' : loadError || (faq?'未找到相关问题':'未找到相关章节')}}</p>
               <button type="button" class="og-link" v-if="loadError && pane==='nav'" @click="load">重试</button>
               <button type="button" class="og-link" v-else-if="!groups.length && search" @click="search=''">清除搜索</button>
               <details v-for="[group,items] in groups" :key="group + (search ? '-results' : '')" open>
                 <summary>{{group}}</summary>
-                <button type="button" v-for="item in items" :key="item.id" :aria-current="active===item.id?'page':null"
-                  @click="navigate(item.id)">{{item.title}}</button>
+                <button type="button" v-for="item in items" :key="item.id" :aria-current="current?.id===item.id?'page':null"
+                  @click="navigate(item.id,faq)"><span>{{item.title}}</span><span v-if="faq" aria-hidden="true" class="og-count">{{item.questions.length}}</span></button>
               </details>
             </div>
           </nav>
           <article ref="reader" class="og-reader" tabindex="-1">
             <div v-if="fetching" role="status">正在加载操作手册…</div>
             <div v-else-if="loadError" role="alert" class="og-error">{{loadError}} <button type="button" class="og-link" @click="load">重试</button></div>
+            <template v-else-if="faq">
+              <template v-if="faqChapter">
+                <div class="og-kicker">常见问题 · {{faqChapter.group}}</div>
+                <h3>{{faqChapter.title}}</h3>
+                <div class="og-faq-tools">
+                  <span>共 {{faqChapter.questions.length}} 条，点击问题查看答案</span>
+                  <button type="button" class="og-link" @click="navigate(faqChapter.id)">阅读本章 →</button>
+                </div>
+                <div class="og-faq-entry" v-for="q in faqChapter.questions" :key="q.text">
+                  <button type="button" :aria-expanded="expanded===q.text" @click="toggleQuestion(q.text,$event.currentTarget)">
+                    {{q.text}}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div v-if="expanded===q.text" class="og-faq-answer">
+                    <p v-for="line in q.answer" :key="line">{{line}}</p>
+                  </div>
+                </div>
+                <button type="button" class="og-link og-all-chapters" @click="pane='nav'">查看其他章节</button>
+              </template>
+              <div v-else>未找到相关问题<button type="button" class="og-link" @click="search=''">清除搜索</button></div>
+            </template>
             <template v-else-if="article">
-              <div class="og-kicker">{{article.group}}</div>
+              <div class="og-kicker og-chapter-title">{{article.group}}
+                <button v-if="article.questions?.length" type="button" class="og-link" @click="navigate(article.id,true)">本章常见问题（{{article.questions.length}}）</button>
+              </div>
               <h3>{{article.title}}</h3>
               <p class="og-summary">{{article.summary}}</p>
               <section v-if="article.steps?.length">
@@ -233,6 +287,18 @@ window.OperationGuide = {
                 <p class="og-question"><span v-if="result.withImage">[截图] </span>{{result.text}}</p>
                 <strong class="og-source-label">{{answerSource}}</strong>
                 <div class="og-answer">{{result.answer}}</div>
+                <section v-if="result.route==='data' && result.impact" class="og-impact" aria-label="暂缓明细">
+                  <small>#{{result.impact.story}} · 第 {{result.impact.revision}} 版 · {{result.impact.updated_at}} 更新</small>
+                  <a v-if="result.impact.items.length" target="_blank" rel="noopener noreferrer"
+                    :href="'#guide-impact/'+encodeURIComponent(result.impact.job_id)+'/'+result.impact.revision">打开本次暂缓（{{result.impact.items.length}}） ↗</a>
+                  <ol>
+                    <li v-for="item in result.impact.items" :key="item.id">
+                      <small>{{item.id}} · {{item.system}} · {{item.priority}}</small>
+                      <strong>{{item.title}}</strong>
+                      <span>{{item.reason}}</span>
+                    </li>
+                  </ol>
+                </section>
                 <div class="og-sources" v-if="result.sources?.length">
                   <h4>参考章节</h4>
                   <button type="button" class="og-link" v-for="item in result.sources" :key="item.id" :disabled="!byId.has(item.id)" @click="navigate(item.id)">{{item.title}} <span aria-hidden="true">→</span></button>
@@ -240,13 +306,16 @@ window.OperationGuide = {
               </template>
               <template v-else>
                 <h4>操作遇到问题？</h4>
-                <p>文字提问先查手册，找到明确答案就直接回复。手册无法解答或附有截图时，再请模型分析。</p>
-                <button v-for="sample in ['如何委派禅道需求？','为什么无法确认测试点？']" type="button" class="og-example" :key="sample"
-                  @click="question=sample;editor.focus()">{{sample}}</button>
+                <p>文字提问先查手册。想看具体的裁剪原因和暂缓清单，可带上禅道需求编号提问。这两种直答都不调用模型。其他复杂问题或截图交给模型分析。</p>
+                <template v-if="!faq && article?.questions?.length">
+                  <h4 class="og-sample-title">本章常见问题</h4>
+                  <button v-for="q in article.questions" type="button" class="og-example" :key="q.text"
+                    @click="navigate(article.id,true,q.text)">{{q.text}}</button>
+                </template>
               </template>
             </div>
             <div class="og-compose">
-              <div class="og-context" v-if="article">{{sending ? '提问时的章节 · ' + pendingTitle : '当前章节 · ' + article.title}}</div>
+              <div class="og-context" v-if="current">{{sending ? '提问时的章节 · ' + pendingTitle : '当前章节 · ' + current.title}}</div>
               <div class="og-input">
                 <div class="og-preview" v-if="preview">
                   <img :src="preview" alt="待发送截图"/>
@@ -266,10 +335,10 @@ window.OperationGuide = {
                 </div>
               </div>
               <p v-if="error" role="alert" class="og-error">{{error}}</p>
-              <p class="og-hint">Enter 发送，Shift + Enter 换行。每次只提交当前问题、章节和所选截图。</p>
+              <p class="og-hint">Enter 发送，Shift + Enter 换行。{{jobId && !image ? '纯文字提问会附带当前任务编号。' : '每次只提交当前问题、章节和所选截图。'}}</p>
               <p class="og-hint">限 1 张 PNG、JPEG 或 WebP，最大 5 MB。<strong>请先遮住敏感内容。</strong></p>
               <p class="og-hint" :class="{'og-cloud':mode==='cloud'}">
-                <template v-if="mode==='cloud'">手册直答不会发往云端。其余文字问题交给云端模型。截图需配置云端视觉模型，未配置时只显示手册参考。</template>
+                <template v-if="mode==='cloud'">需求数据直答和手册直答不会发往云端。其余文字问题交给云端模型。截图需配置云端视觉模型，未配置时只显示手册参考。</template>
                 <template v-else>截图仅由工作台服务器上的千问处理，不可用时显示手册参考。{{mode==='hybrid'?'未匹配的文字问题可能转到云端。':''}}</template>
               </p>
             </div>

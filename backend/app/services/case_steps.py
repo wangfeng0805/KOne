@@ -3,6 +3,14 @@ from collections import defaultdict, deque
 from uuid import uuid4, uuid5, NAMESPACE_URL
 
 from fastapi import HTTPException
+from sqlalchemy.orm import selectinload
+
+from ..models import Attachment, TestCase
+
+# Reviews and plans share one metadata query per batch, without document bodies.
+STEP_FILES = selectinload(TestCase.attachments).load_only(
+    Attachment.id, Attachment.filename, Attachment.mime, Attachment.size,
+)
 
 
 def content(step: dict) -> tuple:
@@ -38,6 +46,13 @@ def prepare(steps: list, previous: list | tuple = ()) -> list[dict]:
         if key in used:
             raise HTTPException(422, "步骤标识重复，请重新打开用例")
         used.add(key)
+        # Older clients omit this field. An explicit [] removes rules.
+        row = dict(row)
+        rules = row.pop("expected_overrides", None)
+        if rules is None and old:
+            rules = old.get("expected_overrides")
+        if rules:
+            row["expected_overrides"] = rules
         refs = row.get("attachment_ids")
         if refs is None:
             refs = old["attachment_ids"] if old else []
@@ -53,3 +68,12 @@ def keep_files(steps: list, available: set[int]) -> list[dict]:
 
 def file_ids(steps: list) -> set[int]:
     return {aid for s in steps for aid in (s.get("attachment_ids") or [])}
+
+
+def file_metadata(att: Attachment) -> dict:
+    return {"id": att.id, "filename": att.filename, "mime": att.mime, "size": att.size}
+
+
+def step_files(case: TestCase) -> list[dict]:
+    linked = file_ids(case.steps)
+    return [file_metadata(att) for att in case.attachments if att.id in linked]

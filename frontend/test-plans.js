@@ -42,7 +42,9 @@
 
   window.TestPlansView = {
     name: 'TestPlansView',
+    components: { CaseStepFiles: window.CaseStepFiles },
     props: {
+      token: { type: String, required: true },
       api: { type: Function, required: true },
       libraryId: { type: Number, default: 1 },
       tree: { type: Array, default: () => [] },
@@ -69,7 +71,22 @@
       const batchAssignee = ref('');
 
       // 新建/编辑计划弹窗
+      const scopeOptions = ref({});
+      async function loadScope() {
+        scopeOptions.value = await props.api('/api/libraries/' + props.libraryId + '/scope', {quiet:true}).catch(() => ({}));
+      }
+
+      function suggestScope(field, text, reply) {
+        const term = text.trim().toLowerCase();
+        reply((scopeOptions.value[field] || []).filter(v => v.toLowerCase().includes(term)).map(value => ({value})));
+      }
+
+      function rangeLabel(context) {
+        return [context?.project || context?.customer, context?.environment].filter(Boolean).join(' · ') || '未限定客户、项目或环境';
+      }
+
       const planModal = reactive({
+        scopeLocked: false,
         open: false,
         saving: false,
         editingId: null,
@@ -78,6 +95,8 @@
           version: '',
           product: '',
           project: '',
+          customer: '',
+          environment: '',
           owner: '',
           status: 'active',
           description: '',
@@ -184,12 +203,16 @@
       }
 
       function openCreatePlan() {
+        loadScope();
+        planModal.scopeLocked = false;
         planModal.editingId = null;
         Object.assign(planModal.form, {
           name: '',
           version: '',
           product: '',
           project: '',
+          customer: '',
+          environment: '',
           owner: props.user?.username || '',
           status: 'active',
           description: '',
@@ -202,12 +225,16 @@
       }
 
       function openEditPlan(p) {
+        loadScope();
+        planModal.scopeLocked = p.metrics.executed > 0;
         planModal.editingId = p.id;
         Object.assign(planModal.form, {
           name: p.name || '',
           version: p.version || '',
           product: p.product || '',
           project: p.project || '',
+          customer: p.customer || '',
+          environment: p.environment || '',
           owner: p.owner || '',
           status: p.status || 'active',
           description: p.description || '',
@@ -231,7 +258,9 @@
                 name: f.name.trim(),
                 version: f.version.trim(),
                 product: f.product.trim(),
-                project: f.project.trim(),
+                project: (f.project || '').trim(),
+                customer: (f.customer || '').trim(),
+                environment: (f.environment || '').trim(),
                 owner: f.owner.trim(),
                 status: f.status,
                 description: f.description.trim(),
@@ -251,7 +280,9 @@
                 name: f.name.trim(),
                 version: f.version.trim(),
                 product: f.product.trim(),
-                project: f.project.trim(),
+                project: (f.project || '').trim(),
+                customer: (f.customer || '').trim(),
+                environment: (f.environment || '').trim(),
                 owner: f.owner.trim(),
                 status: f.status,
                 description: f.description.trim(),
@@ -261,7 +292,8 @@
                 default_assignee: f.default_assignee || '',
               },
             });
-            ElMessage.success('测试计划已创建');
+            if (created.inapplicable) ElMessage.warning('计划已创建，已跳过不适用的 ' + created.inapplicable + ' 条用例');
+            else ElMessage.success('测试计划已创建');
             planModal.open = false;
             await loadPlans();
             await openPlan(created.id);
@@ -275,7 +307,7 @@
       async function removePlan(p) {
         try {
           await ElMessageBox.confirm(
-            `确认删除测试计划「#${p.id} ${p.name}」？该操作仅删除本计划及本计划下的执行记录，不会删除用例库中的正式用例或其他计划的执行结果。`,
+            `确认删除测试计划「#${p.id} ${p.name}」？删除后本计划不再计入统计。用例及历史执行记录会保留，可在用例的「评审与执行」中查看。`,
             '删除测试计划',
             { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' }
           );
@@ -297,6 +329,15 @@
       }
 
       // 添加用例到测试计划
+      function canSelectCandidate(row) {
+        const { customer, project } = activePlan.value || {};
+        const projects = row.projects || [];
+        // Unclassified legacy cases can still be referenced by a scoped plan.
+        if (!projects.length || projects.includes('*')) return true;
+        if (project) return projects.includes(project);
+        return !customer || projects.some(p => p.startsWith(customer + '/'));
+      }
+
       async function searchCandidateCases() {
         addModal.searching = true;
         try {
@@ -305,6 +346,7 @@
             status: 'active,draft,investigate',
             size: '50',
           });
+          if (activePlan.value?.environment) qs.set('environment', activePlan.value.environment);
           if (addModal.kw.trim()) qs.set('kw', addModal.kw.trim());
           if (addModal.module_id && addModal.tab === 'search') qs.set('module_id', String(addModal.module_id));
           const res = await props.api('/api/cases?' + qs.toString());
@@ -347,7 +389,9 @@
             method: 'POST',
             json: payload,
           });
-          ElMessage.success(`已加入 ${res.added} 条用例` + (res.skipped ? `（跳过已在计划中 ${res.skipped} 条）` : ''));
+          const message = '已加入 ' + res.added + ' 条用例' + (res.skipped ? '，已存在 ' + res.skipped + ' 条' : '');
+          if (res.inapplicable) ElMessage.warning(message + '，范围不适用 ' + res.inapplicable + ' 条');
+          else ElMessage.success(message);
           addModal.open = false;
           await openPlan(activePlan.value.id, false);
           emit('changed');
@@ -360,7 +404,7 @@
         if (!activePlan.value) return;
         await props.api(`/api/test-plans/${activePlan.value.id}/cases/${row.case_id}/execute`, {
           method: 'PUT',
-          json: { exec_status: status },
+          json: { exec_status: status, expectation_key: row.expectation_key },
         });
         ElMessage.success(`用例 #${row.case_id} 已标记为「${EXEC_LABELS[status]}」`);
         await openPlan(activePlan.value.id, false);
@@ -383,11 +427,15 @@
         execDrawer.assignee = row.assignee || props.user?.username || '';
         execDrawer.bug_ids = row.bug_ids || '';
         execDrawer.actual_result = row.actual_result || '';
-        const existingMap = new Map((row.step_results || []).map((s, idx) => [s.index ?? idx, s]));
+        const existing = !row.has_newer_revision && row.exec_status !== 'unexecuted' ? row.step_results : [];
+        const existingMap = new Map((existing || []).map((s, idx) => [s.index ?? idx, s]));
         execDrawer.step_results = (row.steps || []).map((st, idx) => ({
           index: idx,
           step: st.step,
+          attachment_ids: st.attachment_ids,
           expected: st.expected,
+          standard: st.standard_expected,
+          override: st.matched_override,
           status: existingMap.get(idx)?.status || 'passed',
           actual: existingMap.get(idx)?.actual || '',
         }));
@@ -402,6 +450,7 @@
             method: 'PUT',
             json: {
               exec_status: execDrawer.exec_status,
+              expectation_key: execDrawer.row.expectation_key,
               assignee: execDrawer.assignee,
               bug_ids: execDrawer.bug_ids,
               actual_result: execDrawer.actual_result,
@@ -426,7 +475,8 @@
         const ids = selectedRows.value.map(r => r.case_id);
         await props.api(`/api/test-plans/${activePlan.value.id}/cases/batch`, {
           method: 'POST',
-          json: { case_ids: ids, exec_status: status },
+          json: { case_ids: ids, exec_status: status,
+            expectation_keys: Object.fromEntries(selectedRows.value.map(r => [r.case_id, r.expectation_key])) },
         });
         ElMessage.success(`已批量标记 ${ids.length} 条用例为「${EXEC_LABELS[status]}」`);
         await openPlan(activePlan.value.id, false);
@@ -448,7 +498,7 @@
         if (!activePlan.value || !selectedRows.value.length) return;
         const ids = selectedRows.value.map(r => r.case_id);
         try {
-          await ElMessageBox.confirm(`从本计划移出选中的 ${ids.length} 条用例？（不影响用例库原用例及其他计划）`, '移出测试计划', {
+          await ElMessageBox.confirm(`从本计划移出选中的 ${ids.length} 条用例？历史执行记录会保留，重新加入后从未执行开始。`, '移出测试计划', {
             type: 'warning',
             confirmButtonText: '确认移出',
             cancelButtonText: '取消',
@@ -529,6 +579,8 @@
         selectedRows,
         batchAssignee,
         planModal,
+        suggestScope,
+        rangeLabel,
         addModal,
         execDrawer,
         statsLoading,
@@ -551,6 +603,7 @@
         removePlan,
         quickPlanStatus,
         openAddCasesModal,
+        canSelectCandidate,
         searchCandidateCases,
         submitAddCases,
         quickExecute,
@@ -589,7 +642,7 @@
         <!-- ==================== 视图 1A：测试计划列表 ==================== -->
         <template v-if="mode==='plans' && !activePlan">
           <div class="tg-card tg-toolbar">
-            <el-input v-model="listFilters.q" clearable placeholder="搜索计划名称、版本、产品或负责人" style="width:260px"
+            <el-input v-model="listFilters.q" clearable placeholder="搜索计划、客户、项目或环境" style="width:260px"
                       @keydown.enter="loadPlans" @clear="loadPlans" />
             <el-select v-model="listFilters.version" clearable filterable placeholder="版本 · 全部" style="width:140px" @change="loadPlans">
               <el-option v-for="v in planVersions" :key="v" :value="v" :label="v" />
@@ -613,7 +666,8 @@
                   <div class="tg-plan-meta" style="margin-top:4px">
                     <span v-if="p.version">版本：<b>{{ p.version }}</b></span>
                     <span v-if="p.product">产品：{{ p.product }}</span>
-                    <span v-if="p.project">项目：{{ p.project }}</span>
+                    <span v-if="p.project || p.customer">{{ p.project || p.customer }}</span>
+                    <el-tag v-if="p.environment" size="small">{{ p.environment }}</el-tag>
                     <span>负责人：{{ p.owner || p.created_by }}</span>
                   </div>
                 </div>
@@ -651,7 +705,7 @@
         <!-- ==================== 视图 1B：单个测试计划独立执行工作台 ==================== -->
         <template v-else-if="mode==='plans' && activePlan">
           <div class="tg-notice">
-            <span>独立执行隔离：本计划引用的每条用例拥有独立的执行状态、执行人与缺陷记录，不影响同一用例在其他测试计划中的结果。</span>
+            <span><b>{{ rangeLabel(activePlan) }}</b> · 执行结果仅属于当前计划</span>
             <div class="spacer"></div>
             <el-select :model-value="activePlan.status" size="small" style="width:116px" @change="quickPlanStatus" aria-label="切换计划状态">
               <el-option v-for="(label, k) in planStatuses" :key="k" :value="k" :label="label" />
@@ -740,6 +794,8 @@
               <el-table-column label="用例名称" min-width="250">
                 <template #default="{row}">
                   <el-link type="primary" @click="openExecDrawer(row)">{{ row.title }}</el-link>
+                  <el-tag v-if="!row.applicable" size="small" type="warning">范围不适用</el-tag>
+                  <el-tag v-else-if="row.steps.some(s=>s.matched_override)" size="small">定制预期</el-tag>
                   <el-tag v-if="row.has_newer_revision" size="small" type="warning" style="margin-left:6px"
                           :title="'加入时为 R'+row.case_revision+'，用例库已更新至 R'+row.latest_case_revision">
                     新修订 R{{ row.latest_case_revision }}
@@ -760,7 +816,7 @@
                   <div class="tg-exec-pills">
                     <button v-for="st in ['passed','failed','blocked','skipped']" :key="st" type="button"
                             :class="['tg-exec-btn', row.exec_status===st ? 'is-'+st : '']"
-                            @click="quickExecute(row, st)">{{ EXEC_LABELS[st] }}</button>
+                            :disabled="!row.applicable" @click="quickExecute(row, st)">{{ EXEC_LABELS[st] }}</button>
                     <button v-if="row.exec_status!=='unexecuted'" type="button" class="tg-exec-btn"
                             title="重置为未执行" @click="quickExecute(row, 'unexecuted')">重置</button>
                   </div>
@@ -795,7 +851,7 @@
             <el-select v-model="statsFilters.plan_id" clearable filterable placeholder="测试计划 · 全部汇总" style="width:240px" @change="loadStats">
               <el-option v-for="p in statsData.plans" :key="p.id" :value="p.id" :label="'#'+p.id+' '+p.name+(p.version?' ('+p.version+')':'')" />
             </el-select>
-            <el-select v-model="statsFilters.version" clearable filterable placeholder="版本 · 全部" style="width:150px" @change="loadStats">
+            <el-select v-model="statsFilters.version" title="优先按计划目标版本统计，未填写时按每条用例的版本统计" clearable filterable placeholder="版本 · 全部" style="width:150px" @change="loadStats">
               <el-option v-for="v in statsData.versions" :key="v" :value="v" :label="v" />
             </el-select>
             <el-select v-model="statsFilters.product" clearable filterable placeholder="产品 · 全部" style="width:170px" @change="loadStats">
@@ -918,10 +974,31 @@
               </el-col>
               <el-col :span="12">
                 <el-form-item label="关联项目">
-                  <el-input v-model="planModal.form.project" maxlength="128" placeholder="标准产品可留空" />
+                  <el-autocomplete v-model="planModal.form.project" clearable :disabled="planModal.scopeLocked"
+                    :fetch-suggestions="(text, reply) => suggestScope('projects', text, reply)"
+                    placeholder="客户/项目" style="width:100%" />
                 </el-form-item>
               </el-col>
             </el-row>
+            <el-row :gutter="12">
+              <el-col :span="12">
+                <el-form-item label="适用客户">
+                  <el-autocomplete v-model="planModal.form.customer" clearable :disabled="planModal.scopeLocked"
+                    :fetch-suggestions="(text, reply) => suggestScope('customers', text, reply)"
+                    placeholder="可从项目推导" style="width:100%" />
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="测试环境">
+                  <el-autocomplete v-model="planModal.form.environment" clearable :disabled="planModal.scopeLocked"
+                    :fetch-suggestions="(text, reply) => suggestScope('environments', text, reply)"
+                    placeholder="如 UAT" style="width:100%" />
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <p style="margin:-6px 0 16px 106px;font-size:12px;color:#536987">{{ planModal.scopeLocked
+              ? '已有执行结果。切换客户、项目或环境请新建计划，或先重置为未执行。'
+              : '留空表示不限。分步执行按所填范围匹配定制预期，未匹配时沿用标准预期。' }}</p>
             <el-row :gutter="12">
               <el-col :span="12">
                 <el-form-item label="负责人">
@@ -996,9 +1073,14 @@
             </div>
             <el-table border size="small" max-height="320" :data="addModal.candidates" v-loading="addModal.searching"
                       @selection-change="rows => addModal.pickedIds = rows.map(r => r.id)">
-              <el-table-column type="selection" width="40" />
+              <el-table-column type="selection" width="40" :selectable="canSelectCandidate" />
               <el-table-column prop="id" label="ID" width="70" />
-              <el-table-column prop="title" label="用例名称" min-width="220" show-overflow-tooltip />
+              <el-table-column prop="title" label="用例名称" min-width="220" show-overflow-tooltip>
+                <template #default="{row}">
+                  <el-tag v-if="!canSelectCandidate(row)" size="small" type="warning">客户或项目不适用</el-tag>
+                  {{ row.title }}
+                </template>
+              </el-table-column>
               <el-table-column prop="module_path" label="目录" width="180" show-overflow-tooltip />
               <el-table-column label="已引用计划" width="96">
                 <template #default="{row}">{{ row.exec_summary?.plan_count || 0 }} 个</template>
@@ -1015,6 +1097,19 @@
         <el-drawer v-model="execDrawer.open" :title="execDrawer.row ? ('记录执行结果 · #' + execDrawer.row.case_id + ' ' + execDrawer.row.title) : '记录执行结果'"
                    size="min(100%, 780px)" append-to-body destroy-on-close>
           <div v-if="execDrawer.row" style="display:flex;flex-direction:column;gap:14px">
+            <div class="tg-notice">
+              <strong>{{ rangeLabel(activePlan) }}</strong>
+              <span v-if="!execDrawer.row.applicable">用例不适用于当前范围。请核对计划和用例配置。</span>
+              <span v-else>未命中定制规则的步骤沿用标准预期。</span>
+            </div>
+            <details v-if="execDrawer.row.last_expectation" style="font-size:13px;overflow-wrap:anywhere">
+              <summary style="cursor:pointer">上次执行预期 · {{ rangeLabel(execDrawer.row.last_expectation) }}</summary>
+              <ol>
+                <li v-for="step in execDrawer.row.last_expectation.steps" :key="step.step_id">
+                  {{ step.step }} → {{ step.expected }}
+                </li>
+              </ol>
+            </details>
             <div class="tg-section-block" v-if="execDrawer.row.precondition">
               <div class="tg-section-head"><span>前置条件</span></div>
               <div style="white-space:pre-wrap;font-size:13px">{{ execDrawer.row.precondition }}</div>
@@ -1026,17 +1121,30 @@
                 <thead>
                   <tr><th width="42">#</th><th>操作步骤</th><th>预期结果</th><th width="130">步骤结果</th><th width="170">步骤实际备注</th></tr>
                 </thead>
-                <tbody>
-                  <tr v-for="(s, idx) in execDrawer.step_results" :key="idx">
+                <tbody v-for="(s, idx) in execDrawer.step_results" :key="idx">
+                  <tr>
                     <td>{{ idx + 1 }}</td>
                     <td style="white-space:pre-wrap">{{ s.step }}</td>
-                    <td style="white-space:pre-wrap">{{ s.expected }}</td>
+                    <td style="overflow-wrap:anywhere">
+                      <el-tag v-if="s.override" size="small">{{ rangeLabel(s.override) }}</el-tag>
+                      <div style="white-space:pre-wrap">{{ s.expected }}</div>
+                      <details v-if="s.override" style="font-size:12px;color:#536987;margin-top:4px">
+                        <summary style="cursor:pointer">标准预期</summary>
+                        <div style="white-space:pre-wrap">{{ s.standard || '未填写' }}</div>
+                      </details>
+                    </td>
                     <td>
                       <el-select v-model="s.status" size="small">
                         <el-option v-for="(label, k) in EXEC_LABELS" :key="k" :value="k" :label="label" />
                       </el-select>
                     </td>
                     <td><el-input v-model="s.actual" size="small" placeholder="可选备注" /></td>
+                  </tr>
+                  <tr v-if="s.attachment_ids?.length">
+                    <td colspan="5">
+                      <span class="tg-sub">步骤 {{ idx + 1 }} 附件</span>
+                      <case-step-files :step="s" :files="execDrawer.row.attachments || []" :token="token" readonly />
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -1066,7 +1174,7 @@
                 <el-input v-model="execDrawer.actual_result" type="textarea" :rows="3" placeholder="记录本次测试观察到的实际表现、环境信息或阻塞原因" />
               </el-form-item>
               <el-form-item>
-                <el-button type="primary" :loading="execDrawer.saving" @click="saveExecDrawer">保存本计划执行结果</el-button>
+                <el-button type="primary" :loading="execDrawer.saving" :disabled="!execDrawer.row.applicable" @click="saveExecDrawer">保存本计划执行结果</el-button>
                 <el-button @click="execDrawer.open=false">取消</el-button>
               </el-form-item>
             </el-form>

@@ -1,5 +1,5 @@
 /* 安全 Markdown 富文本与本地归档图片渲染器（严格转义 HTML，零 XSS 风险） */
-window.renderArchiveMarkdown = function renderArchiveMarkdown(raw, docId, token) {
+window.renderArchiveMarkdown = function renderArchiveMarkdown(raw, docId, token, libraryId = 1) {
   const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const text = String(raw || '').replace(/\r\n?/g, '\n');
   const codeBlocks = [];
@@ -18,7 +18,7 @@ window.renderArchiveMarkdown = function renderArchiveMarkdown(raw, docId, token)
       if (/^https?:\/\//i.test(cleanSrc)) {
         href = cleanSrc;
       } else if (docId) {
-        href = `/api/enterprise/archive/${docId}/asset?ref=${encodeURIComponent(cleanSrc)}&token=${encodeURIComponent(token || '')}`;
+        href = `/api/enterprise/archive/${docId}/asset?ref=${encodeURIComponent(cleanSrc)}&library_id=${encodeURIComponent(libraryId)}&token=${encodeURIComponent(token || '')}`;
       }
       if (!href) return `<span class="ek-muted">[图片: ${alt || src}]</span>`;
       const cap = alt ? `<figcaption>${alt}</figcaption>` : '';
@@ -99,7 +99,7 @@ window.ArchiveKnowledge = {
     query: { type: String, default: '' },
     searching: { type: Boolean, default: false },
   },
-  emits: ['promoted', 'feature-bound', 'select-scope'],
+  emits: ['promoted', 'feature-bound', 'select-scope', 'edit-prd'],
   setup(props, { emit }) {
     const { ref, reactive, computed, watch, onMounted } = Vue;
     const { ElMessage, ElMessageBox } = ElementPlus;
@@ -111,7 +111,7 @@ window.ArchiveKnowledge = {
       partial_deprecated: { label: '部分废弃', tag: 'warning' },
       deprecated: { label: '已废弃', tag: 'danger' },
     };
-    const sourceLabels = { yuque: '语雀归档', feishu: '飞书文档', zentao: '禅道需求', manual: '人工补录' };
+    const sourceLabels = { yuque: '语雀归档', feishu: '飞书文档', figma: 'Figma 设计稿', zentao: '禅道需求', manual: '人工补录' };
     const sortOptions = [
       { value: 'updated_desc', label: '最新修改优先（现行置顶）' },
       { value: 'updated_asc', label: '修改时间正序（看版本演进）' },
@@ -277,7 +277,7 @@ window.ArchiveKnowledge = {
     );
     const renderedDetailBody = computed(() => {
       if (!detail.value) return '';
-      return window.renderArchiveMarkdown(detail.value.body_text || '', detail.value.id, props.token);
+      return window.renderArchiveMarkdown(detail.value.body_text || '', detail.value.id, props.token, props.libraryId);
     });
 
     // Quick promote dialog (admin only)
@@ -666,7 +666,7 @@ window.ArchiveKnowledge = {
         .map(s => s.trim())
         .filter(Boolean);
       if (!lines.length) {
-        ElMessage.warning('请粘贴至少一条禅道需求地址/编号、飞书文档地址或语雀文档地址');
+        ElMessage.warning('请填写禅道需求号或粘贴禅道、飞书、语雀、Figma 地址');
         return;
       }
       creating.value = true;
@@ -686,9 +686,9 @@ window.ArchiveKnowledge = {
         });
         linkResults.value = res.items || [];
         if (res.ok_count > 0) {
-          ElMessage.success(
-            `成功导入 ${res.ok_count} 篇文档` + (res.kb_count ? `（其中 ${res.kb_count} 篇已自动进入 AI 知识库）` : '')
-          );
+          const result = `成功导入 ${res.ok_count} 篇文档` + (res.kb_count ? `（其中 ${res.kb_count} 篇已自动进入 AI 知识库）` : '');
+          if (res.failed_count) ElMessage.warning(`${result}，另有 ${res.failed_count} 条失败，请查看下方原因`);
+          else ElMessage.success(result);
           if (res.kb_count) emit('promoted', null);
           emit('feature-bound', null);
           await Promise.all([loadStats(), search(1)]);
@@ -870,7 +870,7 @@ window.ArchiveKnowledge = {
           <span class="ek-muted">· 共匹配 <b>{{ total }}</b> 篇</span>
         </div>
         <div class="ak-head-actions">
-          <el-button size="small" type="primary" plain @click="openCreate('link')">＋ 上传文档（禅道 / 飞书 / 本地）</el-button>
+          <el-button size="small" type="primary" plain @click="openCreate('link')">＋ 上传文档（含 Figma）</el-button>
           <el-button size="small" @click="search(page)" :loading="loading">刷新</el-button>
         </div>
       </header>
@@ -966,7 +966,7 @@ window.ArchiveKnowledge = {
             <el-tag v-if="doc.promoted_source_id" size="small" type="success" effect="plain">已进入AI知识库</el-tag>
             <button type="button" class="ak-doc-title" @click="openDetail(doc)">{{ doc.title }}</button>
             <span class="spacer"></span>
-            <span class="ak-time" title="来自语雀 progress.json 真实内容更新时间">更新：{{ fmtTime(doc.doc_updated_at) }}</span>
+            <span class="ak-time">更新：{{ fmtTime(doc.doc_updated_at) }}</span>
           </div>
           <div class="ak-meta-line">
             <span>{{ sourceLabels[doc.source_type] || doc.source_type }} · {{ doc.repo }}</span>
@@ -995,6 +995,7 @@ window.ArchiveKnowledge = {
           </div>
           <div class="ak-card-ops">
             <el-button link size="small" type="primary" @click="openDetail(doc)">查看全文 / 纯化</el-button>
+            <el-button link size="small" type="primary" @click="$emit('edit-prd',doc)" title="打开可编辑的 PRD 副本，保留归档原文">编辑为 PRD</el-button>
             <el-button v-if="doc.status!=='verified'" link size="small" type="success" @click="quickMark(doc, 'verified')">标为现行</el-button>
             <el-button link size="small" type="warning" @click="quickMark(doc, 'partial_deprecated')">部分废弃批注</el-button>
             <el-button v-if="doc.status!=='deprecated'" link size="small" type="danger" @click="quickMark(doc, 'deprecated')">标为已废弃</el-button>
@@ -1077,6 +1078,8 @@ window.ArchiveKnowledge = {
             <section class="ak-detail-body">
               <div class="fw-editor-bar">
                 <h3>文档正文（{{ detail.char_count }} 字）</h3>
+                <el-button size="small" type="primary" plain title="打开可编辑的 PRD 副本，保留归档原文"
+                  @click="detailOpen=false; $emit('edit-prd',detail)">编辑为 PRD</el-button>
                 <el-radio-group v-model="bodyViewMode" size="small">
                   <el-radio-button value="rich">图文预览</el-radio-button>
                   <el-radio-button value="raw">Markdown 原文</el-radio-button>
@@ -1169,11 +1172,10 @@ window.ArchiveKnowledge = {
         </template>
       </el-dialog>
 
-      <!-- 上传文档至知识库弹窗（支持禅道 / 飞书 / 语雀地址自动拉取、本地文件上传与手动粘贴） -->
-      <el-dialog v-model="createOpen" title="上传文档至知识库（禅道 / 飞书 / 语雀 / 本地文件）" width="min(94vw, 680px)" append-to-body>
+      <el-dialog v-model="createOpen" title="上传文档至知识库" width="min(94vw, 680px)" append-to-body>
         <div style="margin-bottom:14px">
           <el-radio-group v-model="createTab" size="small">
-            <el-radio-button value="link">通过地址上传（禅道 / 飞书 / 语雀）</el-radio-button>
+            <el-radio-button value="link">通过地址上传</el-radio-button>
             <el-radio-button value="file">上传本地文档（Word / PDF / MD）</el-radio-button>
             <el-radio-button value="manual">手动粘贴正文</el-radio-button>
           </el-radio-group>
@@ -1181,15 +1183,14 @@ window.ArchiveKnowledge = {
 
         <template v-if="createTab==='link'">
           <p class="ek-muted" style="margin:0 0 10px">
-            支持每行粘贴一条地址（可混合输入）：<br/>
-            1. <b>禅道需求地址或需求号</b>（如 <code>https://lengliwh.chandao.net/story-view-6004.html</code> 或 <code>#6004</code>）：自动同步需求描述、验收标准、内嵌图文字，<b>并自动抓取需求内含的飞书 / 语雀 PRD 文档</b>；<br/>
-            2. <b>飞书文档地址</b>（如 <code>https://xxx.feishu.cn/wiki/...</code> 或 <code>/docx/...</code>）：服务端自动拉取全文；<br/>
-            3. <b>语雀文档地址</b>（如 <code>https://www.yuque.com/...</code>）：通过已连接的语雀助手自动拉取全文。
+            <b>禅道需求</b>可填地址或需求号（如 #6004）。系统会读取描述、验收标准、内嵌图文字，并从前 8 条链接中读取飞书、语雀和 Figma 文档。<br/>
+            <b>飞书、语雀</b>可直接粘贴文档地址。读取语雀前请连接语雀助手。<br/>
+            <b>Figma</b> 画框链接可读取文字并尝试获取截图。整份文件仅展示部分目录和画框链接。新版本单独归档为「待核验」，由管理员确认后加入 AI 知识库。
           </p>
           <el-form label-position="top">
-            <el-form-item label="禅道 / 飞书 / 语雀地址（每行一条，最多 20 条）" required>
+            <el-form-item label="禅道 / 飞书 / 语雀 / Figma 地址（每行一条，最多 20 条）" required>
               <el-input v-model="linkForm.urlsText" type="textarea" :rows="5"
-                placeholder="https://lengliwh.chandao.net/story-view-6004.html&#10;https://wtvrhpmlkj.feishu.cn/wiki/xxxxxx&#10;#5644"/>
+                placeholder="https://www.figma.com/design/Abc123/Prototype?node-id=2-35&#10;https://example.feishu.cn/wiki/xxxxxx&#10;#6004"/>
             </el-form-item>
             <div class="ek-fields ek-meta">
               <el-form-item label="所属产品（留空自动识别）">
@@ -1206,19 +1207,25 @@ window.ArchiveKnowledge = {
                 </el-select>
               </el-form-item>
               <el-form-item label="客户项目（选填）"><el-input v-model="linkForm.project" placeholder="留空自动识别"/></el-form-item>
-              <el-form-item label="文档类型"><el-input v-model="linkForm.doc_type" placeholder="PRD / 操作手册 / 需求单"/></el-form-item>
+              <el-form-item label="文档类型（Figma 固定为设计稿）"><el-input v-model="linkForm.doc_type" placeholder="PRD / 操作手册 / 需求单"/></el-form-item>
             </div>
             <el-checkbox v-if="canManage" v-model="linkForm.auto_promote">
-              导入后直接标为「现行有效」并自动进入「AI知识库」（供小卡自动查证与产品知识问答使用）
+              将禅道、飞书和语雀文档自动加入 AI 知识库（不含 Figma）
             </el-checkbox>
           </el-form>
           <div v-if="linkResults.length" style="margin-top:12px;max-height:180px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;background:#f8fafc">
-            <div v-for="(r, idx) in linkResults" :key="idx" style="font-size:12.5px;padding:4px 0;border-bottom:1px dashed #e2e8f0">
+            <div v-for="(r, idx) in linkResults" :key="idx" style="font-size:12.5px;padding:4px 0;border-bottom:1px dashed #e2e8f0;overflow-wrap:anywhere">
+              <span v-if="r.from_story" class="ek-muted">禅道 #{{ r.from_story }} · </span>
               <template v-if="r.status==='ok'">
-                <el-tag size="small" type="success">{{ r.action==='updated' ? '已更新' : '已导入' }}</el-tag>
+                <el-tag size="small" type="success">{{ r.action==='unchanged' ? '已归档' : r.action==='updated' ? '已更新' : '已导入' }}</el-tag>
                 <b style="margin-left:6px">{{ r.title }}</b>
                 <span class="ek-muted"> · {{ r.char_count }} 字 · {{ [r.product, ...(r.module_names||[])].filter(Boolean).join('/') || '通用' }}</span>
                 <el-tag v-if="r.kb_synced" size="small" type="primary" effect="plain" style="margin-left:6px">已入AI知识库</el-tag>
+                <template v-if="r.source_type==='figma'">
+                  <el-tag size="small" type="info">{{ statusMeta[r.archive_status]?.label }}</el-tag>
+                  <el-button link size="small" type="primary" @click="createOpen=false; openDetail(r.doc_id)">查看归档</el-button>
+                  <div v-if="r.warning" class="ek-warning">{{ r.warning }}</div>
+                </template>
               </template>
               <template v-else>
                 <el-tag size="small" type="danger">失败</el-tag>

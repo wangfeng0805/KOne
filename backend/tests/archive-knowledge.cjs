@@ -94,6 +94,9 @@ const root = path.resolve(__dirname, '../../frontend');
         const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
         return route.fulfill({ status: 200, contentType: 'image/png', body: png });
       }
+      if (p === '/api/enterprise/features/file-options') {
+        return route.fulfill({json:{product_groups:{标准产品:['会员卡']},product_modules:{会员卡:['次卡']}}});
+      }
       if (p === '/api/enterprise/features/tree') {
         return route.fulfill({
           json: {
@@ -213,6 +216,11 @@ const root = path.resolve(__dirname, '../../frontend');
     await panel.getByRole('button', { name: '次卡转赠规则 V2' }).click();
     await page.getByText('视觉解析图片与流程图').waitFor();
     await page.locator('.ak-md-view img').first().waitFor();
+    await page.locator('.ak-detail-body').getByRole('button', {name:'编辑为 PRD'}).click();
+    const copyDialog = page.getByRole('dialog', {name:'编辑为 PRD'});
+    assert.equal(await copyDialog.getByLabel('文档标题').inputValue(), '次卡转赠规则 V2');
+    await copyDialog.getByText('会员卡',{exact:true}).waitFor();
+    await copyDialog.getByRole('button', {name:'取消'}).click();
     await page.keyboard.press('Escape');
 
     // Verify "进入AI知识库" button and bidirectional Product link on document card

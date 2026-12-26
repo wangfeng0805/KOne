@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from . import gateway
 from .model_mode import current_mode
 from .registry import prompt, role_context
-from ..services import enterprise, llm
+from ..services import enterprise, llm, user_memory
 
 _history = OrderedDict()
 _lock = Lock()
@@ -38,11 +38,17 @@ def ask(db, user, question, conversation, **scope):
     ids = [h["id"] for h in hits]
     sources = enterprise.resolve(db, user.username, None, ids, **scope)
     answer, mode = "没有匹配的已授权资料，请调整范围或补充关键词。", "empty"
+    recalled_memories, mem_block = user_memory.recall_for_prompt(
+        db, user.id, question, product=scope.get("product", "")
+    )
     if sources:
         mode, answer = "extract", "以下为相关原文，请核对项目、版本和适用范围。"
         evidence = [{"index":i,"title":s["title"],"project":s["project"],
                      "product":s["product"],"version":s["version"],"text":s["text"][:1800]}
                     for i,s in enumerate(sources,1)]
+        sys_msg = prompt("product.answer")[0] + "\n" + role_context(db, user)
+        if mem_block:
+            sys_msg += "\n" + mem_block
         db.commit()  # release the read transaction during the model call
         try:
             client = llm.chat_client()
@@ -50,7 +56,7 @@ def ask(db, user, question, conversation, **scope):
                 with gateway.track(user.username, key):
                     response = gateway.complete(client, "product.answer",
                         citations=[s["id"] for s in sources], temperature=0, max_tokens=1200,
-                        messages=[{"role":"system", "content":prompt("product.answer")[0] + "\n" + role_context(db,user)},
+                        messages=[{"role":"system", "content":sys_msg},
                                   {"role":"user", "content":json.dumps(dict(previous_questions=previous,
                                     question=question, evidence=evidence),ensure_ascii=False)}])
                 text = response.choices[0].message.content.strip()
@@ -69,4 +75,6 @@ def ask(db, user, question, conversation, **scope):
         _history.move_to_end(key)
         while len(_history)>512:
             _history.popitem(last=False)
-    return dict(conversation=key, mode=mode, answer=answer, sources=sources)
+    if mode == "model" and answer:
+        user_memory.record_from_turn_async(user.id, question, answer, product=scope.get("product", ""))
+    return dict(conversation=key, mode=mode, answer=answer, sources=sources, memories_used=len(recalled_memories))

@@ -14,8 +14,11 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import desc, or_
+from sqlalchemy import Text, desc, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer
+
+from ..models.knowledge import PrdFile
 
 from ..ai_platform import gateway
 from ..ai_platform.spaces import bind as bind_space
@@ -37,7 +40,8 @@ from ..models import (
     TestCase,
     UserRequirement,
 )
-from . import enterprise as ek, llm
+from . import enterprise as ek, feature_prd, figma, llm
+from ..domain.errors import SourceError
 from .archive_knowledge import STATUS_LABELS as ARCHIVE_STATUS_LABELS
 from .audit import record
 
@@ -93,6 +97,7 @@ def feature_tree(db: Session, library_id: int) -> dict:
     features = (
         db.query(FeatureSpec)
         .filter_by(library_id=library_id)
+        .filter(~FeatureSpec.id.in_(db.query(PrdFile.feature_id)))
         .order_by(FeatureSpec.product, FeatureSpec.module_name, FeatureSpec.id)
         .all()
     )
@@ -193,6 +198,12 @@ def feature_tree(db: Session, library_id: int) -> dict:
         for child in by_parent.get(root.id, []):
             ensure_module(pnode, child.name, child.id)
 
+    for product, module in (db.query(FeatureSpec.product, FeatureSpec.module_name)
+                            .join(PrdFile).filter(FeatureSpec.library_id == library_id).distinct()):
+        node = ensure_product(product)
+        if module:
+            ensure_module(node, module)
+
     # 3. Mount FeatureSpecs (module-level or product-level PRD specs)
     for f in features:
         pnode = ensure_product(f.product)
@@ -263,6 +274,7 @@ def list_features(
     q: str = "",
 ) -> dict:
     query = db.query(FeatureSpec).filter_by(library_id=library_id)
+    query = query.filter(~FeatureSpec.id.in_(db.query(PrdFile.feature_id)))
     if product:
         terms = search_terms_for_product(product)
         query = query.filter(FeatureSpec.product.in_(terms))
@@ -290,6 +302,19 @@ def list_features(
     return {"items": [_brief(r, counts.get(r.id, 0)) for r in rows], "total": len(rows)}
 
 
+def list_files(db, library_id, product="", module_name="", owner_id=None):
+    query = (db.query(FeatureSpec.id, FeatureSpec.name, FeatureSpec.product, FeatureSpec.module_name,
+                      FeatureSpec.status, FeatureSpec.updated_at, PrdFile.archive_id)
+             .join(PrdFile).filter(FeatureSpec.library_id == library_id))
+    if owner_id is not None:
+        query = query.filter(PrdFile.owner_id == owner_id)
+    if product:
+        query = query.filter(FeatureSpec.product == product)
+    if module_name:
+        query = query.filter(FeatureSpec.module_name == module_name)
+    return {"items": [row._asdict() for row in query.order_by(FeatureSpec.updated_at.desc(), FeatureSpec.id.desc())]}
+
+
 def create_feature(
     db: Session,
     *,
@@ -306,11 +331,24 @@ def create_feature(
     current_prd: str = "",
     clarification_notes: str = "",
     doc_ids: list[int] | None = None,
+    file_owner_id: int | None = None,
+    archive_id: int | None = None,
+    author_only: bool = False,
 ) -> dict:
     if not db.get(Library, library_id):
         raise HTTPException(404, "资料库不存在")
     if status not in FEATURE_STATUSES:
         raise HTTPException(422, "不支持的功能点状态")
+    if not name.strip() or not product.strip():
+        raise HTTPException(422, "请填写产品和文档标题")
+    if archive_id is not None:
+        doc = db.query(ArchiveDocument).filter_by(library_id=library_id, id=archive_id).first()
+        if not doc:
+            raise HTTPException(404, "归档文档不存在")
+        existing = db.query(PrdFile).filter_by(archive_id=archive_id).first()
+        if existing:
+            return get_feature_detail(db, library_id, existing.feature_id)
+        doc_ids = [archive_id]
     now = _utc_now()
     feat = FeatureSpec(
         library_id=library_id,
@@ -322,7 +360,7 @@ def create_feature(
         version=version.strip()[:64],
         status=status,
         summary=summary.strip()[:500],
-        current_prd=(current_prd or "").replace("\x00", ""),
+        current_prd="",
         clarification_notes=(clarification_notes or "").replace("\x00", ""),
         updated_by=actor,
         created_at=now,
@@ -330,6 +368,19 @@ def create_feature(
     )
     db.add(feat)
     db.flush()
+    if file_owner_id is not None:
+        db.add(PrdFile(feature_id=feat.id, owner_id=file_owner_id, archive_id=archive_id))
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            existing = archive_id and db.query(PrdFile).filter_by(archive_id=archive_id).first()
+            if not existing:
+                raise
+            return get_feature_detail(db, library_id, existing.feature_id)
+        if archive_id is not None:
+            current_prd = feature_prd.copy_archive_body(db, feat, doc, actor, now)
+    feature_prd.set_body(db, feat, current_prd or "", actor, now)
     if doc_ids:
         valid_ids = {
             doc_id
@@ -345,7 +396,7 @@ def create_feature(
                 ))
     record(db, actor, "新建功能点PRD", f"{feat.product}/{feat.module_name or '-'}/{feat.name}", f"#{feat.id}")
     db.commit()
-    return get_feature_detail(db, library_id, feat.id)
+    return get_feature_detail(db, library_id, feat.id, author_only=author_only)
 
 
 def _doc_card(doc: ArchiveDocument, link: FeatureSpecDocument | None = None) -> dict:
@@ -372,10 +423,15 @@ def _doc_card(doc: ArchiveDocument, link: FeatureSpecDocument | None = None) -> 
     }
 
 
-def get_feature_detail(db: Session, library_id: int, feature_id: int) -> dict:
+def get_feature_detail(db: Session, library_id: int, feature_id: int, *, author_only=False) -> dict:
     feat = db.query(FeatureSpec).filter_by(library_id=library_id, id=feature_id).first()
     if not feat:
         raise HTTPException(404, "找不到该功能点")
+
+    designs = feature_prd.designs(db, library_id, feature_id, feat.current_prd)
+    if author_only:
+        return {**_brief(feat), "designs": designs, "is_file": True, "current_prd": feat.current_prd, "clarification_notes": feat.clarification_notes,
+                "docs": [], "suggested_docs": [], "cases": [], "stories": []}
 
     # 1. Bound archive documents
     bound_rows = (
@@ -453,7 +509,25 @@ def get_feature_detail(db: Session, library_id: int, feature_id: int) -> dict:
         req_query = req_query.filter(UserRequirement.product.ilike(f"%{feat.product}%"))
     else:
         req_query = req_query.filter(UserRequirement.external == "__none__")
-    for ur in req_query.order_by(desc(UserRequirement.opened_date), desc(UserRequirement.external)).limit(25).all():
+    keyword_matches = req_query.order_by(desc(UserRequirement.opened_date), desc(UserRequirement.external)).limit(25).all()
+    # Same design means a matching file AND node, not the same title, page or product.
+    # This is a discovery hint, never a delivery approval or a cross-library binding.
+    design_matches = []
+    if designs:
+        targets = {d["source_url"] for d in designs}
+        possible = (db.query(UserRequirement)
+                    .options(defer(UserRequirement.description), defer(UserRequirement.acceptance))
+                    .filter(UserRequirement.library_id == library_id,
+                            UserRequirement.external_links.cast(Text).ilike("%figma.com/%")))
+        for req in possible:
+            for link in (req.external_links or {}).get("figma") or []:
+                try:
+                    if isinstance(link, str) and figma.canonical_figma_url(link) in targets:
+                        design_matches.append(req)
+                        break
+                except SourceError:
+                    continue
+    for ur in keyword_matches + design_matches:
         story_map[ur.external] = {
             "external": ur.external,
             "title": ur.title,
@@ -463,9 +537,10 @@ def get_feature_detail(db: Session, library_id: int, feature_id: int) -> dict:
             "status": ur.status,
             "opened_date": ur.opened_date or "",
             "url": ur.url,
-            "source": "keyword" if ur.external not in story_map else "doc_link",
+            "source": "figma" if ur in design_matches else ("doc_link" if ur.external in story_map else "keyword"),
         }
-    stories = sorted(story_map.values(), key=lambda x: (x["opened_date"], x["external"]), reverse=True)[:30]
+    stories = sorted(story_map.values(), key=lambda x: (x["source"] != "keyword", x["opened_date"], x["external"]),
+                     reverse=True)[:30]
 
     # 4. Related test cases from Case Library
     case_query = db.query(TestCase).filter(
@@ -506,6 +581,7 @@ def get_feature_detail(db: Session, library_id: int, feature_id: int) -> dict:
                 "folder": src.folder,
                 "status": src.status,
                 "revision": src.revision,
+                "content_current": feature_prd.matches_publication(feat, src),
                 "parts": src.parts,
                 "allow_ai": src.allow_ai,
                 "allow_product": src.allow_product,
@@ -513,7 +589,9 @@ def get_feature_detail(db: Session, library_id: int, feature_id: int) -> dict:
 
     return {
         **_brief(feat, len(docs)),
+        "is_file": db.get(PrdFile, feat.id) is not None,
         "current_prd": feat.current_prd or "",
+        "designs": designs,
         "clarification_notes": feat.clarification_notes or "",
         "promoted_source": promoted_source,
         "docs": docs,
@@ -539,10 +617,10 @@ def update_feature(
     summary: str | None = None,
     current_prd: str | None = None,
     clarification_notes: str | None = None,
+    expected_updated_at: datetime | None = None,
+    author_only: bool = False,
 ) -> dict:
-    feat = db.query(FeatureSpec).filter_by(library_id=library_id, id=feature_id).first()
-    if not feat:
-        raise HTTPException(404, "找不到该功能点")
+    feat = feature_prd.feature(db, library_id, feature_id, lock=True, expected_updated_at=expected_updated_at)
     if status is not None:
         if status not in FEATURE_STATUSES:
             raise HTTPException(422, "不支持的功能点状态")
@@ -561,21 +639,25 @@ def update_feature(
         feat.version = version.strip()[:64]
     if summary is not None:
         feat.summary = summary.strip()[:500]
+    now = _utc_now()
     if current_prd is not None:
-        feat.current_prd = current_prd.replace("\x00", "")
+        feature_prd.set_body(db, feat, current_prd, actor, now)
     if clarification_notes is not None:
         feat.clarification_notes = clarification_notes.replace("\x00", "")
     feat.updated_by = actor
-    feat.updated_at = _utc_now()
+    feat.updated_at = now
     record(db, actor, "更新功能点PRD", f"#{feat.id} · {feat.product}/{feat.name}", f"状态={FEATURE_STATUS_LABELS.get(feat.status, feat.status)}")
     db.commit()
-    return get_feature_detail(db, library_id, feat.id)
+    return get_feature_detail(db, library_id, feat.id, author_only=author_only)
 
 
-def delete_feature(db: Session, *, library_id: int, feature_id: int, actor: str) -> dict:
-    feat = db.query(FeatureSpec).filter_by(library_id=library_id, id=feature_id).first()
-    if not feat:
-        raise HTTPException(404, "找不到该功能点")
+def delete_feature(db: Session, *, library_id: int, feature_id: int, actor: str,
+                   expected_updated_at: datetime | None = None) -> dict:
+    from .delivery_review import ReviewDocument
+
+    feat = feature_prd.feature(db, library_id, feature_id, lock=True, expected_updated_at=expected_updated_at)
+    if db.query(ReviewDocument.review_id).filter_by(feature_id=feature_id).first():
+        raise HTTPException(409, "该 PRD 已被研发评审引用，请保留文档及其历史版本")
     label = f"#{feat.id} · {feat.product}/{feat.name}"
     db.delete(feat)
     record(db, actor, "删除功能点PRD", label, "已移除功能点及其文档关联")
@@ -592,10 +674,9 @@ def bind_docs(
     relation: str = "reference",
     note: str = "",
     actor: str = "admin",
+    expected_updated_at: datetime | None = None,
 ) -> dict:
-    feat = db.query(FeatureSpec).filter_by(library_id=library_id, id=feature_id).first()
-    if not feat:
-        raise HTTPException(404, "找不到该功能点")
+    feat = feature_prd.feature(db, library_id, feature_id, lock=True, expected_updated_at=expected_updated_at)
     if relation not in DOC_RELATIONS:
         raise HTTPException(422, "不支持的文档关联类型")
     valid = {
@@ -627,10 +708,9 @@ def bind_docs(
     return get_feature_detail(db, library_id, feat.id)
 
 
-def unbind_doc(db: Session, *, library_id: int, feature_id: int, doc_id: int, actor: str) -> dict:
-    feat = db.query(FeatureSpec).filter_by(library_id=library_id, id=feature_id).first()
-    if not feat:
-        raise HTTPException(404, "找不到该功能点")
+def unbind_doc(db: Session, *, library_id: int, feature_id: int, doc_id: int, actor: str,
+               expected_updated_at: datetime | None = None) -> dict:
+    feat = feature_prd.feature(db, library_id, feature_id, lock=True, expected_updated_at=expected_updated_at)
     link = db.get(FeatureSpecDocument, (feat.id, doc_id))
     if link:
         db.delete(link)
@@ -728,7 +808,7 @@ def synthesize_prd(
     if instruction.strip():
         user_prompt += f"\n用户补充要求：{instruction.strip()}\n"
     if (feat.current_prd or "").strip():
-        user_prompt += f"\n当前已有现行口径供参考增量更新：\n{feat.current_prd[:3000]}\n"
+        user_prompt += f"\n当前已有现行口径供参考增量更新：\n{feature_prd.for_ai(feat.current_prd)[:3000]}\n"
     user_prompt += "\n" + "\n\n".join(blocks)
 
     record(db, actor, "AI合成功能点现行PRD", f"#{feat.id} · {feat.name}", f"基于 {len(docs)} 篇文档")
@@ -772,6 +852,7 @@ def promote_feature(
     allow_ai: bool = True,
     allow_product: bool = False,
     team_confirmed: bool = False,
+    expected_updated_at: datetime | None = None,
 ) -> dict:
     """将功能点已澄清的现行 PRD 同步至顶层权威企业知识库（进入向量库供小卡与产品助手查证）。"""
     if not team_confirmed:
@@ -780,9 +861,7 @@ def promote_feature(
         raise HTTPException(422, "产品助手引用需同时允许模型使用")
     if not (folder or "").strip():
         raise HTTPException(422, "请填写权威知识库目录名称")
-    feat = db.query(FeatureSpec).filter_by(library_id=library_id, id=feature_id).first()
-    if not feat:
-        raise HTTPException(404, "找不到该功能点")
+    feat = feature_prd.feature(db, library_id, feature_id, lock=True, expected_updated_at=expected_updated_at)
     if feat.status == "deprecated":
         raise HTTPException(409, "已废弃功能点不能同步至权威知识库")
     if not (feat.current_prd or "").strip():
@@ -822,11 +901,7 @@ def promote_feature(
         source.allow_product = allow_product
 
     source.space_id = bind_space(db, library_id).id
-    full_title = f"{feat.product} · {feat.module_name + ' · ' if feat.module_name else ''}{feat.name}"
-    body = feat.current_prd.strip()
-    if (feat.clarification_notes or "").strip():
-        body += f"\n\n## 澄清备注与例外\n\n{feat.clarification_notes.strip()}"
-
+    full_title, body = feature_prd.publication(feat)
     result = ek.promote_text(db, source, full_title, body, actor)
     feat.status = "verified"
     feat.promoted_source_id = source.id
@@ -876,6 +951,7 @@ def ensure_scope_feature(
     existing = (
         db.query(FeatureSpec)
         .filter_by(library_id=library_id, product=canon_prod, module_name=clean_mod)
+        .filter(~FeatureSpec.id.in_(db.query(PrdFile.feature_id)))
         .order_by(FeatureSpec.id)
         .all()
     )

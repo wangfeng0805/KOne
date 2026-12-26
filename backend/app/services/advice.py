@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..domain.text_rules import NUMBER_RE as _NUMBER, UUID_RE as _UUID, extract_numbers as _numbers
 from ..models import TestCase
-from . import cases
+from . import cases, expectations
 from .modules import module_paths
 
 
@@ -90,6 +90,16 @@ def _matches_intent(query, candidate):
     return "筛选" in a and signature(a) == signature(b)
 
 
+def _step_rules(steps):
+    """Ignore rule order and transient step IDs, keep scope, position and exact outcome."""
+    return {
+        (i, *expectations.context(r.get("customer", ""), r.get("project", ""), r.get("environment", ""))):
+            r["expected"].strip()
+        for i, step in enumerate(steps)
+        for r in step.get("expected_overrides") or []
+    }
+
+
 def comparison(data: dict, other: dict, semantic=0.0):
     """Return a rank, action and human-readable difference, or no candidate."""
     title, old = norm(data["title"]), norm(other["title"])
@@ -118,12 +128,23 @@ def comparison(data: dict, other: dict, semantic=0.0):
         differences.append("业务编号不同")
     if pre and context and pre != context and not aligned:
         differences.append("前置条件不同")
+    steps = other.get("steps") or []
+    incoming = data.get("steps") or []
+    requested = set(data.get("environments") or [])
+    available = set(other.get("environments") or [])
+    if available and requested and requested.isdisjoint(available):
+        differences.append("适用环境不同")
     if differences:
         return score - 1, "新增", "、".join(differences) + "，仅供参考"
-    steps = other.get("steps") or []
+    # A universal candidate can cover an explicit target, but not vice versa.
+    if available and (not requested or not requested.issubset(available)):
+        differences.append("适用环境未完全覆盖")
+    if _step_rules(incoming) != _step_rules(steps):
+        differences.append("步骤定制预期不同")
+    if differences:
+        return score, "待确认", "、".join(differences) + "，请核对适用范围与规则"
     if not steps or not all(norm(s.get("step")) and norm(s.get("expected")) for s in steps):
         return score, "补充", "历史步骤或预期缺失"
-    incoming = data.get("steps") or []
     if incoming:
         diff = [
             label
@@ -195,6 +216,7 @@ def compare(
                 "title",
                 "precondition",
                 "steps",
+                "environments",
                 "version",
                 "bug_ids",
             )
@@ -263,7 +285,7 @@ class ImportCheck:
         )
         needed = [-k for k in keys if k < 0 and k not in self.records]
         if needed:
-            cols = ("id", "title", "product", "module_name", "version", "precondition", "steps", "projects")
+            cols = ("id", "title", "product", "module_name", "version", "precondition", "steps", "projects", "environments")
             for i in range(0, len(needed), 500):
                 query = self.db.query(*(getattr(TestCase, col) for col in cols))
                 for record in query.filter(TestCase.id.in_(needed[i : i + 500])):

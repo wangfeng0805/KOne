@@ -21,6 +21,7 @@ from ..domain.product_catalog import (
     infer_doc_classification,
     infer_modules_for_doc,
 )
+from ..models.knowledge import PrdFile
 from ..models import ArchiveDocument, FeatureSpec, FeatureSpecDocument, Module
 from .audit import record
 
@@ -281,7 +282,8 @@ def extract_features_from_archive(
     # - Any 1-doc cluster from 2025/2026 (doc_updated_at >= 2025-01-01) in Antank产品文档 / 飞书关联文档
     existing_specs = {
         (f.product, f.name): f
-        for f in db.query(FeatureSpec).filter_by(library_id=library_id).all()
+        for f in db.query(FeatureSpec).filter_by(library_id=library_id)
+        .filter(~FeatureSpec.id.in_(db.query(PrdFile.feature_id))).all()
     }
     existing_links = {
         (l.feature_id, l.archive_doc_id)

@@ -38,7 +38,7 @@
 .og-list button[aria-current] { font-weight:650; color:#194bb9; background:#e3edff; }
 .og-reader { padding:clamp(22px,2.5vw,46px); font-size:15px; line-height:1.8; color:#314765; }
 .og-kicker,.og-source-label { color:var(--og-blue); font-size:13px; font-weight:600; }
-.og-reader h3 { font-size:clamp(23px,2vw,32px); color:var(--og-ink); line-height:1.4; margin:6px 0 12px; }
+.og-reader h3 { font-size:clamp(23px,2vw,32px); color:var(--og-ink); line-height:1.4; margin:6px 0 12px; text-wrap:balance; }
 .og-summary { color:var(--og-muted); padding-bottom:21px; border-bottom:1px solid var(--og-line); }
 .og-reader section { margin-top:22px; }
 .og-dialog h4 { font-size:16px; color:var(--og-ink); margin-bottom:10px; }
@@ -59,6 +59,12 @@
 .og-response .og-example { display:block; text-align:left; background:white; color:var(--og-blue); border:1px solid #d4e1f6; margin-top:10px; padding:6px 11px; }
 .og-response .og-example:hover { border-color:#87a9f5; }
 .og-response .og-question { padding:9px 13px; background:#dfeaff; color:var(--og-ink); border-radius:12px 12px 2px 12px; max-width:90%; width:fit-content; margin:0 0 14px auto; }
+.og-impact a { display:block; background:var(--og-blue); color:white; font-weight:600; text-align:center; border-radius:8px; padding:9px; margin:8px 0; text-decoration:none; }
+.og-impact a:hover { text-decoration:underline; }
+.og-impact ol { padding:0; margin:0; list-style:none; }
+.og-impact li { padding:12px 0; border-bottom:1px solid #dbe5f3; overflow-wrap:anywhere; }
+.og-impact strong { display:block; color:var(--og-ink); margin:3px 0; }
+.og-impact small { font-size:12px; font-variant-numeric:tabular-nums; }
 .og-question,.og-answer { white-space:pre-wrap; }
 .og-answer { color:var(--og-ink); padding:7px 0 12px; line-height:1.8; }
 .og-sources { padding-top:10px; border-top:1px solid #dae4f3; }
@@ -98,4 +104,26 @@
   .og-search input,.og-input textarea { font-size:16px; }
   .og-reader { padding:18px; }
   .og-assistant { padding:10px 0; }
+}
+
+/* Common questions share the manual's chapter navigation and reading pane. */
+.og-dialog .og-faq-toggle { background:#edf3ff; color:#174dbb; white-space:nowrap; }
+.og-faq-toggle span,.og-count { display:inline-block; min-width:21px; padding:0 6px; border-radius:12px; font-size:12px; text-align:center; background:#e2ecff; color:#1d50b9; }
+.og-dialog .og-faq-toggle[aria-pressed=true] { background:var(--og-blue); color:white; }
+.og-faq-toggle[aria-pressed=true] span { background:#ffffff30; color:white; }
+.og-list details button { display:flex; align-items:baseline; justify-content:space-between; gap:6px; }
+.og-count { flex:none; }
+.og-index-title { padding:7px 6px 0; font-weight:650; }
+.og-chapter-title,.og-faq-tools { display:flex; justify-content:space-between; gap:5px; align-items:center; flex-wrap:wrap; }
+.og-faq-tools { font-size:14px; color:var(--og-muted); margin-bottom:12px; }
+.og-faq-entry { border-top:1px solid var(--og-line); }
+.og-faq-entry button { display:flex; align-items:center; justify-content:space-between; width:100%; text-align:left; padding:14px 4px; gap:12px; color:var(--og-ink); font-weight:600; }
+.og-faq-entry button:hover,.og-faq-entry button[aria-expanded=true] { color:var(--og-blue); }
+.og-faq-entry button[aria-expanded=true] svg { transform:rotate(180deg); }
+.og-faq-answer { padding:14px 18px; background:#f3f7ff; border-radius:10px; margin-bottom:16px; }
+.og-faq-answer p+p { margin-top:10px; }
+.og-response .og-sample-title { margin-top:24px; font-size:14px; }
+.og-dialog .og-all-chapters { margin-top:16px; }
+@media (min-width:1021px) {
+  .og-dialog .og-all-chapters { display:none; }
 }

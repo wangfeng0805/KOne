@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/static/enterprise.css">
 <link rel="stylesheet" href="/static/archive-knowledge.css">
 <link rel="stylesheet" href="/static/feature-specs.css">
+<link rel="stylesheet" href="/static/prd-editor.css">
 <link rel="stylesheet" href="/static/matrix.css">
 <link rel="stylesheet" href="/static/client-excel.css">
 <link rel="stylesheet" href="/static/testing-governance.css">
@@ -34,10 +35,11 @@
   </div>
 
   <el-container v-else class="layout">
+    <case-file-viewer ref="fileViewer" :token="token"></case-file-viewer>
     <el-header class="topbar">
       <div class="brand"><span class="brand-badge">K</span><span>KASI ONE<span class="brand-subtitle"> · <strong>AI NATIVE</strong> WORKSPACE</span></span></div>
       <nav class="workspace-nav" aria-label="工作区">
-        <button v-for="(label,id) in {work:'工作台',links:'需求中心',knowledge:'企业知识中心',manage:'平台管理'}"
+        <button v-for="(label,id) in {work:'工作台',links:'需求中心',delivery:'研发管理',knowledge:'企业知识中心',manage:'平台管理'}"
           :class="{current:area===id}" :aria-current="area===id?'page':null" @click="navigate(id)">{{label}}</button>
       </nav>
       <el-button v-if="uiStyle==='ai' && canQA && !(area==='work' && (inHub || (workspace==='analysis' && !matrixMode)))" link type="primary" @click="enterQA('analysis')">返回 AI 对话</el-button>
@@ -64,16 +66,19 @@
           <el-dropdown-item v-if="user.role==='admin'" command="newUser">新建用户</el-dropdown-item>
           <el-dropdown-item v-if="user.role==='admin'" command="staff">角色管理</el-dropdown-item>
           <el-dropdown-item v-if="user.role==='admin'" command="support">意见管理</el-dropdown-item>
+          <el-dropdown-item command="memories">我的记忆</el-dropdown-item>
           <el-dropdown-item command="metrics">AI 调用与反馈</el-dropdown-item>
           <el-dropdown-item v-if="canQA" command="logs">操作日志</el-dropdown-item>
           <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
         </el-dropdown-menu></template>
       </el-dropdown>
     </el-header>
-    <operation-guide v-if="guideOpen" :api="api" :mode="modelMode" :show-mode="user.role==='admin'" @close="guideOpen=false"></operation-guide>
+    <delivery-hub v-if="area==='delivery'" :key="'rd'+user.id" ref="deliveryRef" :status-labels="statusLabels" @open-job="openDeliveryJob" :api="api" :library-id="libraryId" :prd-author="user.jobs?.includes('PM')" @asset="jumpToProductAsset" @plan="jumpToPlan"></delivery-hub>
+    <operation-guide v-if="guideOpen" :job-id="canQA && !inHub && area==='work' && workspace==='analysis' ? jobId : ''" :api="api" :mode="modelMode" :show-mode="user.role==='admin'" @close="guideOpen=false"></operation-guide>
     <support-center v-if="supportSection" :key="user.id" :api="api" :initial="supportSection"
         :jobs="supportJobs" :current-job-id="area==='work' && !inHub && workspace==='analysis' ? jobId : null"
         :admin="user.role==='admin'" @close="supportSection=''"></support-center>
+    <user-memory-drawer v-if="memoryOpen" :key="'mem'+user.id" :api="api" @close="memoryOpen=false"></user-memory-drawer>
 
     <xiaoka-launcher v-if="canQA" :key="user.id ?? user.username" :account="user.id ?? user.username"
         v-show="area!=='work' || inHub || workspace!=='analysis' || matrixMode"
@@ -88,18 +93,13 @@
         <h1>今天，你想完成什么？</h1>
         <p class="muted">直接描述目标，我会在你的权限范围内协助处理。</p>
       </div>
-      <div class="ai-native-conversation" aria-live="polite"><article v-for="(turn,i) in aiHome.turns" :key="i" :class="turn.role"><strong>{{turn.role==='user'?'你':'产品数字员工'}}</strong><p style="white-space:pre-wrap">{{turn.text}}</p><small v-for="source in turn.sources" :key="source.id">{{source.title}} </small></article></div>
-      <form @submit.prevent="submitAiHome" class="ai-native-composer">
-        <el-input v-model="aiHome.input" @keydown.enter="$enter($event, submitAiHome)" enterkeyhint="send" @input="aiHome.error=''" type="textarea" :autosize="{minRows:2,maxRows:8}" placeholder="例如：分析禅道需求 #4482，生成测试用例；或查询产品业务规则" :disabled="aiHome.busy"/>
-        <div class="ai-start-row">
-          <span class="muted"><template v-if="canQA">输入禅道需求编号或链接，选择自己测试或委派给小卡。</template>Enter 开始处理，Shift + Enter 换行。</span>
-          <el-button native-type="submit" type="primary" :loading="aiHome.busy" :disabled="!aiHome.input.trim() || !aiCapabilities.length">开始处理 ↗</el-button>
-        </div>
-      </form>
+      <home-desk ref="homeDesk" :key="user.id" :api="api" :state="aiHome" :can-qa="canQA" :capabilities="aiCapabilities"
+        :jobs="jobs" :load-jobs="loadJobs" :submit-text="submitAiHome" :confirm-write="confirmWrite"
+        @import="openImport" @resume="openReportTask" @cases="enterQA('cases')"></home-desk>
       <el-alert v-if="aiHome.error && !aiHome.optionsOpen" :title="aiHome.error" type="error"/>
       <p v-if="!aiCapabilities.length">当前角色尚无已开放的对话能力，请联系管理员。</p>
       <div class="ai-native-shortcuts"><el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button><el-button @click="navigate('links')">需求池</el-button><el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button><el-button v-if="canQA" @click="enterQA('plans')">测试计划</el-button><el-button v-if="canQA" @click="enterQA('reviews')">用例评审</el-button><el-button v-if="canQA" @click="enterQA('matrix')">测试点覆盖矩阵</el-button><el-button @click="navigate('knowledge')">知识库</el-button></div>
-      <work-report :user="user" v-if="aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
+      <work-report @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" :patrol-only="!aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </main>
     <el-dialog v-model="aiHome.optionsOpen" class="assign-story" width="min(94vw,580px)" append-to-body
       :title="aiHome.step==='assign'?'确认委派给小卡':aiHome.step==='bug'?'确认缺陷来源':'这次测试由谁来做？'"
@@ -156,16 +156,57 @@
         </div>
       </template>
     </el-dialog>
-    <agent-hub :jobs="jobs" :labels="statusLabels" :busy="busy" @refresh="loadJobs" @resume="goJob" ref="hub" v-show="area==='work' && inHub && uiStyle==='traditional'" v-if="user.agents" :key="user.id" :api="api" :user="user"
-      @workspace="enterQA" @navigate="navigate">
-      <work-report :user="user" v-if="uiStyle==='traditional' && area==='work' && inHub && aiCapabilities.length" :api="api" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
+    <agent-hub :patrol="patrolItems" @patrol="openPatrol" :jobs="jobs" :labels="statusLabels" :busy="busy" @refresh="loadJobs" @resume="goJob" ref="hub" v-show="area==='work' && inHub && uiStyle==='traditional'" v-if="user.agents" :key="user.id" :api="api" :user="user"
+      @workspace="enterQA" @navigate="navigate" v-slot="{inRole}">
+      <work-report @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" v-if="uiStyle==='traditional' && area==='work' && inHub" :patrol-only="inRole || !aiCapabilities.length" :api="api" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </agent-hub>
     <platform-panel ref="control" v-if="user.agents && area==='manage'" :api="api" :user="user" :key="'manage'+user.id" @logs="openLogs">
+      <template #prd-templates>
+        <prd-templates :api="api" can-manage manage-only menu></prd-templates>
+      </template>
       <template #model>
         <model-mode-picker v-if="user.role==='admin'" :api="api" :mode="modelMode" :platform="platformMode" :preference="personalMode" @select="setModelMode"></model-mode-picker>
       </template>
     </platform-panel>
     <platform-panel v-if="user.agents && area==='links'" :requirements="true" :job-busy="busy || employeeLocked" @resume="goJob" :api="api" :user="user" :cases="cases" :library-id="libraryId" :key="'links'+user.id" @home="goHome" @view-case="openCase"></platform-panel>
+    <el-dialog v-model="featureState.createOpen" :title="featureState.form.archive_id ? '编辑为 PRD' : '新建 PRD'" width="min(94vw, 520px)" append-to-body>
+      <p v-if="featureState.form.archive_id" class="ek-muted">从归档正文创建可编辑的副本，保留原文。再次打开将继续编辑同一份 PRD。</p>
+      <el-form label-position="top">
+        <div class="ek-fields ek-meta">
+          <el-form-item label="所属产品" required>
+            <el-select v-model="featureState.form.product" filterable aria-label="所属产品"
+              :disabled="!featureState.options" :placeholder="featureState.options ? '搜索或选择产品' : '正在加载产品目录'"
+              @change="featureState.form.module_name=''">
+              <template v-for="(names, group) in featureState.options?.product_groups" :key="group">
+                <el-option-group v-if="names.length" :label="group">
+                  <el-option v-for="name in names" :key="name" :label="name" :value="name"/>
+                </el-option-group>
+              </template>
+            </el-select>
+          </el-form-item>
+          <el-form-item label="所属模块">
+            <el-select v-model="featureState.form.module_name" filterable clearable value-on-clear="" aria-label="所属模块"
+              :disabled="!prdModules.length" :placeholder="!featureState.form.product ? '请先选择产品' : prdModules.length ? '搜索或选择模块（选填）' : '该产品暂无模块'">
+              <el-option v-for="name in prdModules" :key="name" :label="name" :value="name"/>
+            </el-select>
+          </el-form-item>
+        </div>
+        <el-alert v-if="featureState.optionsError" type="error" :closable="false" :title="featureState.optionsError"/>
+        <el-form-item v-if="featureState.createOpen && !featureState.form.archive_id" label="文档模板">
+          <prd-templates creating :api="api" v-model="featureState.form.template_id"></prd-templates>
+        </el-form-item>
+        <el-form-item label="文档标题" required><el-input v-model="featureState.form.name" maxlength="256" placeholder="如：渠道分销 / 次卡转赠"/></el-form-item>
+        <div class="ek-fields ek-meta">
+          <el-form-item label="适用项目"><el-input v-model="featureState.form.project" maxlength="128" placeholder="留空为标准产品"/></el-form-item>
+          <el-form-item label="当前版本"><el-input v-model="featureState.form.version" maxlength="64" placeholder="如：V2.5"/></el-form-item>
+        </div>
+        <el-form-item label="一句话定位"><el-input v-model="featureState.form.summary" maxlength="500" placeholder="简要说明文档范围"/></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="featureState.createOpen=false">取消</el-button>
+        <el-button type="primary" :loading="featureState.creating" :disabled="!featureState.options || (!featureState.form.archive_id && featureState.form.template_id===null)" @click="submitCreateFeature">创建并编辑</el-button>
+      </template>
+    </el-dialog>
     <section v-if="area==='knowledge' && !canQA" class="ks-layout">
       <split-pane name="knowledge">
         <nav class="ks-menu" aria-label="知识分类">
@@ -175,10 +216,21 @@
         </nav>
       </split-pane>
       <main class="ka-page">
-      <div><h1>企业知识中心</h1>
+      <div class="knowledge-inner" :class="{'pd-workspace':featureState.id}">
+      <feature-workspace v-if="featureState.id && user.jobs?.includes('PM')" :key="libraryId + ':' + featureState.id"
+        :drafts="featureDrafts" author-only :api="api" :library-id="libraryId" :feature-id="featureState.id"
+        @back="clearFeatureSelection" @create-feature="openCreateFeature"></feature-workspace>
+      <template v-else>
+      <h1>企业知识中心</h1>
+      <div v-if="featureState.scope?.product && user.jobs?.includes('PM')" class="rd-bar">
+        <strong>{{featureState.scope.product}}</strong>
+        <el-button link type="primary" @click="clearFeatureSelection">查看我的全部 PRD</el-button>
+      </div>
+      <prd-files v-if="user.jobs?.includes('PM')" :api="api" :library-id="libraryId" :product="featureState.scope?.product" author-only
+        @create="openCreateFeature" @edit="featureState.id=$event"></prd-files>
       <template v-if="user.agents?.product"><p>当前角色可以通过产品 Agent 查询已授权资料。</p>
       <el-button type="primary" @click="area='work';inHub=true;hub.pick('product')">打开产品知识问答</el-button></template>
-      <p v-else>当前角色没有知识检索权限。请联系管理员确认角色。</p></div></main>
+      <p v-else>当前角色没有知识检索权限。请联系管理员确认角色。</p></template></div></main>
     </section>
     <div class="ks-layout" v-if="canQA" v-show="!inHub && (area==='work'||area==='knowledge')">
       <split-pane :name="area==='work'?'qa':'knowledge'">
@@ -316,8 +368,8 @@
         <!-- 操作与筛选栏 -->
         <div class="toolbar">
           <el-button :type="showFilters ? 'primary' : 'default'" plain @click="showFilters=!showFilters">{{ showFilters ? '收起筛选' : '筛选条件' }}</el-button>
-          <el-button @click="importOpen = true">导入Excel</el-button>
-          <el-button :disabled="loading" @click="exportCases()">
+          <el-button @click="openImport()">智能导入</el-button>
+          <el-button :disabled="loading" @click="exportCases()" title="标准 Excel 包含所有定制预期，交付客户请使用客户模板">
             {{ selected.length ? `导出已选 (${selected.length})` : (inSearchMode ? `导出搜索结果 (${total})` : '导出Excel') }}
           </el-button>
           <client-excel :api="api" :export-cases="exportCases" :loading="loading"
@@ -374,6 +426,10 @@
             <el-option value="*" label="标准通用" />
             <el-option v-if="!filters.customer" value="?" label="待归类" />
             <el-option v-for="name in scopedProjects" :key="name" :value="name" :label="name" />
+          </el-select>
+          <el-select v-model="filters.environment" filterable allow-create default-first-option clearable
+                     placeholder="环境（含通用）" aria-label="筛选适用环境" style="width:154px" @change="reloadList">
+            <el-option v-for="name in scopeCatalog.environments" :key="name" :value="name" :label="name" />
           </el-select>
           <el-select v-model="filters.tags" multiple filterable clearable collapse-tags collapse-tags-tooltip
                      placeholder="标签（全部匹配）" aria-label="筛选标签" style="width:194px" @change="reloadList">
@@ -447,17 +503,18 @@
                       style="cursor:pointer" @click.stop="jumpToReview(row.review_badge.review_id)">
                   {{ row.review_badge.status_label }}
                 </span>
-                <span v-if="row.exec_summary?.plan_count" class="case-exec-pill"
+                <span v-if="row.exec_summary?.plan_count || row.exec_summary?.execution_count" class="case-exec-pill"
                       :title="'已被 ' + row.exec_summary.plan_count + ' 个测试计划引用，累计执行 ' + row.exec_summary.execution_count + ' 次'">
                   {{ row.exec_summary.plan_count }}计划·{{ row.exec_summary.execution_count }}次
                 </span>
                 <span v-if="row.image_count" class="att-pill" title="含图片">{{ row.image_count }}</span>
                 <span v-if="row.attachment_count > row.image_count" class="att-pill" title="含附件">📎 {{ row.attachment_count - row.image_count }}</span>
               </div>
-              <div v-if="row.projects?.length || row.tags?.length" class="muted"
+              <div v-if="row.projects?.length || row.tags?.length || row.environments?.length" class="muted"
                    style="margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
-                   :title="[...(row.projects||[]).map(projectLabel), ...(row.tags||[])].join(' · ')">
+                   :title="[...(row.projects||[]).map(projectLabel), ...(row.environments||[]), ...(row.tags||[])].join(' · ')">
                 {{ (row.projects||[]).map(projectLabel).join('、') || '待归类' }}
+                <span v-if="row.environments?.length"> · {{ row.environments.join('、') }}</span>
                 <span class="hit" style="margin-left:5px" v-for="tag in row.tags" :key="tag">{{ tag }}</span>
               </div>
               <div v-if="inSearchMode && row.snippet" class="row-snippet">{{ row.snippet }}</div>
@@ -501,23 +558,23 @@
       </el-main>
 
       <el-main v-if="workspace==='plans'" class="main" style="padding:0">
-        <test-plans-view ref="plansViewRef" :api="api" :library-id="libraryId" :tree="tree" :user="user"
+        <test-plans-view :token="token" ref="plansViewRef" :api="api" :library-id="libraryId" :tree="tree" :user="user"
                          @open-case="openCase" @changed="onGovernanceChanged"></test-plans-view>
       </el-main>
 
       <el-main v-if="workspace==='reviews'" class="main" style="padding:0">
-        <case-reviews-view ref="reviewsViewRef" :api="api" :library-id="libraryId" :tree="tree" :user="user"
+        <case-reviews-view :token="token" ref="reviewsViewRef" :api="api" :library-id="libraryId" :tree="tree" :user="user"
                            :initial-tab="reviewsInitialTab" @open-case="openCase" @changed="onGovernanceChanged"></case-reviews-view>
       </el-main>
 
       <el-main v-if="workspace==='knowledge'" class="knowledge" @paste="pickKnowledge($event.clipboardData?.files[0])"
                @dragover.prevent @drop.prevent="pickKnowledge($event.dataTransfer.files[0])">
-        <div class="knowledge-inner">
-          <div class="knowledge-head">
+        <div class="knowledge-inner" :class="{'pd-workspace':featureState.id}">
+          <div class="knowledge-head" v-if="!featureState.id">
             <h1>企业知识中心</h1>
             <span class="muted">统一检索历史文档归档、AI知识库规则、测试用例与附件</span>
           </div>
-          <div class="knowledge-form">
+          <div class="knowledge-form" v-if="!featureState.id">
             <div class="zt-row">
               <el-input ref="knowledgeInput" v-model="knowledge.q" clearable :disabled="knowledge.busy"
                         placeholder="输入关键词搜历史文档、产品规则、用例或附件（空格分隔多词），或粘贴截图"
@@ -542,15 +599,19 @@
               <el-tag v-if="knowledge.file" :closable="!knowledge.busy" @close="knowledge.file=null;knowledge.searched=false">{{ knowledge.file.name }}</el-tag>
             </div>
           </div>
-          <feature-workspace v-if="featureState.id || featureState.scope" :api="api" :library-id="libraryId"
+          <feature-workspace :key="libraryId + ':' + featureState.id" :drafts="featureDrafts" v-if="featureState.id || featureState.scope" :api="api" :library-id="libraryId"
               :can-manage="user.role==='admin'" :feature-id="featureState.id" :scope="featureState.scope" :token="token"
-              @back="clearFeatureSelection"
+              @back="featureState.id ? (featureState.id=null) : clearFeatureSelection()"
               @select-feature="id => { featureState.id = id; featureState.scope = null; }"
               @changed="$refs.featureTreeRef?.reload?.(); $refs.archiveRef?.loadStats?.()"
               @open-doc="id => $refs.archiveRef?.openDetail?.(id)"
               @open-case="openCase"
               @promoted="$refs.enterpriseRef?.reload?.()"
               @create-feature="openCreateFeature"></feature-workspace>
+          <prd-files v-if="!featureState.id && ['all','document'].includes(knowledge.kind)"
+            :api="api" :library-id="libraryId" :in-scope="!!featureState.scope" :can-manage="user.role==='admin'"
+            :product="knowledge.product" :module-name="knowledge.module" :query="knowledge.q"
+            @loaded="featureState.files=$event" @create="openCreateFeature" @edit="featureState.id=$event"></prd-files>
           <div v-show="!featureState.id && !featureState.scope && ['all','document'].includes(knowledge.kind)">
             <enterprise-knowledge ref="enterpriseRef" :api="api" :library-id="libraryId" :query="knowledge.q"
                 :product="knowledge.product" :module-name="knowledge.module"
@@ -560,25 +621,7 @@
               :token="token" :product="knowledge.product" :module-name="knowledge.module" :query="knowledge.q" :searching="knowledge.busy"
               @promoted="$refs.enterpriseRef?.reload?.()"
               @feature-bound="$refs.featureTreeRef?.reload?.()"
-              @select-scope="onSelectFeatureScope"></archive-knowledge>
-          <el-dialog v-model="featureState.createOpen" title="新建功能点 PRD" width="min(94vw, 520px)" append-to-body>
-            <el-form label-position="top">
-              <div class="ek-fields ek-meta">
-                <el-form-item label="所属产品" required><el-input v-model="featureState.form.product" maxlength="128" placeholder="如：营销优惠系统 / 会员卡"/></el-form-item>
-                <el-form-item label="所属模块"><el-input v-model="featureState.form.module_name" maxlength="128" placeholder="如：渠道优惠管理 / 次卡"/></el-form-item>
-              </div>
-              <el-form-item label="功能点名称" required><el-input v-model="featureState.form.name" maxlength="256" placeholder="如：渠道分销 / 次卡转赠"/></el-form-item>
-              <div class="ek-fields ek-meta">
-                <el-form-item label="适用项目"><el-input v-model="featureState.form.project" maxlength="128" placeholder="留空为标准产品"/></el-form-item>
-                <el-form-item label="当前版本"><el-input v-model="featureState.form.version" maxlength="64" placeholder="如：V2.5"/></el-form-item>
-              </div>
-              <el-form-item label="一句话定位"><el-input v-model="featureState.form.summary" maxlength="500" placeholder="简要说明该功能点解决的业务问题"/></el-form-item>
-            </el-form>
-            <template #footer>
-              <el-button @click="featureState.createOpen=false">取消</el-button>
-              <el-button type="primary" :loading="featureState.creating" @click="submitCreateFeature">创建并进入澄清</el-button>
-            </template>
-          </el-dialog>
+              @edit-prd="editArchivePrd" @select-scope="onSelectFeatureScope"></archive-knowledge>
           <el-alert v-for="warning in knowledge.warnings" :key="warning" type="warning" :title="warning" :closable="false"/>
           <section v-if="knowledge.busy" aria-live="polite" class="quiet">正在比对用例与附件…</section>
           <section v-else-if="knowledge.searched" class="search-results">
@@ -939,7 +982,7 @@
                     <span class="src-type">{{ s.type_label }}</span>
                     <a v-if="s.url" class="src-title" :href="s.url" target="_blank" rel="noopener" :title="s.url">{{ s.title }}</a>
                     <span v-else class="src-title">{{ s.title }}</span>
-                    <span class="src-state">{{ s.scan_error ? '未完成' : s.status === 'ok' ? (s.files?.length && !s.chars ? '✓ 已获取附件清单' : '✓ ' + s.chars + ' 字') : (s.status === 'skipped' ? '已跳过' : '✗ 未读取') }}</span>
+                    <span class="src-state">{{ s.snapshot_missing ? '缺少快照' : s.scan_error ? '未完成' : s.status === 'ok' ? (s.files?.length && !s.chars ? '✓ 已获取附件清单' : '✓ ' + s.chars + ' 字') : (s.status === 'skipped' ? '已跳过' : '✗ 未读取') }}</span>
                     <span v-if="s.parents?.length > 1" class="muted" :title="s.parents.join('、')">{{ s.parents.length }} 个任务共用</span>
                     <span v-if="s.scan && s.chars" class="muted">自动读取 · {{ s.scan.blocks }} 段{{ s.scan.images ? ' · 含 '+s.scan.images+' 张图片（仅提取文字）' : '' }}</span>
                     <el-button v-if="s.source_type==='yuque' && s.status==='failed' && activeJob?.status==='tasks'" link
@@ -970,7 +1013,7 @@
                       <span class="src-icon">{{ srcIcon(s.source_type) }}</span>
                       <span class="src-type">{{ s.type_label }}</span>
                       <a v-if="s.url" class="src-title" :href="s.url" target="_blank" rel="noopener" :title="s.url">{{ s.title }}</a>
-                      <span class="src-state">{{ s.scan_error ? '未完成' : s.status === 'ok' ? (s.files?.length && !s.chars ? '✓ 已获取附件清单' : '✓ ' + s.chars + ' 字') : (s.status === 'skipped' ? '已跳过' : '✗ 未读取') }}</span>
+                      <span class="src-state">{{ s.snapshot_missing ? '缺少快照' : s.scan_error ? '未完成' : s.status === 'ok' ? (s.files?.length && !s.chars ? '✓ 已获取附件清单' : '✓ ' + s.chars + ' 字') : (s.status === 'skipped' ? '已跳过' : '✗ 未读取') }}</span>
                       <span v-if="s.parents?.length > 1" class="muted" :title="s.parents.join('、')">{{ s.parents.length }} 个任务共用</span>
                     <span v-if="s.scan && s.chars" class="muted">自动读取 · {{ s.scan.blocks }} 段{{ s.scan.images ? ' · 含 '+s.scan.images+' 张图片（仅提取文字）' : '' }}</span>
                     <el-button v-if="s.source_type==='yuque' && s.status==='failed' && activeJob?.status==='tasks'" link
@@ -1025,7 +1068,7 @@
               <section v-if="card.type==='zentao_story' && canSupplement" class="card material-review">
                 <h3>确认本次分析资料 · Story #{{ card.story.id }}</h3>
                 <p class="muted">请核对本次分析使用的需求、关联任务和文档。</p>
-                <div v-for="source in [...(card.sources||[]),...(card.taskSources||[])]" :key="source.url||source.title" style="margin:6px 0">{{source.title||source.url}} <el-tag size="small" :type="source.status==='ok' && !source.scan_error?'success':'warning'">{{source.scan_error || source.status!=='ok' ? '未读完整' : source.files?.length && !source.chars ? '已获取附件清单' : '已读取'}}</el-tag></div>
+                <div v-for="source in [...(card.sources||[]),...(card.taskSources||[])]" :key="source.url||source.title" style="margin:6px 0">{{source.title||source.url}} <el-tag size="small" :type="source.status==='ok' && !source.scan_error && !source.snapshot_missing?'success':'warning'">{{source.snapshot_missing ? '缺少快照' : source.scan_error || source.status!=='ok' ? '未读完整' : source.files?.length && !source.chars ? '已获取附件清单' : '已读取'}}</el-tag></div>
                 <div class="material-optional">补充资料 <span>选填</span></div>
                 <div class="ai-source-options" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">
                   <div><el-button :disabled="busy" @click="triggerChatUpload('prd')">补充需求资料</el-button><p class="muted">上传 PRD、原型或需求说明</p></div>
@@ -1072,7 +1115,8 @@
                 </div>
               </div>
 
-              <coverage-review v-if="card.type==='coverage'" :card="card" :busy="busy" :label="coverageLabel" :historical="card!==latestCoverage"
+              <coverage-review v-if="card.type==='coverage'" :review-matrix="assignment?.delivery && card===latestCoverage ? matrixRows : null"
+                :open-deferred="openGuideDeferred && card===latestCoverage" :card="card" :busy="busy" :label="coverageLabel" :historical="card!==latestCoverage"
                 @refresh="refreshMatrix" @refine="refineMatrix" @scenarios="(target,undo)=>refineMatrix(target,undo,'scenarios')"
                 @flows="(target,undo)=>refineMatrix(target,undo,'flows')" @risk="(target,undo)=>refineMatrix(target,undo,'risk')"
                 @impact="(target,undo)=>refineMatrix(target,undo,'impact')"
@@ -1384,6 +1428,13 @@
                 </el-select>
                 <span class="muted">可多选。输入“客户/项目”后回车新增。标准通用适用于所有项目。</span>
               </el-form-item></el-col>
+              <el-col :xs="24" :md="12"><el-form-item label="适用环境">
+                <el-select v-model="editing.environments" aria-label="适用环境" multiple filterable allow-create default-first-option clearable
+                           placeholder="不限环境" style="width:100%">
+                  <el-option v-for="name in scopeCatalog.environments" :key="name" :value="name" :label="name" />
+                </el-select>
+                <span class="muted">可多选，输入新环境后回车添加。留空适用于所有环境。</span>
+              </el-form-item></el-col>
               <el-col :xs="24" :md="12"><el-form-item label="标签">
                 <el-select v-model="editing.tags" multiple filterable allow-create default-first-option clearable
                            placeholder="选择标签或输入后回车" style="width:100%">
@@ -1405,6 +1456,8 @@
               <el-col :xs="24" :sm="12" :lg="6"><el-form-item label="状态">
                 <el-select v-model="editing.status" style="width:100%"><el-option v-for="(v,k) in meta.statuses" :key="k" :label="v" :value="k" /></el-select>
               </el-form-item></el-col>
+            </el-row>
+            <el-row :gutter="14">
               <el-col :span="24"><el-form-item label="适用阶段">
                 <el-select v-model="editingStages" multiple placeholder="可多选适用阶段" style="width:100%">
                   <el-option v-for="s in meta.stages" :key="s" :label="s" :value="s" />
@@ -1449,7 +1502,10 @@
 
             <!-- 7. 用例步骤 -->
             <el-form-item label="用例步骤">
-              <div class="step-hint">在步骤或预期中粘贴截图，保存后与该步骤关联。移除关联会保留原附件。</div>
+              <div class="expectation-bar">
+                <div class="step-hint">在步骤或预期中粘贴截图，保存后与该步骤关联。移除关联会保留原附件。</div>
+                <case-expectations ref="expectationEditor" :item="editing" :catalog="scopeCatalog" :filters="filters" :api="api"></case-expectations>
+              </div>
               <table class="steps-table">
                 <thead><tr><th width="42">#</th><th>步骤</th><th>预期结果</th><th width="145">操作</th></tr></thead>
                 <tbody>
@@ -1460,7 +1516,12 @@
                       <case-step-files :step="s" :files="editing.attachments" :token="token" :busy="uploadingCase"
                         @upload="triggerCaseUpload('auto',s)" @change="s.attachment_ids=$event" />
                     </td>
-                    <td><el-input v-model="s.expected" type="textarea" autosize /></td>
+                    <td>
+                      <el-input v-model="s.expected" type="textarea" autosize placeholder="标准预期" />
+                      <el-button v-if="canQA" link type="primary" size="small" @click="expectationEditor.edit(s,stepNo(i))">
+                        定制预期{{ s.expected_overrides.length ? ' ('+s.expected_overrides.length+')' : '' }}
+                      </el-button>
+                    </td>
                     <td class="step-ops">
                       <el-button link @click="editing.steps.splice(i+1, 0, editorStep({level:s.level}))" title="新增同级步骤">＋</el-button>
                       <el-button link @click="s.level = (s.level + 1) % 3" title="切换子级(1 / 1.1 / 1.1.1)">⇥</el-button>
@@ -1512,14 +1573,12 @@
                 <div class="upload-btns">
                   <el-button size="small" @click="triggerCaseUpload('image')">上传图片 / UI截图</el-button>
                   <el-button size="small" @click="triggerCaseUpload('attachment')">📎 上传附件</el-button>
-                  <span class="muted">支持粘贴截图，步骤关联的文件也会显示在这里</span>
+                  <span class="muted">支持粘贴截图。点文件名预览或下载，保存用例后再分享附件链接。</span>
                 </div>
                 <!-- 图片缩略图预览 -->
                 <div v-if="caseImages.length" class="img-grid">
                   <div v-for="img in caseImages" :key="img.id" class="img-card">
-                    <a :href="'/api/attachments/' + img.id + '/file?token=' + token" target="_blank">
-                      <img :src="'/api/attachments/' + img.id + '/file?token=' + token" :alt="img.filename" />
-                    </a>
+                    <case-file-image :file="img" :token="token"></case-file-image>
                     <div class="img-meta">
                       <span class="img-name" :title="img.filename">{{ img.filename }}</span>
                       <el-button link type="danger" size="small" @click="deleteAttachment(img)">✕</el-button>
@@ -1529,7 +1588,7 @@
                 <!-- 文档与普通附件列表 -->
                 <div class="att" v-for="a in caseDocs" :key="a.id">
                   <el-tag size="small" type="info">{{ kindText(a.kind, a.source_type) }}</el-tag>
-                  <a :href="'/api/attachments/' + a.id + '/file?token=' + token" target="_blank">{{ a.filename }}</a>
+                  <button type="button" class="step-file-name" @click="$refs.fileViewer.open(a.id)">{{ a.filename }}</button>
                   <span class="muted">{{ (a.size/1024).toFixed(0) }}KB</span>
                   <el-button link type="danger" @click="deleteAttachment(a)">删除</el-button>
                 </div>
@@ -1637,6 +1696,28 @@
                 </el-table-column>
               </el-table>
               <p v-else class="muted" style="margin:6px 0 0">暂未被任何测试计划引用。</p>
+              <details v-if="caseGov.logs.length" class="expectation-history">
+                <summary>执行历史与预期（最近 {{ caseGov.logs.length }} 条）</summary>
+                <details v-for="log in caseGov.logs" :key="log.id">
+                  <summary>
+                    {{ fmt(log.executed_at) }} · {{ log.plan_name }}{{ log.version ? ' · '+log.version : '' }}
+                    <span v-if="log.plan_removed">（计划已删除）</span><span v-else-if="log.reference_removed">（已移出计划）</span>
+                    · R{{ log.case_revision }} · {{ log.executed_by }} · {{ log.exec_status_label }}
+                  </summary>
+                  <template v-if="log.expectation_snapshot">
+                    <div class="muted">{{ [log.expectation_snapshot.project || log.expectation_snapshot.customer, log.expectation_snapshot.environment].filter(Boolean).join(' · ') || '未限定客户、项目或环境' }}</div>
+                    <ol>
+                      <li v-for="(s,i) in log.expectation_snapshot.steps" :key="i">
+                        <strong>{{ s.step }}</strong>
+                        <div v-if="s.matched_override" class="muted">标准预期　{{ s.standard_expected }}</div>
+                        <div>{{ s.matched_override ? '定制预期' : '标准预期' }}　{{ s.expected || '未填写' }}</div>
+                      </li>
+                    </ol>
+                  </template>
+                  <p v-else class="muted">此记录没有保存当时的预期。</p>
+                  <div v-if="log.actual_result">实际结果　{{ log.actual_result }}</div>
+                </details>
+              </details>
             </section>
           </div>
         </el-tab-pane>
@@ -1658,44 +1739,16 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="importOpen" title="导入用例（Excel / CSV）" width="min(94vw,860px)" @closed="importPreview=null">
-      <el-form label-width="100px" @submit.prevent>
-        <el-form-item label="数据来源">
-          <el-radio-group v-model="importForm.source">
-            <el-radio value="zentao">禅道导出（按用例编号去重）</el-radio>
-            <el-radio value="import">个人/线上文档 Excel</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="入库状态">
-          <el-radio-group v-model="importForm.status">
-            <el-radio value="active">正常</el-radio><el-radio value="draft">草稿（需评审）</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="默认路径"><el-input v-model="importForm.default_module" @keydown.enter="$enter($event, () => importFile && runImport(true))" placeholder="文件无模块列时使用，如 /会员卡/次卡" /></el-form-item>
-        <el-form-item label="文件">
-          <input type="file" accept=".xlsx,.csv" @change="e => importFile = e.target.files[0]" />
-          <div class="muted">支持适用项目（标准通用或客户/项目）与标签，多值用逗号分隔。客户也可单独列出，留空保留原分类。</div>
-          <div class="muted">识别列：用例编号、产品、模块、一级菜单、二级菜单（或所属模块）、用例名称、前置条件、步骤、预期、关键字、优先级、用例类型、适用阶段、版本、研发需求ID、PRD 文档、研发设计文档</div>
-        </el-form-item>
-      </el-form>
-      <div v-if="importPreview">
-        <el-alert :type="importPreview.errors.length ? 'warning' : 'success'" :closable="false"
-                  :title="importSummary" />
-        <details class="cr-warning quality-scroll" v-if="importPreview.warnings?.length">
-          <summary>查重与质量提醒 · 请核对 {{importPreview.warnings.length}} 行</summary>
-          <p v-for="w in importPreview.warnings" :key="w.row">第 {{w.row}} 行 · {{w.issues.join('。')}}</p>
-        </details>
-        <div v-for="e in importPreview.errors.slice(0,10)" :key="e" class="muted">{{ e }}</div>
+    <smart-import v-if="canQA && importOpen" :api="api" :confirm-write="confirmWrite" :file="importFile"
+        :library-id="libraryId" :module-id="moduleId" @close="closeImport" @done="finishImport">
+      <template #preview="{ importPreview }">
         <el-popover trigger="click" placement="bottom-end" :width="480"><template #reference><el-button size="small" style="margin-bottom:8px">自定义列</el-button></template><p>勾选显示字段，左右拖动调整顺序</p><div style="display:flex;flex-wrap:wrap;gap:8px"><div v-for="col in listLayouts.list3" :key="col.key" draggable="true" @dragstart="listDrag=col.key" @dragover.prevent @drop.prevent="listMove('list3',col.key)" style="border:1px solid #ddd;padding:6px;cursor:grab"><el-checkbox v-model="col.visible" @change="listSave">{{col.label}}</el-checkbox><el-button size="small" @click="freezeListColumns('list3',col.key,!isFreezeBoundary(listLayouts.list3,col.key))">{{ isFreezeBoundary(listLayouts.list3,col.key) ? '解冻' : '冻结至此列' }}</el-button><el-button size="small" @click="freezeListColumns('list3','',false)">取消冻结</el-button></div></div><el-button link @click="listReset('list3')">恢复默认</el-button></el-popover><el-table border @header-dragend="(width,old,column)=>saveColumnWidth('list3',width,column)" :data="importPreview.preview" size="small" max-height="300" style="margin-top:8px">
-          <template v-for="col in listVisible('list3')" :key="col.key"><el-table-column v-if="col.key==='0'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'module_path')" prop="module_path" label="归属菜单" :fixed="col.fixed || false" :width="col.width || 180" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='1'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'title')" prop="title" label="标题" :fixed="col.fixed || false" :width="col.width || 120" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='2'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'projects')" label="项目与标签" show-overflow-tooltip :fixed="col.fixed || false" :width="col.width || 160" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template>
+          <el-table-column label="处理" width="78"><template #default="{row}">{{ ({created:'新增',updated:'更新',skipped:'跳过'})[row.action] || '—' }}</template></el-table-column>
+          <template v-for="col in listVisible('list3')" :key="col.key"><el-table-column v-if="col.key==='0'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'module_path')" prop="module_path" label="归属菜单" :fixed="col.fixed || false" :width="col.width || 180" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='1'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'title')" prop="title" label="标题" :fixed="col.fixed || false" :min-width="col.width || 205" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column><el-table-column v-if="col.key==='2'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'projects')" label="项目与标签" show-overflow-tooltip :fixed="col.fixed || false" :width="col.width || 160" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template>
             <template #default="{row}">{{ [...(row.projects||[]).map(projectLabel),...(row.tags||[])].join(' · ') }}</template>
-          </el-table-column><el-table-column v-if="col.key==='3'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'steps')" label="步骤数" :fixed="col.fixed || false" :width="col.width || 70" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template><template #default="{row}">{{ row.steps.length }}</template></el-table-column><el-table-column v-if="col.key==='4'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'priority')" prop="priority" label="优先级" :fixed="col.fixed || false" :width="col.width || 74" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column></template></el-table>
-      </div>
-      <template #footer>
-        <el-button @click="runImport(true)" :disabled="!importFile">预览</el-button>
-        <el-button type="primary" @click="runImport(false)" :disabled="!importFile || !importPreview || importDone">确认导入</el-button>
+          </el-table-column><el-table-column v-if="col.key==='3'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'steps')" label="步骤数" :fixed="col.fixed || false" :width="col.width || 86" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template><template #default="{row}">{{ row.steps.length }}</template></el-table-column><el-table-column v-if="col.key==='4'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'priority')" prop="priority" label="优先级" :fixed="col.fixed || false" :width="col.width || 86" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list3',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template></el-table-column></template></el-table>
       </template>
-    </el-dialog>
+    </smart-import>
 
     <!-- 从用例库快捷加入测试计划 -->
     <el-dialog v-model="quickPlanModal.open" title="将所选用例加入测试计划" width="min(94vw, 520px)" append-to-body>
@@ -1710,12 +1763,27 @@
         <el-form-item v-if="quickPlanModal.mode==='existing'" label="目标计划" required>
           <el-select v-model="quickPlanModal.planId" filterable placeholder="选择已有测试计划" style="width:100%">
             <el-option v-for="p in quickPlanModal.plans" :key="p.id" :value="p.id"
-                       :label="'#' + p.id + ' ' + p.name + (p.version ? ' (' + p.version + ')' : '')" />
+                       :label="'#' + p.id + ' ' + p.name + (p.version ? ' (' + p.version + ')' : '') + [p.project||p.customer,p.environment].filter(Boolean).map(v=>' · '+v).join('')" />
           </el-select>
         </el-form-item>
         <template v-else>
           <el-form-item label="新计划名称" required>
             <el-input v-model="quickPlanModal.newName" maxlength="256" placeholder="如：V3.2 核心回归测试计划" />
+          </el-form-item>
+          <el-form-item label="客户">
+            <el-select v-model="quickPlanModal.customer" clearable filterable allow-create default-first-option placeholder="不限客户">
+              <el-option v-for="name in scopeCatalog.customers" :key="name" :value="name"/>
+            </el-select>
+          </el-form-item>
+          <el-form-item label="项目">
+            <el-select v-model="quickPlanModal.project" clearable filterable allow-create default-first-option placeholder="不限项目">
+              <el-option v-for="name in scopeCatalog.projects" :key="name" :value="name"/>
+            </el-select>
+          </el-form-item>
+          <el-form-item label="环境">
+            <el-select v-model="quickPlanModal.environment" clearable filterable allow-create default-first-option placeholder="不限环境">
+              <el-option v-for="name in scopeCatalog.environments" :key="name" :value="name"/>
+            </el-select>
           </el-form-item>
           <el-form-item label="目标版本">
             <el-input v-model="quickPlanModal.newVersion" maxlength="64" placeholder="如：V3.2" />
@@ -1782,14 +1850,50 @@
 <script src="/static/workbench.js"></script>
 <script src="/static/work-report.js"></script>
 <script src="/static/support.js"></script>
+<link rel="stylesheet" href="/static/user-memory.css">
+<script src="/static/user-memory.js"></script>
 <script src="/static/enterprise.js"></script>
 <script src="/static/archive-knowledge.js"></script>
+<script src="/static/prd-templates.js"></script>
 <script src="/static/feature-specs.js"></script>
 <script src="/static/matrix.js"></script>
 <script src="/static/client-excel.js"></script>
 <script src="/static/step-files.js"></script>
+<link rel="stylesheet" href="/static/case-expectations.css">
+<script src="/static/case-expectations.js"></script>
 <script src="/static/test-plans.js"></script>
 <script src="/static/case-reviews.js"></script>
+<link rel="stylesheet" href="/static/delivery.css">
+<link rel="stylesheet" href="/static/delivery-overview.css">
+<link rel="stylesheet" href="/static/delivery-patrol.css">
+<link rel="stylesheet" href="/static/delivery-portfolio.css">
+<link rel="stylesheet" href="/static/delivery-execution.css">
+<link rel="stylesheet" href="/static/delivery-trace.css">
+<link rel="stylesheet" href="/static/delivery-work.css">
+<link rel="stylesheet" href="/static/delivery-bugs.css">
+<link rel="stylesheet" href="/static/delivery-reports.css">
+<link rel="stylesheet" href="/static/delivery-guide.css">
+<link rel="stylesheet" href="/static/delivery-members.css">
+<link rel="stylesheet" href="/static/delivery-dispatch.css">
+<link rel="stylesheet" href="/static/delivery-release.css">
+<script src="/static/delivery-review.js"></script>
+<script src="/static/delivery-work.js"></script>
+<script src="/static/delivery-bugs.js"></script>
+<script src="/static/delivery-reports.js"></script>
+<script src="/static/delivery-guide.js"></script>
+<script src="/static/delivery-members.js"></script>
+<script src="/static/delivery-dispatch.js"></script>
+<script src="/static/delivery-release.js"></script>
+<script src="/static/delivery-overview.js"></script>
+<script src="/static/delivery-patrol.js"></script>
+<script src="/static/delivery-portfolio.js"></script>
+<script src="/static/delivery-execution.js"></script>
+<script src="/static/delivery-trace.js"></script>
+<script src="/static/delivery.js"></script>
+<link rel="stylesheet" href="/static/smart-import.css">
+<link rel="stylesheet" href="/static/home-desk.css">
+<script src="/static/home-desk.js"></script>
+<script src="/static/smart-import.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

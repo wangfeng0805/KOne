@@ -13,6 +13,9 @@ def check_access(db, job):
     if not actor:
         raise HTTPException(403, "委派账号已不可用")
     require_qa(actor, db)
+    if ref := job.state.get("delivery_review"):
+        from .delivery_review import authorize_review
+        authorize_review(db, actor, **ref)
 
 
 def next_action(db, job, card, *, verify_access=None):
@@ -39,6 +42,10 @@ def next_action(db, job, card, *, verify_access=None):
     points = card["items"]
     if not points:
         return None, "尚无可用测试点，请核对测试范围。"
+    if job.state.get("delivery_review"):
+        if any(part["status"] != "已分析" for part in card.get("parts", [])):
+            return None, "已生成覆盖矩阵，部分资料未提取到测试点，请对照本轮评审原文和设计快照核对。"
+        return None, "已生成测试点与覆盖矩阵，请核对本轮评审依据和测试范围，确认后再生成用例草稿。"
     resolution.points(db, job, card, check_access=verify_access)
     if any(part["status"] != "已分析" for part in card.get("parts", [])):
         return None, "部分资料无法提取测试点，请核对测试范围。"

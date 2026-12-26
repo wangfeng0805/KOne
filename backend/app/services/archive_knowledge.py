@@ -220,6 +220,31 @@ def _summary(doc: ArchiveDocument, snippet: str = "") -> dict:
     }
 
 
+def product_options(db: Session, library_id: int) -> dict:
+    """归档和 PRD 共用的产品主字典及当前库模块，不包含文档或统计。"""
+    product_modules: dict[str, list[str]] = {}
+    product_groups: dict[str, list[str]] = {"标准产品": [], "定制": [], "其他": []}
+    for name, cat, _ in OFFICIAL_PRODUCT_CATALOG:
+        product_modules[name] = list(OFFICIAL_PRODUCT_MODULES.get(name, ()))
+        product_groups.setdefault(cat, []).append(name)
+
+    mods = db.query(Module).filter_by(library_id=library_id).order_by(Module.sort, Module.id).all()
+    mod_by_id = {m.id: m for m in mods}
+    for m in mods:
+        if m.parent_id is None:
+            cp = canonical_product(m.name)
+            product_modules.setdefault(cp, list(OFFICIAL_PRODUCT_MODULES.get(cp, ())))
+        elif m.parent_id in mod_by_id and mod_by_id[m.parent_id].parent_id is None:
+            cp = canonical_product(mod_by_id[m.parent_id].name)
+            arr = product_modules.setdefault(cp, list(OFFICIAL_PRODUCT_MODULES.get(cp, ())))
+            if m.name not in arr:
+                arr.append(m.name)
+    for name in product_modules:
+        if name not in PRODUCT_CATEGORY:
+            product_groups["其他"].append(name)
+    return {"product_groups": product_groups, "product_modules": dict(sorted(product_modules.items()))}
+
+
 def archive_stats(db: Session, library_id: int) -> dict:
     base = db.query(ArchiveDocument).filter(ArchiveDocument.library_id == library_id)
     total = base.count()
@@ -274,26 +299,8 @@ def archive_stats(db: Session, library_id: int) -> dict:
         )
     ]
     products_set = {canonical_product(p) for p in products if p}
-    product_modules: dict[str, list[str]] = {}
-    product_groups: dict[str, list[str]] = {"标准产品": [], "定制": [], "其他": []}
-    for name, cat, _ in OFFICIAL_PRODUCT_CATALOG:
-        product_modules[name] = list(OFFICIAL_PRODUCT_MODULES.get(name, ()))
-        products_set.add(name)
-        product_groups.setdefault(cat, []).append(name)
-
-    mods = db.query(Module).filter_by(library_id=library_id).order_by(Module.sort, Module.id).all()
-    mod_by_id = {m.id: m for m in mods}
-    for m in mods:
-        if m.parent_id is None:
-            cp = canonical_product(m.name)
-            product_modules.setdefault(cp, list(OFFICIAL_PRODUCT_MODULES.get(cp, ())))
-            products_set.add(cp)
-        elif m.parent_id in mod_by_id and mod_by_id[m.parent_id].parent_id is None:
-            cp = canonical_product(mod_by_id[m.parent_id].name)
-            arr = product_modules.setdefault(cp, list(OFFICIAL_PRODUCT_MODULES.get(cp, ())))
-            if m.name not in arr:
-                arr.append(m.name)
-            products_set.add(cp)
+    options = product_options(db, library_id)
+    products_set.update(options["product_modules"])
     return {
         "total": total,
         "by_status": by_status,
@@ -303,8 +310,7 @@ def archive_stats(db: Session, library_id: int) -> dict:
         "repos": repos,
         "doc_types": doc_types,
         "products": sorted(products_set),
-        "product_groups": product_groups,
-        "product_modules": dict(sorted(product_modules.items())),
+        **options,
         "projects": projects,
     }
 
@@ -841,7 +847,7 @@ def promote_to_enterprise(
 
     canonical = ""
     if doc.url:
-        if doc.source_type == "zentao" and doc.url.startswith("https://"):
+        if doc.source_type in ("zentao", "figma") and doc.url.startswith("https://"):
             canonical = doc.url[:1024]
         else:
             try:
@@ -851,7 +857,7 @@ def promote_to_enterprise(
     if not canonical:
         canonical = f"https://www.yuque.com/archive/doc/{doc.id}"
 
-    src_kind = doc.source_type if doc.source_type in ("feishu", "zentao") else "yuque"
+    src_kind = doc.source_type if doc.source_type in ("feishu", "zentao", "figma") else "yuque"
     source = None
     if doc.promoted_source_id:
         source = db.get(EnterpriseSource, doc.promoted_source_id)
@@ -894,6 +900,12 @@ def promote_to_enterprise(
         promoted_body = f"【部分废弃批注】{doc.deprecation_note}\n\n{promoted_body}"
 
     result = ek.promote_text(db, source, doc.title, promoted_body, actor)
+    if doc.source_type == "figma":
+        # One canonical node has one approved version. Revoking an older archive
+        # must not accidentally revoke the version the admin just selected.
+        db.query(ArchiveDocument).filter_by(
+            library_id=library_id, source_type="figma", promoted_source_id=source.id,
+        ).filter(ArchiveDocument.id != doc.id).update({ArchiveDocument.promoted_source_id: None})
     if doc.status == "unverified":
         doc.status = "verified"
     doc.suspect_deprecated = False
@@ -1342,14 +1354,28 @@ def _parse_any_zentao_story(raw: str) -> dict | None:
     return None
 
 
-def _persist_synced_markdown(source_type: str, slug_hint: str, title: str, url: str, body: str) -> str:
+def _persist_synced_markdown(
+    source_type: str, slug_hint: str, title: str, url: str, body: str,
+    *, library_id: int, preview: bytes | None = None,
+) -> str:
     safe = re.sub(r"[^0-9A-Za-z_\-\u4e00-\u9fff]+", "_", slug_hint or title)[:80].strip("_") or uuid4().hex[:12]
     folder = Path(settings.DATA_DIR) / "synced_prds" / source_type
+    if source_type == "figma":
+        # resolve_asset_path authorizes the entire document directory.
+        folder = folder / str(library_id) / safe
     folder.mkdir(parents=True, exist_ok=True)
+    if preview:
+        (folder / "preview.png").write_bytes(preview)
     target = folder / f"{safe}.md"
     header = f"# {title}\n\n" + (f"> 来源：{url}\n\n" if url else "")
     target.write_text(header + body, encoding="utf-8")
     return str(target)
+
+
+def _link_story(row: ArchiveDocument, story: dict) -> None:
+    stories = row.linked_stories or []
+    if not any(str(s.get("id")) == str(story["id"]) for s in stories):
+        row.linked_stories = [*stories, story]
 
 
 def _upsert_and_maybe_promote(
@@ -1372,6 +1398,8 @@ def _upsert_and_maybe_promote(
     story_hint_product: str = "",
     story_hint_module: str = "",
     story_ref: dict | None = None,
+    preview: bytes | None = None,
+    last_modified: str = "",
 ) -> dict:
     now = _utc_now()
     clean_title = (title or "").strip()[:512] or "未命名文档"
@@ -1381,7 +1409,8 @@ def _upsert_and_maybe_promote(
     digest = hashlib.sha256((clean_title + "\n" + clean_body).encode("utf-8")).hexdigest()
 
     row = db.query(ArchiveDocument).filter_by(library_id=library_id, source_key=source_key).first()
-    if row is None and url:
+    is_figma = source_type == "figma"
+    if row is None and url and not is_figma:
         row = db.query(ArchiveDocument).filter_by(library_id=library_id, url=url).order_by(ArchiveDocument.id).first()
 
     inferred_prod, inferred_proj = infer_doc_classification(
@@ -1412,7 +1441,15 @@ def _upsert_and_maybe_promote(
     else:
         slug = hashlib.sha1(source_key.encode("utf-8")).hexdigest()[:16]
 
-    local_md = _persist_synced_markdown(source_type, slug, clean_title, url, clean_body)
+    # A second fetch of the same version may repair a missing preview. Never
+    # downgrade a complete snapshot when Figma's renderer is unavailable.
+    if is_figma and row and (not preview or any(i["exists"] for i in extract_local_images(row))):
+        local_md = row.local_path
+        clean_title, clean_body, digest = row.title, row.body_text, row.content_hash
+    else:
+        local_md = _persist_synced_markdown(
+            source_type, slug, clean_title, url, clean_body, library_id=library_id, preview=preview,
+        )
 
     action = "imported"
     if row is None:
@@ -1433,9 +1470,9 @@ def _upsert_and_maybe_promote(
             module_name=(clean_mods[0][:128] if clean_mods else ""),
             module_names=clean_mods,
             project=clean_proj[:128],
-            doc_updated_at=now,
-            doc_created_at=now,
-            status="verified",
+            doc_updated_at=_parse_iso(last_modified) if is_figma else now,
+            doc_created_at=None if is_figma else now,
+            status="unverified" if is_figma else "verified",
             deprecation_note="",
             linked_stories=stories,
             suspect_deprecated=False,
@@ -1443,8 +1480,8 @@ def _upsert_and_maybe_promote(
             excerpt=_clean_excerpt(clean_body, 280),
             char_count=len(clean_body),
             content_hash=digest,
-            reviewed_by=actor,
-            reviewed_at=now,
+            reviewed_by="" if is_figma else actor,
+            reviewed_at=None if is_figma else now,
             imported_at=now,
         )
         db.add(row)
@@ -1460,7 +1497,7 @@ def _upsert_and_maybe_promote(
         row.char_count = len(clean_body)
         if row.content_hash != digest:
             row.content_hash = digest
-            row.doc_updated_at = now
+            row.doc_updated_at = _parse_iso(last_modified) if is_figma else now
         if product_override.strip() or not row.product:
             row.product = clean_prod[:128]
         if explicit_mods or not _doc_modules(row.module_name, row.module_names):
@@ -1469,21 +1506,19 @@ def _upsert_and_maybe_promote(
         if project_override.strip() or not row.project:
             row.project = clean_proj[:128]
         if story_ref:
-            cur_stories = list(row.linked_stories or [])
-            if not any(str(x.get("id")) == str(story_ref["id"]) for x in cur_stories):
-                cur_stories.append(story_ref)
-                row.linked_stories = cur_stories
-        if row.status != "deprecated":
-            row.status = "verified"
-            row.suspect_deprecated = False
-        row.reviewed_by = actor
-        row.reviewed_at = now
-        row.imported_at = now
+            _link_story(row, story_ref)
+        if not is_figma:
+            if row.status != "deprecated":
+                row.status = "verified"
+                row.suspect_deprecated = False
+            row.reviewed_by = actor
+            row.reviewed_at = now
+            row.imported_at = now
         db.flush()
 
     kb_synced = False
     kb_result = ""
-    if auto_promote and can_promote and row.status != "deprecated":
+    if auto_promote and can_promote and not is_figma and row.status != "deprecated":
         folder = " / ".join(x for x in (row.product, row.module_name) if x) or row.repo or "地址导入"
         is_std = PRODUCT_CATEGORY.get(row.product) == "标准产品"
         src_proj = "" if is_std else (row.project if row.project != row.product else "")
@@ -1508,6 +1543,7 @@ def _upsert_and_maybe_promote(
         "status": "ok",
         "action": action,
         "source_type": source_type,
+        "archive_status": row.status,
         "doc_id": row.id,
         "title": row.title,
         "url": row.url,
@@ -1517,6 +1553,45 @@ def _upsert_and_maybe_promote(
         "kb_synced": kb_synced,
         "kb_result": kb_result,
         "promoted_source_id": row.promoted_source_id,
+    }
+
+
+def _figma_snapshot(design: dict) -> dict:
+    """Convert a validated Figma read into a self-contained archive document."""
+    url = design["source_url"]
+    node = design.get("node_id") or ""
+    text = (design.get("text") or "").strip()
+    preview = design.get("image") if node else None
+    version = design["version"]
+    key = f"figma:{design['file_key']}:{node or 'file'}:{version}"
+    if len(key) > 256:
+        key = "figma:" + hashlib.sha256(key.encode()).hexdigest()
+    lines = [f"[打开 Figma 原稿]({url})", f"版本：{version}"]
+    if node:
+        lines.append(f"节点：{node}")
+    if design.get("fetched_at"):
+        lines.append(f"读取时间：{design['fetched_at']}")
+    if preview:
+        lines.append("![Figma 画框预览](preview.png)")
+    warning = design.get("warning") or ""
+    if not preview and not warning:
+        warning = ("未取得画框截图，请稍后重新导入。" if node else
+                   "整份文件仅归档结构及画框链接。如需截图，请另行导入具体画框链接。")
+    if warning:
+        lines.append(warning)
+    if text:
+        # Treat user-authored layer text as plain content, never as remote images.
+        lines.extend(["## 设计内容" if node else "## 文件结构", text.replace("![", "！[")])
+    if design.get("frames"):
+        lines.append("## 画框链接")
+        for frame in design["frames"]:
+            name = " ".join(frame["name"].split()).replace("[", "［").replace("]", "］") or "画框"
+            lines.append(f"- [{name}]({frame['url']})")
+    return {
+        "source_key": key, "source_type": "figma", "repo": "Figma", "doc_type": "设计稿",
+        "title": f"{design['title']} · 版本 {version}", "url": url,
+        "body_text": "\n\n".join(lines), "last_modified": design.get("last_modified") or "",
+        "preview": preview, "warning": warning,
     }
 
 
@@ -1533,17 +1608,44 @@ def import_archive_from_links(
     doc_type: str = "PRD",
     auto_promote: bool = True,
 ) -> dict:
-    """支持通过禅道需求地址/编号、飞书云文档地址、语雀文档地址一键拉取入库并自动同步至 AI 知识库。"""
+    """按链接归档文档。Figma 设计稿始终由管理员另行确认是否加入 AI 知识库。"""
     if not db.get(Library, library_id):
         raise HTTPException(404, "资料库不存在")
     cleaned_lines = list(dict.fromkeys(u.strip() for u in urls if u and u.strip()))
     if not cleaned_lines:
-        raise HTTPException(422, "请至少输入一条禅道、飞书或语雀地址")
+        raise HTTPException(422, "请至少输入一条禅道、飞书、语雀或 Figma 地址")
     if len(cleaned_lines) > 20:
         raise HTTPException(422, "单次最多导入 20 条地址")
 
     results: list[dict] = []
     seen_doc_urls: set[str] = set()
+    figma_ids: dict[str, int] = {}
+
+    def import_figma(link: str, story: dict | None = None, module: str = "") -> None:
+        origin = {"from_story": story["id"]} if story else {}
+        canon = ""
+        try:
+            canon = ext.canonical_figma_url(link)
+            if canon in figma_ids:
+                if story:
+                    _link_story(db.get(ArchiveDocument, figma_ids[canon]), story)
+                return
+            snapshot = _figma_snapshot(ext.fetch_figma(canon))
+            warning = snapshot.pop("warning")
+            with db.begin_nested():
+                item = _upsert_and_maybe_promote(
+                    db, library_id=library_id, actor=actor, can_promote=can_promote, auto_promote=False,
+                    product_override=product, module_names_override=module_names, project_override=project,
+                    story_hint_product=(story or {}).get("product", ""), story_hint_module=module,
+                    story_ref=story, **snapshot,
+                )
+            figma_ids[canon] = item["doc_id"]
+            results.append({**item, **origin, "input": canon, "warning": warning})
+        except Exception as exc:  # Keep the story and the rest of the batch on a partial failure.
+            message = str(exc) if isinstance(exc, ext.SourceError) else "Figma 归档失败，请稍后重试"
+            log.warning("Figma archive import failed (%s)", type(exc).__name__)
+            results.append({"status": "failed", "input": canon or "Figma", "source_type": "figma",
+                            "message": message, **origin})
 
     for raw in cleaned_lines:
         # 1. Check if Zentao Story URL or ID (#6004 / story-view-6004.html / execution-storyView-...)
@@ -1580,6 +1682,16 @@ def import_archive_from_links(
                     embedded_links = ext.extract_links(s.get("spec") or "", s.get("verify") or "")
                     zt_host = urlparse(zc.base).netloc
 
+                # The story itself may be promoted. Strip transient Figma sharing
+                # parameters here too, including links outside the read limit.
+                for link in sorted(embedded_links, key=len, reverse=True):
+                    if ext.classify_link(link) == "figma":
+                        try:
+                            safe_link = ext.canonical_figma_url(link)
+                        except ext.SourceError:
+                            safe_link = "（Figma 设计链接无效）"
+                        body = body.replace(link, safe_link)
+
                 story_ref = {
                     "id": str(s["id"]),
                     "title": s["title"],
@@ -1610,11 +1722,14 @@ def import_archive_from_links(
                 item["input"] = raw
                 results.append(item)
 
-                # Also auto-fetch any Feishu / Yuque PRD links embedded inside this Zentao Story!
+                # Keep the existing limit on linked documents per story.
                 for link in embedded_links[:8]:
                     if urlparse(link).netloc == zt_host:
                         continue
                     ltype = ext.classify_link(link)
+                    if ltype == "figma":
+                        import_figma(link, story_ref, str(s.get("module") or ""))
+                        continue
                     if ltype not in ("feishu", "yuque"):
                         continue
                     try:
@@ -1661,8 +1776,11 @@ def import_archive_from_links(
                 results.append({"status": "failed", "input": raw, "source_type": "zentao", "message": str(exc)})
             continue
 
-        # 2. Check if Feishu or Yuque URL
+        # 2. Direct document or design URL
         typ = ext.classify_link(raw)
+        if typ == "figma":
+            import_figma(raw)
+            continue
         if typ in ("feishu", "yuque"):
             try:
                 canon = ek.canonical_url(raw)
@@ -1697,7 +1815,7 @@ def import_archive_from_links(
             "status": "failed",
             "input": raw,
             "source_type": "other",
-            "message": "不支持的地址格式：请输入禅道需求地址/编号（如 #6004）、飞书云文档链接或语雀文档链接",
+            "message": "不支持的地址格式：请输入禅道需求地址/编号（如 #6004）、飞书、语雀或 Figma 链接",
         })
 
     ok_items = [r for r in results if r.get("status") == "ok"]

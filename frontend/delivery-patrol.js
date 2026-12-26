@@ -1,0 +1,162 @@
+// Reuse the server's release checks and assigned actions. The UI never infers
+// permissions from the selected version or changes any delivery record.
+window.DeliveryPatrol = {
+  props:['d','page','focusId','open','go','busy','act'],
+  setup(props){
+    const {computed,ref,watch,inject}=Vue
+    const {inspect,decide}=inject('deliveryPatrol')
+    const team=computed(()=>props.d.patrol?.projects.find(x=>x.id===props.d.project.id))
+    const levels=['受阻','关注','就绪']
+    const versions=computed(()=>[...(team.value?.versions||[])].sort((a,b)=>levels.indexOf(a.level)-levels.indexOf(b.level)||a.date.localeCompare(b.date)))
+    const selected=ref(0)
+    watch(()=>props.focusId,id=>{selected.value=id},{immediate:true})
+    const current=computed(()=>versions.value.find(v=>v.id===selected.value)||versions.value[0])
+    const findings=computed(()=>[...(team.value?.findings||[])].sort((a,b)=>{
+      const rank=f=>f.key===props.focusId?0:f.token?1:f.status==='待决策'?2:3
+      return rank(a)-rank(b)
+    }))
+    const pending=computed(()=>findings.value.filter(x=>x.status==='待决策').length)
+    const review=computed(()=>findings.value.find(f=>f.kind==='versions'&&f.target_id===current.value?.id))
+    const notices=computed(()=>{
+      const assigned=new Set(findings.value.map(x=>x.key))
+      return versions.value.filter(v=>v.issues.length&&!assigned.has('versions:'+v.id))
+    })
+    const rows=computed(()=>new Map(['iterations','versions','stories','tasks','bugs']
+      .flatMap(k=>props.d[k].map(r=>[r.id,r]))))
+    const name=id=>props.d.users.find(u=>u.id===id)?.name||'成员 #'+id
+    const time=x=>x?.slice(0,16).replace('T',' ')||'等待首次巡检'
+    const tone=level=>({'受阻':'bad','就绪':'ok','关注':'warn','已决策':'ok','待决策':'bad'}[level]||'warn')
+    const editor=ref(null),choice=ref(''),note=ref('')
+    function edit(item){
+      choice.value='';note.value='';editor.value=item
+    }
+    async function record(item,defer=false){
+      if(!item.token||props.busy||(!defer&&(!choice.value||!note.value.trim())))return
+      const ok=await decide({key:item.key,token:item.token,choice:defer?'明天提醒':choice.value,note:defer?'':note.value.trim()})
+      if(ok)editor.value=null
+    }
+    return {team,versions,selected,current,findings,pending,review,notices,rows,name,time,tone,inspect,editor,choice,note,edit,record}
+  },
+  template:`
+  <div v-if="!team" class="rd-panel rd-empty">暂无巡检结果，请刷新后重试。</div>
+  <div v-else-if="page==='发布风险评估'" class="rd-risk">
+    <header class="rd-panel">
+      <div class="rd-bar">
+        <h3>计划发布 · {{versions.length}} 个版本</h3>
+        <span v-for="s in ['受阻','关注','就绪']" :key="s" class="rd-tag" :class="tone(s)">{{s}} {{versions.filter(v=>v.level===s).length}}</span>
+        <span class="rd-spacer"></span><small>评估于 {{time(d.patrol.checked_at)}}</small>
+      </div>
+      <p>受阻项需先处理，关注项供排期参考。就绪后仍由发版人核对并登记发布。</p>
+      <div class="rd-bar">
+        <select v-if="current" aria-label="评估版本" :value="current.id" @change="selected=Number($event.target.value)">
+          <option v-for="v in versions" :key="v.id" :value="v.id">{{v.level}} · {{v.title}}　{{v.date}}</option>
+        </select>
+        <button class="rd-link" @click="go('迭代与版本',current?.id||0)">前往迭代与版本 →</button>
+      </div>
+    </header>
+    <section v-if="current" class="rd-panel">
+      <div class="rd-bar">
+        <h3>{{current.title}}</h3>
+        <span class="rd-tag" :class="tone(current.level)">{{current.level}}</span>
+        <span>目标 {{current.date}} · {{current.days<0?'已过期 '+(-current.days)+' 天':current.days?'还剩 '+current.days+' 天':'目标日为今天'}}</span>
+        <span class="rd-spacer"></span>
+        <button v-if="review" class="rd-btn" @click="go('数字员工巡检',review.key)">巡检 · {{review.status}} →</button>
+      </div>
+      <dl class="rdi-stats">
+        <div><dt>关联迭代</dt><dd>{{current.iterations}}</dd></div>
+        <div><dt>需求已验收</dt><dd>{{current.accepted}} / {{current.stories}}</dd></div>
+        <div><dt>任务已完成</dt><dd>{{current.done}} / {{current.tasks}}</dd></div>
+        <div><dt>未关闭迭代 Bug</dt><dd>{{current.bugs}}</dd></div>
+      </dl>
+      <div v-if="!current.issues.length" class="rdi-safe">当前检查项全部通过，请发版人确认实际发布窗口。</div>
+      <article v-for="issue in current.issues" :key="issue.code" class="rdi-check">
+        <span class="rd-tag" :class="issue.bad?'bad':'warn'">{{issue.bad?'受阻':'关注'}}</span>
+        <div>
+          <strong>{{issue.title}}</strong> <small>· {{issue.ids.length}} 项</small>
+          <p>{{issue.advice}}</p>
+          <div class="rd-bar">
+            <button v-for="id in issue.ids" :key="id" class="rd-link" @click="open(id)">#{{id}} {{rows.get(id)?.title}}</button>
+          </div>
+        </div>
+      </article>
+    </section>
+    <div v-else class="rd-panel rd-empty">暂无计划中的版本。请在「迭代与版本」中安排发布。</div>
+  </div>
+  <div v-else class="rd-inspect">
+    <header class="rd-panel">
+      <div class="rd-bar">
+        <img width="40" height="40" alt="" src="/static/xiaoka-ai.svg">
+        <div><h3>测试数字员工 · 小卡</h3><small>每 15 分钟巡检一次 · {{d.patrol.last_auto_at?'上次自动巡检 '+time(d.patrol.last_auto_at):'等待首次自动巡检'}}</small></div>
+        <span class="rd-spacer"></span>
+        <button class="rd-btn" :disabled="busy" @click="inspect">立即巡检</button>
+      </div>
+      <div class="rd-bar rdi-summary">
+        <strong>需要我决策 {{team.decisions.length}}</strong><span>团队待决策 {{pending}}</span>
+        <span>已处理 {{findings.length-pending}}</span><span class="rd-spacer"></span>
+        <small>当前结果 {{time(d.patrol.checked_at)}}</small>
+      </div>
+    </header>
+    <section class="rd-panel">
+      <h3>巡检发现 · {{findings.length}}</h3>
+      <p v-if="!findings.length">当前工作区暂无需要人工决策的风险。</p>
+      <article v-for="f in findings" :key="f.key" class="rdi-row" :class="{'rdi-active':f.key===focusId}">
+        <div class="rd-bar"><span class="rd-tag" :class="tone(f.status)">{{f.status}}</span>
+          <strong>{{f.title}}</strong><span class="rd-spacer"></span><small>负责人　{{name(f.owner)}}{{f.owner===d.me?'（我）':''}}</small>
+        </div>
+        <p>{{f.reason}}</p><p class="rdi-advice">小卡建议　{{f.advice}}</p>
+        <div class="rd-bar">
+          <button v-if="f.kind==='versions'" class="rd-link" @click="go('发布风险评估',f.target_id)">查看风险</button>
+          <button v-else-if="f.kind==='iterations'" class="rd-link" @click="go('执行总览',f.target_id)">查看迭代</button>
+          <button v-else-if="f.kind==='bugs'" class="rd-link" @click="open(f.target_id)">查看缺陷</button>
+          <button v-else class="rd-link" @click="go('研发健康度')">查看项目</button>
+          <span class="rd-spacer"></span>
+          <template v-if="f.token">
+            <button class="rd-btn" :disabled="busy" @click="record(f,true)">明天提醒</button>
+            <button class="rd-btn primary" :disabled="busy" @click="edit(f)">记录决策</button>
+          </template>
+          <small v-else-if="f.remind_on">问题仍未解决时，{{f.remind_on}} 再提醒</small>
+          <small v-else>等待负责人决策</small>
+        </div>
+      </article>
+    </section>
+    <section v-if="team.metrics.late_tasks||notices.length" class="rd-panel">
+      <h3>普通提醒</h3>
+      <p>这些事项暂不进入巡检待办。</p>
+      <button v-if="team.metrics.late_tasks" class="rd-link" @click="go('执行总览')">逾期任务 {{team.metrics.late_tasks}} 项 →</button>
+      <div v-for="v in notices" :key="v.id" class="rd-bar rdi-info">
+        <span class="rd-tag" :class="tone(v.level)">{{v.level}}</span>
+        <button class="rd-link" @click="go('发布风险评估',v.id)">{{v.title}} →</button><small>{{v.issues.map(x=>x.title).join('、')}}</small>
+      </div>
+    </section>
+    <details class="rd-panel">
+      <summary>处理记录（{{team.history.length}}）</summary>
+      <p>最近 50 条 · 决策仅作记录，排期、缺陷和发布状态请在原事项中更新。</p>
+      <div v-for="h in team.history" :key="h.id" class="rdi-log">
+        <div class="rd-bar"><strong>{{h.title}}</strong><span class="rd-tag">{{h.choice}}</span>
+          <span class="rd-spacer"></span><small>{{name(h.actor)}} · {{time(h.action_at)}}</small></div>
+        <p>{{h.reason}}</p><div v-if="h.note" class="rdi-note">{{h.note}}</div>
+      </div>
+    </details>
+    <el-dialog v-if="editor" :model-value="true" title="记录决策" width="min(520px, 94vw)" class="rd-dialog rdi-dialog" append-to-body
+      :show-close="!busy" :close-on-click-modal="false" :close-on-press-escape="!busy" @close="editor=null">
+      <strong>{{editor.title}}</strong>
+      <p>{{editor.reason}}</p>
+      <div class="rd-fields">
+        <label class="rd-wide">处理方案
+          <select aria-label="处理方案" v-model="choice">
+            <option disabled value="">请选择处理方案</option>
+            <option v-for="option in editor.choices" :key="option">{{option}}</option>
+          </select>
+        </label>
+        <label class="rd-wide">决策说明
+          <textarea aria-label="决策说明" v-model="note" maxlength="500" rows="4" placeholder="请记录处理依据和下一步安排，团队成员可查看"></textarea>
+        </label>
+      </div>
+      <p>记录后请在原事项中落实决策。风险不变且未消除时，7 天后再次提醒。</p>
+      <template #footer>
+        <button class="rd-btn" :disabled="busy" @click="editor=null">取消</button>
+        <button class="rd-btn primary" :disabled="busy||!choice||!note.trim()" @click="record(editor)">确认记录</button>
+      </template>
+    </el-dialog>
+  </div>`
+}

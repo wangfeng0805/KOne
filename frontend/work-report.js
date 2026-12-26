@@ -113,9 +113,9 @@ const WorkerRoster = {
 };
 
 window.WorkReport = {
-  components:{WorkerRoster, PlatformPanel:window.PlatformPanel},
-  props: {api: Function, user: Object, busy: Boolean, version: Number, productVersion: Number},
-  emits: ['resume', 'retry-read', 'roster', 'worker-changed'],
+  components:{WorkerRoster, PlatformPanel:window.PlatformPanel, PatrolInbox:window.PatrolInbox},
+  props: {api: Function, user: Object, busy: Boolean, patrolOnly: Boolean, version: Number, productVersion: Number},
+  emits: ['resume', 'retry-read', 'roster', 'worker-changed', 'patrol-update', 'patrol'],
   setup(props,{emit}) {
     const {ref, computed, watch, onMounted, onUnmounted} = Vue;
     const report = ref(null), loading = ref(false), error = ref(false);
@@ -232,8 +232,9 @@ window.WorkReport = {
       else parts.push(phases[item.status] || '处理中');
       return parts.join(' · ');
     }
-    let request = 0, timer;
+    let request = 0, timer, disposed = false;
     async function refresh(poll=false) {
+      if (disposed) return;
       clearTimeout(timer);
       const seq = ++request;
       loading.value = !poll;
@@ -242,6 +243,7 @@ window.WorkReport = {
         const data = await props.api('/api/platform/work-report', {cache:'no-store'});
         if (seq !== request) return;
         report.value = data;
+        emit('patrol-update',data.patrol || []);
         const workers=data.delegated?.workers || [];
         emit('roster', workers.map(w=>({id:w.id,name:w.name,number:w.number,status:workerStatus(w),temporary:!!w.temporary})));
         if (!workers.some(w=>w.id===selectedId.value)) selectedId.value='';
@@ -251,12 +253,20 @@ window.WorkReport = {
         }
         if (!current.value) section.value = sections.value[0]?.key || 'personal';
         if (!data.product) productOpen.value = false;
-        if ((data.delegated?.running?.length || data.delegated?.queued?.length || data.delegated?.capacity?.running) && !document.hidden)
-          timer=setTimeout(() => refresh(true),4000);
       } catch {
-        if (seq === request) { error.value = true; report.value = null; }
+        if (seq === request) {
+          error.value = true;
+          report.value = null;
+          emit('patrol-update',[]);
+        }
       } finally {
-        if (seq === request) loading.value = false;
+        if (seq === request) {
+          loading.value = false;
+          // Delivery decisions can arrive while no conversation or QA job is active.
+          const team = report.value?.delegated;
+          const progressing = team?.running?.length || team?.queued?.length || team?.capacity?.running;
+          if (!document.hidden) timer = setTimeout(() => refresh(true), progressing ? 4000 : 60000);
+        }
       }
     }
     const onVisible = () => { if (document.hidden) clearTimeout(timer); else refresh(); };
@@ -267,6 +277,7 @@ window.WorkReport = {
       document.addEventListener('visibilitychange', onVisible);
     });
     onUnmounted(() => {
+      disposed = true;
       request++;
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
@@ -275,11 +286,13 @@ window.WorkReport = {
       handoff, candidates, workerStatus, chooseOwner, saveOwner};
   },
   template: `
-  <section v-if="sections.length || loading || error" class="work-report" aria-label="今日工作概览" :aria-busy="loading">
+  <patrol-inbox v-if="patrolOnly" :items="report?.patrol" :busy="busy" @patrol="$emit('patrol',$event)"/>
+  <section v-else-if="sections.length || report?.patrol?.length || loading || error" class="work-report" aria-label="今日工作概览" :aria-busy="loading">
     <header class="wr-heading">
       <strong>今日工作概览</strong>
       <el-button link type="primary" :loading="loading" @click="refresh()">刷新</el-button>
     </header>
+    <patrol-inbox :items="report?.patrol" :busy="busy || handoff.saving" @patrol="$emit('patrol',$event)"/>
     <div v-if="error" class="wr-note" role="alert">暂时无法获取工作概览，请刷新重试。</div>
     <div v-else-if="!report" class="wr-note">正在获取工作概览…</div>
     <template v-else-if="current">

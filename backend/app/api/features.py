@@ -1,14 +1,18 @@
 """企业知识中心 · 产品-模块-功能点 PRD 澄清工作区接口。"""
+from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import User
-from ..services import feature_extractor as fe, feature_specs as fs
-from ..services.auth import require_admin, require_qa
+from ..services.archive_knowledge import product_options
+from ..services import feature_extractor as fe, feature_prd, feature_specs as fs, prd_templates
+from ..ai_platform.registry import roles
+from ..models.knowledge import PrdFile
+from ..services.auth import current_user, require_admin, require_qa
 from .enterprise import Label
 
 router = APIRouter(prefix="/api/enterprise/features", tags=["功能点 PRD 澄清工作区"])
@@ -32,6 +36,7 @@ class FeatureCreate(BaseModel):
 
 class FeatureUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    expected_updated_at: datetime | None = None
     library_id: int = Field(1, ge=1)
     product: Label | None = None
     module_name: Label | None = None
@@ -47,6 +52,7 @@ class FeatureUpdate(BaseModel):
 
 class BindDocs(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    expected_updated_at: datetime | None = None
     library_id: int = Field(1, ge=1)
     doc_ids: list[int] = Field(min_length=1, max_length=30)
     relation: Literal["primary", "reference", "supplement"] = "reference"
@@ -62,6 +68,7 @@ class SynthesizeReq(BaseModel):
 
 class PromoteFeatureReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    expected_updated_at: datetime | None = None
     library_id: int = Field(1, ge=1)
     folder: Label = Field(min_length=1)
     version: str = Field("", max_length=64)
@@ -125,19 +132,112 @@ def create(body: FeatureCreate, db: Session = Depends(get_db), user: User = Depe
     return fs.create_feature(db, actor=user.username, **body.model_dump())
 
 
+class FileCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    library_id: int = Field(1, ge=1)
+    product: Label
+    module_name: Label = ""
+    name: str = Field(min_length=1, max_length=256)
+    project: Label = ""
+    version: str = Field("", max_length=64)
+    summary: str = Field("", max_length=500)
+    archive_id: int | None = Field(None, gt=0)
+    template_id: str | None = Field(None, max_length=64)
+
+
+def author_only(db: Session, user: User) -> bool:
+    return user.role != "admin" and "QA" not in roles(db, user)
+
+
+def file_user(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    if author_only(db, user) and "PM" not in roles(db, user):
+        raise HTTPException(403, "需要产品或测试角色")
+    return user
+
+
+def document_user(feature_id: int, db: Session = Depends(get_db), user: User = Depends(file_user)):
+    if author_only(db, user):
+        file = db.get(PrdFile, feature_id)
+        if not file or file.owner_id != user.id:
+            raise HTTPException(403, "仅可访问本人创建的 PRD")
+    return user
+
+
+@router.get("/templates")
+def templates(db: Session = Depends(get_db), _: User = Depends(file_user)):
+    return prd_templates.catalog(db)
+
+
+@router.put("/templates")
+def save_templates(body: prd_templates.Settings, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    return prd_templates.save(db, body, user.username)
+
+
+class TemplateSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    library_id: int = Field(1, ge=1)
+    template_id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=256)
+    product: Label
+    module_name: Label = ""
+    version: str = Field("", max_length=64)
+    project: Label = ""
+
+
+@router.post("/{feature_id}/template")
+def render_template(feature_id: int, body: TemplateSelection, db: Session = Depends(get_db),
+                    user: User = Depends(document_user)):
+    feat = feature_prd.feature(db, body.library_id, feature_id)
+    file = db.get(PrdFile, feature_id)
+    author = db.get(User, file.owner_id) if file and file.owner_id else user
+    return {"body": prd_templates.render(db, body, author or user, feat.created_at)}
+
+
+@router.get("/file-options")
+def file_options(library_id: int = Query(1, ge=1), db: Session = Depends(get_db), user: User = Depends(file_user)):
+    if author_only(db, user) and library_id != 1:
+        raise HTTPException(403, "产品角色仅可访问默认资料库的产品目录")
+    return product_options(db, library_id)
+
+
+@router.get("/files")
+def files(library_id: int = Query(1, ge=1), product: str = "", module_name: str = "",
+          db: Session = Depends(get_db), user: User = Depends(file_user)):
+    return fs.list_files(db, library_id, product, module_name, user.id if author_only(db, user) else None)
+
+
+@router.post("/files", status_code=201)
+def create_file(body: FileCreate, db: Session = Depends(get_db), user: User = Depends(file_user)):
+    restricted = author_only(db, user)
+    if restricted and (body.library_id != 1 or body.archive_id is not None):
+        raise HTTPException(403, "产品角色仅可在默认资料库中新建独立 PRD")
+    modules = product_options(db, body.library_id)["product_modules"].get(body.product)
+    if modules is None or (body.module_name and body.module_name not in modules):
+        raise HTTPException(422, "请从系统目录选择产品及对应模块")
+    content = "" if body.archive_id else prd_templates.render(db, body, user)
+    return fs.create_feature(db, actor=user.username, file_owner_id=user.id, current_prd=content,
+                             author_only=restricted, **body.model_dump(exclude={"template_id"}))
+
+
 @router.get("/{feature_id}")
-def detail(feature_id: int, library_id: int = Query(1, ge=1), db: Session = Depends(get_db), _: User = Depends(require_qa)):
-    return fs.get_feature_detail(db, library_id, feature_id)
+def detail(feature_id: int, library_id: int = Query(1, ge=1), db: Session = Depends(get_db),
+           user: User = Depends(document_user)):
+    return fs.get_feature_detail(db, library_id, feature_id, author_only=author_only(db, user))
 
 
 @router.put("/{feature_id}")
-def update(feature_id: int, body: FeatureUpdate, db: Session = Depends(get_db), user: User = Depends(require_qa)):
-    return fs.update_feature(db, feature_id=feature_id, actor=user.username, **body.model_dump())
+def update(feature_id: int, body: FeatureUpdate, db: Session = Depends(get_db), user: User = Depends(document_user)):
+    restricted = author_only(db, user)
+    if restricted and (body.status is not None or body.module_id is not None):
+        raise HTTPException(403, "产品角色不能更改核验状态或用例库关联")
+    return fs.update_feature(db, feature_id=feature_id, actor=user.username, author_only=restricted, **body.model_dump())
 
 
 @router.delete("/{feature_id}")
-def remove(feature_id: int, library_id: int = Query(1, ge=1), db: Session = Depends(get_db), user: User = Depends(require_qa)):
-    return fs.delete_feature(db, library_id=library_id, feature_id=feature_id, actor=user.username)
+def remove(feature_id: int, library_id: int = Query(1, ge=1), expected_updated_at: datetime | None = None,
+           db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    return fs.delete_feature(db, library_id=library_id, feature_id=feature_id, actor=user.username,
+                             expected_updated_at=expected_updated_at)
 
 
 @router.post("/{feature_id}/docs")
@@ -149,11 +249,13 @@ def bind(feature_id: int, body: BindDocs, db: Session = Depends(get_db), user: U
 def unbind(
     feature_id: int,
     doc_id: int,
+    expected_updated_at: datetime | None = None,
     library_id: int = Query(1, ge=1),
     db: Session = Depends(get_db),
     user: User = Depends(require_qa),
 ):
-    return fs.unbind_doc(db, library_id=library_id, feature_id=feature_id, doc_id=doc_id, actor=user.username)
+    return fs.unbind_doc(db, library_id=library_id, feature_id=feature_id, doc_id=doc_id, actor=user.username,
+                         expected_updated_at=expected_updated_at)
 
 
 @router.post("/{feature_id}/synthesize")
@@ -164,3 +266,87 @@ def synthesize(feature_id: int, body: SynthesizeReq, db: Session = Depends(get_d
 @router.post("/{feature_id}/promote")
 def promote(feature_id: int, body: PromoteFeatureReq, db: Session = Depends(get_db), user: User = Depends(require_admin)):
     return fs.promote_feature(db, feature_id=feature_id, actor=user.username, **body.model_dump())
+
+
+class FigmaImport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(min_length=1, max_length=4096)
+
+
+@router.post("/{feature_id}/figma")
+def import_figma(feature_id: int, body: FigmaImport, library_id: int = Query(1, ge=1),
+                 db: Session = Depends(get_db), user: User = Depends(document_user)):
+    return feature_prd.import_figma(db, library_id, feature_id, user.username, body.url)
+
+
+@router.post("/{feature_id}/images", status_code=201)
+def upload_image(feature_id: int, file: UploadFile, library_id: int = Query(1, ge=1),
+                 db: Session = Depends(get_db), user: User = Depends(document_user)):
+    return feature_prd.upload(db, library_id, feature_id, user.username, file)
+
+
+@router.get("/{feature_id}/images/{image_id}")
+def get_image(feature_id: int, image_id: str, library_id: int = Query(1, ge=1),
+              db: Session = Depends(get_db), user: User = Depends(document_user)):
+    image = feature_prd.read_image(db, library_id, feature_id, user.username, image_id)
+    return Response(image.data, media_type=image.media_type, headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'",
+    })
+
+
+@router.get("/{feature_id}/revisions")
+def revisions(feature_id: int, library_id: int = Query(1, ge=1),
+              db: Session = Depends(get_db), _: User = Depends(document_user)):
+    return feature_prd.revisions(db, library_id, feature_id)
+
+
+@router.get("/{feature_id}/revisions/{revision_id}")
+def revision(feature_id: int, revision_id: int, library_id: int = Query(1, ge=1),
+             db: Session = Depends(get_db), _: User = Depends(document_user)):
+    return feature_prd.revisions(db, library_id, feature_id, revision_id)
+
+
+@router.get("/{feature_id}/engagement")
+def engagement(feature_id: int, library_id: int = Query(1, ge=1),
+               db: Session = Depends(get_db), user: User = Depends(document_user)):
+    return feature_prd.get_engagement(db, library_id, feature_id, user)
+
+
+@router.post("/{feature_id}/like")
+def like(feature_id: int, library_id: int = Query(1, ge=1),
+         db: Session = Depends(get_db), user: User = Depends(document_user)):
+    return feature_prd.toggle_like(db, library_id, feature_id, user)
+
+
+class CommentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    content: str = Field(default="", max_length=4000)
+    image_urls: list[str] = Field(default_factory=list, max_length=6)
+
+
+@router.post("/{feature_id}/comments", status_code=201)
+def create_comment(feature_id: int, body: CommentCreate, library_id: int = Query(1, ge=1),
+                   db: Session = Depends(get_db), user: User = Depends(document_user)):
+    return feature_prd.add_comment(db, library_id, feature_id, user,
+                                   content=body.content, image_urls=body.image_urls)
+
+
+@router.delete("/{feature_id}/comments/{comment_id}")
+def remove_comment(feature_id: int, comment_id: int, library_id: int = Query(1, ge=1),
+                   db: Session = Depends(get_db), user: User = Depends(document_user)):
+    return feature_prd.delete_comment(db, library_id, feature_id, comment_id, user)
+
+
+class PrdAskReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(min_length=1, max_length=2000)
+    excerpt: str = Field(default="", max_length=2500)
+    current_prd: str = Field(default="", max_length=300000)
+    history: list[dict] = Field(default_factory=list, max_length=12)
+
+
+@router.post("/{feature_id}/ask")
+def ask_prd_ai(feature_id: int, body: PrdAskReq, library_id: int = Query(1, ge=1),
+               db: Session = Depends(get_db), user: User = Depends(document_user)):
+    return feature_prd.ask_ai(db, library_id, feature_id, user, **body.model_dump())

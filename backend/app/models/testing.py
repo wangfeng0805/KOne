@@ -53,6 +53,8 @@ class TestPlan(Base):
     name: Mapped[str] = mapped_column(String(256))
     version: Mapped[str] = mapped_column(String(64), default="", index=True)
     product: Mapped[str] = mapped_column(String(128), default="", index=True)
+    customer: Mapped[str] = mapped_column(String(96), default="", server_default="")
+    environment: Mapped[str] = mapped_column(String(96), default="", server_default="")
     project: Mapped[str] = mapped_column(String(128), default="", index=True)
     owner: Mapped[str] = mapped_column(String(64), default="", index=True)
     status: Mapped[str] = mapped_column(String(24), default="active", index=True)
@@ -93,13 +95,18 @@ class TestExecutionLog(Base):
     __test__ = False
     __tablename__ = "test_execution_logs"
     id: Mapped[int] = mapped_column(primary_key=True)
-    plan_id: Mapped[int] = mapped_column(ForeignKey("test_plans.id", ondelete="CASCADE"), index=True)
-    plan_case_id: Mapped[int] = mapped_column(ForeignKey("test_plan_cases.id", ondelete="CASCADE"), index=True)
+    # Deleting a plan or its membership detaches the log, never the case history.
+    plan_id: Mapped[int | None] = mapped_column(ForeignKey("test_plans.id", ondelete="SET NULL"), index=True)
+    plan_case_id: Mapped[int | None] = mapped_column(ForeignKey("test_plan_cases.id", ondelete="SET NULL"), index=True)
+    source_plan_id: Mapped[int | None] = mapped_column(Integer)
+    plan_name: Mapped[str] = mapped_column(String(256), default="", server_default="")
+    version: Mapped[str] = mapped_column(String(64), default="", server_default="")
     case_id: Mapped[int] = mapped_column(ForeignKey("test_cases.id", ondelete="CASCADE"), index=True)
     case_revision: Mapped[int] = mapped_column(Integer, default=1)
     exec_status: Mapped[str] = mapped_column(String(24))
     actual_result: Mapped[str] = mapped_column(Text, default="")
     bug_ids: Mapped[str] = mapped_column(String(256), default="")
+    expectation_snapshot: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     executed_by: Mapped[str] = mapped_column(String(64), index=True)
     executed_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
 

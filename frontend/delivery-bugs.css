@@ -1,0 +1,67 @@
+.rdb-tabs { display:flex; align-items:center; flex-wrap:wrap; gap:4px; }
+.rdb-tabs button { font:inherit; font-size:13px; border:0; padding:8px 10px; cursor:pointer; background:transparent; color:#53627b; border-radius:6px; }
+.rdb-tabs b { margin-left:4px; font-variant-numeric:tabular-nums; }
+.rdb-tabs button:hover { background:#f1f5f9; }
+.rdb-tabs button[aria-pressed="true"] { background:#e4f5f1; color:#05685d; font-weight:600; }
+.rdb .rdb-filters { margin:16px 0 12px; }
+.rdb .rdb-filters input { width:250px; max-width:100%; }
+.rdb .rdb-filters select { width:auto; max-width:180px; }
+.rdb-table { min-width:750px; }
+.rdb-table td:nth-child(2) { min-width:175px; max-width:390px; }
+.rdb-table td:nth-child(2) .rd-link, .rdb-table td:nth-child(2) .rd-muted { white-space:normal; text-align:left; overflow-wrap:anywhere; }
+.rdb-table td:last-child { min-width:140px; }
+.rdb-table .rd-muted { margin-top:4px; }
+.rdb-dialog .el-dialog__title { overflow-wrap:anywhere; }
+.rdb-dialog .el-dialog__body { max-height:calc(92dvh - 155px); overflow:auto; padding-inline:2px 6px; }
+.rdb-flow { padding:10px 14px; line-height:1.7; border-left:3px solid #087f72; background:#edf8f6; color:#0b655b; font-size:13px; }
+.rd-bar + .rdb-flow { margin-top:14px; }
+.rdb-detail { display:grid; grid-template-columns:74px minmax(0,1fr); gap:8px 12px; margin:16px 0; font-size:14px; line-height:1.55; }
+.rdb-detail dt { color:#67758a; }
+.rdb-detail dd { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; color:#202c45; }
+.rdb-detail .rd-link + .rd-link { margin-left:10px; }
+.rdb-action { border-top:1px solid #e1e6ef; padding-top:16px; }
+.rdb-action strong { color:#202c45; }
+.rdb-alert { color:#993a18; background:#fff3e9; padding:10px; border-radius:6px; }
+@media (max-width:560px) {
+  .rdb .rdb-filters input { width:100%; }
+  .rdb .rdb-filters select { flex:1; min-width:92px; }
+  .rdb-tabs button { padding:7px; }
+  .rdb-detail { grid-template-columns:62px minmax(0,1fr); gap:6px; font-size:13px; }
+}
+.rdb .rdb-pages { margin-block:4px 10px; }
+.rdb .rdb-pages button { font-size:14px; }
+.rdb-metrics, .rdb-checks { display:grid; gap:1px; background:#dfe9ec; border:1px solid #dfe9ec; border-radius:8px; overflow:hidden; }
+.rdb-metrics { grid-template-columns:repeat(5,minmax(0,1fr)); }
+.rdb-checks { grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)); }
+.rdb-metrics button, .rdb-checks button { display:flex; color:#425775; background:#fff; cursor:pointer; border:0; font:inherit; font-size:13px; padding:14px; gap:4px; align-items:baseline; text-align:left; }
+.rdb-metrics button { flex-direction:column; }
+.rdb-checks button { justify-content:space-between; }
+.rdb-metrics b, .rdb-checks b { font-size:22px; color:#202c45; font-variant-numeric:tabular-nums; }
+.rdb-metrics button:is(:hover,[aria-pressed="true"]), .rdb-checks button:is(:hover,[aria-pressed="true"]),
+.rdb-breakdown button[aria-pressed="true"] { background:#e7f6f3; color:#066959; }
+.rdb-breakdown button { min-width:30px; min-height:26px; font-variant-numeric:tabular-nums; }
+.rdb-drill { border-top:1px solid #dfe9ec; padding:18px 0 8px; margin-top:18px; }
+@media (max-width:600px) {
+  .rdb-metrics { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .rdb-metrics button { padding:10px; }
+}
+.rdb .rdb-date { padding-bottom:14px; border-bottom:1px solid #e1e6ef; margin:0 0 14px; }
+.rdb .rdb-date > input[type=date] { width:144px; font-size:13px; }
+.rdb .rdb-tabs > input[type=search] { width:238px; max-width:100%; }
+.rdb .rdb-states { margin:8px 0 10px; }
+.rdb .rdb-states button { padding:5px 9px; border:1px solid #e0e8eb; }
+.rdb .rdb-states button[aria-pressed=true] { border-color:#7cbcb2; }
+.rdb .rdb-quality { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.rdb .rdb-quality button { flex-wrap:wrap; }
+.rdb .rdb-quality b { font-size:18px; }
+.rdb .rdb-trend { grid-column:1/-1; }
+.rdb .rdb-trend td:first-child { white-space:nowrap; }
+.rdb .rdb-trend tr:last-child { background:#f0f8f6; }
+.rdb .rdb-breakdown :is(th,td) { padding:7px 8px; }
+@media(max-width:700px) {
+  .rdb .rdb-quality { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .rdb .rdb-date { gap:6px; }
+  .rdb .rdb-date > input[type=date] { flex:1; min-width:120px; }
+  .rdb .rdb-date > span:first-child { width:100%; }
+  .rdb .rdb-tabs > input[type=search] { flex:1; min-width:150px; }
+}

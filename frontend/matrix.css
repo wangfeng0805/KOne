@@ -169,6 +169,20 @@
 .cr-rule-search[open] { max-height:330px; overflow:auto; }
 .cr-review { overflow-wrap:anywhere; }
 .matrix-example .el-dialog__body { max-height:calc(90vh - 90px); overflow:auto; line-height:1.6; }
+.cr-round-matrix { margin:12px 0; white-space:normal; }
+.cr-round-matrix > summary { font-weight:600; }
+.cr-round-matrix .cm-grid { min-height:0; max-height:292px; margin-top:8px; }
+.cr-round-matrix .cm-grid table { min-width:0; }
+.cr-round-matrix .cm-grid th:first-child { width:94px; }
+.cr-round-matrix .cm-grid th:last-child { width:118px; }
+.cr-round-matrix .cm-grid :is(td,th) { padding:6px 8px; }
+.cr-round-matrix button[aria-label] { cursor:pointer; color:#2355c0; font-weight:600; border:0; background:transparent; padding:2px; }
+.cr-round-matrix button[aria-label]:hover { text-decoration:underline; }
+@container (max-width:540px) {
+  .cr-round-matrix .cm-grid table { min-width:400px; }
+  .cr-round-matrix .cm-grid th:first-child { width:76px; white-space:normal; }
+  .cr-round-matrix .cm-grid th:last-child { width:82px; }
+}
 .cm-board {flex:1;min-width:0;display:flex;flex-direction:column;gap:12px;background:white;padding:20px;overflow:auto;color:#203958;font-size:14px}
 .cm-top,.cm-summary {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .cm-top h2 {margin:0 auto 0 0;font-size:20px}

@@ -126,22 +126,28 @@ def tree(db: Session, library_id: int) -> list[dict]:
     return roots
 
 
-def ensure_path(db: Session, library_id: int, path: str) -> int | None:
-    """把 '/会员卡/次卡(#12)'、'会员卡>次卡' 或禅道导出的纯叶子模块名 '次卡(#337)' 解析为模块 ID。"""
+def path_parts(path: str) -> tuple[list[str], bool]:
+    """Normalize a module path and identify ZenTao shorthand without creating a directory."""
     cleaned = _ZENTAO_ID.sub("", path or "").strip()
     if not cleaned or cleaned == "/":
-        return None
+        return [], False
     raw_strip = cleaned.strip("/")
     # A user-specified absolute path is not a ZenTao shorthand, even when only a root is supplied.
     shorthand = not cleaned.startswith("/") or bool(_ZENTAO_ID.search(path))
     if shorthand and raw_strip in MODULE_ALIASES:
         cleaned = MODULE_ALIASES[raw_strip]
     parts = [p.strip() for p in re.split(r"[/>＞]", cleaned) if p.strip()]
+    validate_path("/".join(parts))
+    return parts, shorthand and len(parts) == 1
+
+
+def ensure_path(db: Session, library_id: int, path: str) -> int | None:
+    """把 '/会员卡/次卡(#12)'、'会员卡>次卡' 或禅道导出的纯叶子模块名 '次卡(#337)' 解析为模块 ID。"""
+    parts, shorthand = path_parts(path)
     if not parts:
         return None
-    validate_path("/".join(parts))
     # 禅道导出仅含叶子名（无路径分隔符）时，优先匹配库中已有模块节点，避免在根级重复创建
-    if shorthand and len(parts) == 1:
+    if shorthand:
         existing = (db.query(Module)
                     .filter_by(library_id=library_id, name=parts[0])
                     .order_by(Module.id).first())

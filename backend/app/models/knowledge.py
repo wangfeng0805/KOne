@@ -172,6 +172,24 @@ class FeatureSpec(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class PrdTemplateSettings(Base):
+    """系统共用的 PRD 模板目录，乐观锁防止管理员互相覆盖。"""
+    __tablename__ = "prd_template_settings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    items: Mapped[list] = mapped_column(JSON)
+    default_id: Mapped[str] = mapped_column(String(64))
+    revision: Mapped[int] = mapped_column(default=1)
+    __mapper_args__ = {"version_id_col": revision}
+
+
+class PrdFile(Base):
+    """独立文件与目录现行 PRD 分开，归档副本只创建一次。"""
+    __tablename__ = "prd_files"
+    feature_id: Mapped[int] = mapped_column(ForeignKey("feature_specs.id", ondelete="CASCADE"), primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    archive_id: Mapped[int | None] = mapped_column(ForeignKey("archive_documents.id", ondelete="SET NULL"), unique=True)
+
+
 class FeatureSpecDocument(Base):
     """功能点与底层历史归档文档的多对多关联。"""
     __tablename__ = "feature_spec_documents"
@@ -185,3 +203,69 @@ class FeatureSpecDocument(Base):
     note: Mapped[str] = mapped_column(String(300), default="")
     added_by: Mapped[str] = mapped_column(String(64), default="")
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FeaturePrdRevision(Base):
+    """一次正文保存。知识库的发布修订号与这里的编辑历史各自独立。"""
+    __tablename__ = "feature_prd_revisions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    feature_id: Mapped[int] = mapped_column(ForeignKey("feature_specs.id", ondelete="CASCADE"), index=True)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    current_prd: Mapped[str] = mapped_column(Text)
+
+
+class FeaturePrdImage(Base):
+    """未保存的图片仅上传者可见，首次写入正文后与历史正文一同保留。"""
+    __tablename__ = "feature_prd_images"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    feature_id: Mapped[int] = mapped_column(ForeignKey("feature_specs.id", ondelete="CASCADE"), index=True)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attached: Mapped[bool] = mapped_column(Boolean, default=False)
+    media_type: Mapped[str] = mapped_column(String(40))
+    data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+
+
+class PrdDesignSnapshot(Base):
+    """One immutable source record per PRD image. Body revisions keep the image ID."""
+    __tablename__ = "prd_design_snapshots"
+    image_id: Mapped[str] = mapped_column(
+        ForeignKey("feature_prd_images.id", ondelete="CASCADE"), primary_key=True
+    )
+    file_key: Mapped[str] = mapped_column(String(128), index=True)
+    node_id: Mapped[str] = mapped_column(String(48))
+    version: Mapped[str] = mapped_column(String(128))
+    source_url: Mapped[str] = mapped_column(String(512))
+    title: Mapped[str] = mapped_column(String(512))
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FeaturePrdLike(Base):
+    """PRD 文档底部点赞记录（每人每文档一条）。"""
+    __tablename__ = "feature_prd_likes"
+    feature_id: Mapped[int] = mapped_column(
+        ForeignKey("feature_specs.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    actor_name: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FeaturePrdComment(Base):
+    """PRD 文档评论（支持附带已上传的图片 ID）。"""
+    __tablename__ = "feature_prd_comments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    feature_id: Mapped[int] = mapped_column(
+        ForeignKey("feature_specs.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    actor: Mapped[str] = mapped_column(String(64))
+    actor_name: Mapped[str] = mapped_column(String(64), default="")
+    content: Mapped[str] = mapped_column(Text, default="")
+    image_ids: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

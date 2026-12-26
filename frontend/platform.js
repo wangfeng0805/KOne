@@ -619,6 +619,7 @@ window.PlatformPanel = {
           <strong>平台管理</strong>
           <template v-for="(entries,group) in groups" :key="group">
             <small>{{group}}</small>
+            <slot v-if="group==='系统管理' && user.role==='admin'" name="prd-templates"></slot>
             <button v-for="(label,key) in entries" :key="key" :aria-label="label" :class="{current:tab===key}" @click="key==='logs'?$emit('logs'):show(key)">{{label}}<em v-if="planned[key]">规划中</em></button>
           </template>
         </nav>

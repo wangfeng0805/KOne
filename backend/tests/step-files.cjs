@@ -33,8 +33,11 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     page.on('response', r=>{if(r.status()>=400) errors.push(r.status()+' '+r.url())});
     const login=await page.request.post(origin+'/api/auth/login',{data:{username:'qa_test',password:'qa_fixture_123'}});
     await page.addInitScript(t=>{
+      if (window.top !== window) return; // The PDF viewer has its own isolated frame.
       localStorage.setItem('tc_token',t);
-      Object.defineProperty(navigator,'clipboard',{value:{write: async ([item])=>{
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+        writeText:async text=>{window.copiedLink=text;},
+        write: async ([item])=>{
         window.copied=(await item.getType('image/png')).size;
       }}});
     },(await login.json()).token);
@@ -72,8 +75,27 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     await (await chooser).setFiles({name:'核对.txt',mimeType:'text/plain',buffer:Buffer.from('case')});
     await confirm();
     await rows.nth(1).getByText('核对.txt').waitFor();
+    // Real PDF and workbook bytes, plus an unsupported file, stay on the same step.
+    require('node:child_process').execFileSync(process.env.KASI_PYTHON || 'python3', ['-B','-c', `
+from openpyxl import Workbook
+from pypdf import PdfWriter
+doc=PdfWriter()
+doc.add_blank_page(width=200,height=300)
+doc.write('示意.pdf')
+book=Workbook()
+book.active.append(['校验金额', '两位小数'])
+book.save('规则.xlsx')
+`], {cwd:tmp});
+    fs.writeFileSync(path.join(tmp,'原始数据.bin'),'sample');
+    for(const name of ['示意.pdf','规则.xlsx','原始数据.bin']){
+      const picking=page.waitForEvent('filechooser');
+      await rows.nth(1).getByText('添加附件').click();
+      await (await picking).setFiles(path.join(tmp,name));
+      await confirm();
+      await rows.nth(1).locator('.step-file').getByText(name,{exact:true}).waitFor();
+    }
     await rows.nth(1).getByTitle('上移步骤').click();
-    assert.equal(await rows.first().locator('.step-file').count(),2);
+    assert.equal(await rows.first().locator('.step-file').count(),5);
     if(process.env.KASI_SHOTS) await form.locator('.steps-table').screenshot({path:path.join(process.env.KASI_SHOTS,'steps.png')});
     await form.getByRole('button',{name:'保存',exact:true}).click();
     await confirm();
@@ -82,10 +104,56 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     await form.getByRole('button',{name:'返回',exact:true}).click();
     await page.locator('.case-grid').getByText(title).click();
     await rows.first().getByText('核对.txt').waitFor();
-    assert.equal(await rows.first().locator('.step-file').count(),2);
+    assert.equal(await rows.first().locator('.step-file').count(),5);
     assert.equal(await rows.nth(1).locator('.step-file').count(),0);
+    const file=name=>rows.first().locator('.step-file').filter({hasText:name});
+    const viewer=page.locator('.case-file-preview:visible');
+    const closePreview=async()=>{
+      await viewer.getByText('关闭',{exact:true}).click();
+      await viewer.waitFor({state:'hidden'});
+    };
+    await file('示意.pdf').getByText('示意.pdf',{exact:true}).click();
+    await viewer.locator('iframe').waitFor();
+    assert.match(await viewer.locator('iframe').getAttribute('src'),/^blob:/);
+    await closePreview();
+    await file('规则.xlsx').getByText('规则.xlsx',{exact:true}).click();
+    await viewer.getByText(/校验金额.*两位小数/).waitFor();
+    await closePreview();
+    await file('原始数据.bin').getByText('原始数据.bin',{exact:true}).click();
+    await viewer.getByText(/无法在线预览/).waitFor();
+    const getting=page.waitForEvent('download');
+    await viewer.getByText('下载',{exact:true}).click();
+    const downloaded=await getting;
+    assert.equal(downloaded.suggestedFilename(),'原始数据.bin');
+    assert.equal(fs.readFileSync(await downloaded.path(),'utf8'),'sample');
+    await closePreview();
+
+    const copy=file('规则.xlsx').getByText('复制链接',{exact:true});
+    await copy.click();
+    const link=await page.evaluate(()=>window.copiedLink);
+    assert.equal(new URL(link).origin,origin);
+    assert.equal(new URL(link).search,'');
+    assert.match(new URL(link).hash,/^#step-file[/][0-9]+$/);
+    const receiver=await browser.newPage();
+    receiver.setDefaultTimeout(7000);
+    await receiver.goto(link);
+    await receiver.getByPlaceholder('用户名').fill('qa_test');
+    await receiver.getByPlaceholder('密码').fill('qa_fixture_123');
+    await receiver.getByRole('button',{name:'登录'}).click();
+    await receiver.locator('.case-file-preview').getByText(/校验金额.*两位小数/).waitFor();
+    await receiver.close();
+
+    await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{value:undefined});});
+    await copy.click();
+    const manual=file('规则.xlsx').locator('input[readonly]');
+    await manual.waitFor();
+    assert.equal(await manual.inputValue(),link);
+    assert.ok(await manual.evaluate(el=>el.selectionEnd===el.value.length && el.selectionStart===0));
+    await rows.first().getByText('复制图片',{exact:true}).click();
+    await page.getByText(/右键.*复制/).first().waitFor();
+    assert.equal(await form.locator('[href*="token="],[src*="token="]').count(),0);
     await rows.first().getByTitle('解除步骤关联').first().click();
-    assert.equal(await rows.first().locator('.step-file').count(),1);
+    assert.equal(await rows.first().locator('.step-file').count(),4);
     await form.getByRole('button',{name:'保存',exact:true}).click();
     await confirm();
     await form.getByText(/第 2 版/).waitFor();

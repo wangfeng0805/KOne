@@ -1,7 +1,7 @@
 """核心业务数据模型：用例库、目录、用例、历史、附件、生成任务、反馈与审计。"""
 from datetime import datetime
 
-from sqlalchemy import (JSON, DateTime, ForeignKey, Integer, LargeBinary, String, Text,
+from sqlalchemy import (JSON, Boolean, DateTime, ForeignKey, Integer, LargeBinary, String, Text,
                         UniqueConstraint, case, func, select)
 from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
@@ -102,6 +102,7 @@ class TestCase(Base):
     keywords: Mapped[str] = mapped_column(String(512), default="")
     version: Mapped[str] = mapped_column(String(64), default="")
 
+    environments: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     projects: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     tags: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
 
@@ -232,3 +233,29 @@ class SystemParameter(Base):
     __tablename__ = "system_parameters"
     key: Mapped[str] = mapped_column(String(96), primary_key=True)
     value: Mapped[int] = mapped_column(Integer)
+
+
+class UserMemoryPreference(Base):
+    """账号级长期记忆开关与自动沉淀偏好。"""
+    __tablename__ = "user_memory_preferences"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    auto_extract: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class UserMemory(Base):
+    """员工个人长期记忆（仅本人可见，按 user_id 隔离；冲突时以团队 AI 知识库为准）。"""
+    __tablename__ = "user_memories"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    category: Mapped[str] = mapped_column(String(16), default="episode", index=True)  # profile | episode
+    product: Mapped[str] = mapped_column(String(128), default="")
+    content: Mapped[str] = mapped_column(Text)
+    source_query: Mapped[str] = mapped_column(String(240), default="")
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    embedding: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    hit_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

@@ -1,0 +1,9 @@
+.rm-filters{margin:20px 0 14px}
+.rm-filters input[type=search]{width:245px}
+.rm-notice{font-size:13px;color:#10695b;background:#eff8f6;border-radius:8px;padding:11px 14px;margin-bottom:14px}
+.rm-notice.warn,.rd-tag.rm-lead{background:#fff6e6;color:#925510}
+.rm-issue{color:#ae3a26}
+.rm-table td{max-width:225px}
+.rm-table .rd-tag{display:inline-flex;margin:2px 0}
+.rm-directory .rd-scroll{margin-top:12px}
+.rd-fields>label.rm-flag,.rm-directory label{display:flex;align-items:center;gap:7px;flex-direction:row;cursor:pointer}

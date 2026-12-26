@@ -52,6 +52,13 @@ let card={job_id:job.id,type:'coverage',revision:4,items,total_parts:1,cursor:1,
     page.on('pageerror',error=>errors.push(error.message));
     await page.route('**/*',route=>{
       const req=route.request(),p=new URL(req.url()).pathname;
+      // The intentionally rejected request emits a diagnostic, not a second business operation.
+      if (p === '/api/platform/runtime-logs/browser' && req.method() === 'POST') {
+        const diagnostic = req.postDataJSON();
+        assert.equal(diagnostic.kind, 'http');
+        assert.equal(diagnostic.status, 409);
+        return route.fulfill({json:{ok:true}});
+      }
       if(p==='/' || p.startsWith('/static/')) return route.fulfill({path:path.join(root,p==='/'?'index.html':p.slice(8))});
       if(req.method()==='POST') posts.push([p,req.postDataJSON()]);
       if(p===endpoint){

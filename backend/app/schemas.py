@@ -4,12 +4,31 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .services.scope import normalize
+from .services.expectations import normalize_rule, normalize_environments
 
 Projects = Annotated[list[str], AfterValidator(lambda v: normalize(v, projects=True))]
 Tags = Annotated[list[str], AfterValidator(normalize)]
 
 
+Environments = Annotated[list[str], AfterValidator(normalize_environments)]
+
+
+class ExpectedOverride(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    customer: str = Field("", max_length=96)
+    project: str = Field("", max_length=96)
+    environment: str = Field("", max_length=96)
+    expected: str = Field(min_length=1, max_length=4000)
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        self.customer, self.project, self.environment = normalize_rule(
+            self.customer, self.project, self.environment)
+        return self
+
+
 class Step(BaseModel):
+    expected_overrides: list[ExpectedOverride] | None = Field(None, max_length=64)
     step: str = ""
     expected: str = ""
     level: int = 0
@@ -17,7 +36,17 @@ class Step(BaseModel):
     attachment_ids: list[Annotated[int, Field(gt=0)]] | None = Field(default=None, max_length=100)
 
 
+class ExpectationPreview(BaseModel):
+    customer: str = Field("", max_length=96)
+    project: str = Field("", max_length=128)
+    environment: str = Field("", max_length=96)
+    projects: Projects = []
+    environments: Environments = []
+    steps: list[Step]
+
+
 class CaseBase(BaseModel):
+    environments: Environments = []
     library_id: int = 1
     module_id: int | None = None
     product: str = ""
@@ -43,6 +72,8 @@ class CaseBase(BaseModel):
     @field_validator("steps")
     @classmethod
     def _drop_empty(cls, v: list[Step]):
+        if any(s.expected_overrides and not s.step.strip() for s in v):
+            raise ValueError("请为定制预期填写操作步骤")
         if any(s.attachment_ids and not s.step.strip() for s in v):
             raise ValueError("请为带有附件的步骤填写操作内容")
         return [s for s in v if s.step.strip() or s.expected.strip()]
@@ -108,6 +139,7 @@ class BatchUpdate(BaseModel):
 
 
 class CaseActivityFilters(BaseModel):
+    environment: str = Field("", max_length=96)
     step_gap: Literal["incomplete", "no_steps", "no_action", "no_expected", "some_expected"] | None = None
     created_by: str = ""
     updated_by: str = ""
@@ -159,6 +191,7 @@ class SearchRequest(BaseModel):
 
 
 class SimilarRequest(BaseModel):
+    environments: Environments = []
     projects: Projects = []
     product: str = ""
     module_name: str = ""

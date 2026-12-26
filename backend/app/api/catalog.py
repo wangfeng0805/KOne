@@ -1,5 +1,6 @@
 """用例库与模块树。"""
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..services.audit import record
@@ -44,17 +45,39 @@ def create_library(body: LibraryIn, db: Session = Depends(get_db), user: User = 
 @router.get("/libraries/{library_id}/scope")
 def scope_options(library_id: int, db: Session = Depends(get_db), _: User = Depends(require_qa)):
     projects, tags, creators, updaters = set(), set(), set(), set()
-    rows = db.query(TestCase.projects, TestCase.tags, TestCase.owner, TestCase.updated_by).filter(
+    environments, rule_customers = set(), set()
+    rows = db.query(TestCase.projects, TestCase.tags, TestCase.owner, TestCase.updated_by, TestCase.environments).filter(
         TestCase.status != "deleted", TestCase.library_id == library_id)
-    for keys, labels, creator, updater in rows.yield_per(1000):
+    for keys, labels, creator, updater, envs in rows.yield_per(1000):
+        environments.update(envs)
         projects.update(keys)
         tags.update(labels)
         if creator:
             creators.add(creator)
         if updater:
             updaters.add(updater)
+    # Extract only scope names, never transfer all case steps or custom text.
+    if db.get_bind().dialect.name == "postgresql":
+        sql = """SELECT DISTINCT r->>'customer', r->>'project', r->>'environment'
+                 FROM test_cases c, json_array_elements(c.steps) s,
+                      json_array_elements(CASE WHEN json_typeof(s->'expected_overrides') = 'array'
+                          THEN s->'expected_overrides' ELSE '[]'::json END) r
+                 WHERE c.library_id=:lib AND c.status != 'deleted'"""
+    else:
+        sql = """SELECT DISTINCT json_extract(r.value,'$.customer'), json_extract(r.value,'$.project'),
+                      json_extract(r.value,'$.environment')
+                 FROM test_cases c, json_each(c.steps) s, json_each(s.value,'$.expected_overrides') r
+                 WHERE c.library_id=:lib AND c.status != 'deleted'"""
+    for customer, project, env in db.execute(text(sql), {"lib": library_id}):
+        if customer:
+            rule_customers.add(customer)
+        if project:
+            projects.add(project)
+        if env:
+            environments.add(env)
     projects.discard(STANDARD)
-    return {"projects": sorted(projects), "tags": sorted(tags), "customers": customers(sorted(projects)),
+    return {"projects": sorted(projects), "tags": sorted(tags), "environments": sorted(environments),
+            "customers": sorted(rule_customers.union(customers(sorted(projects)))),
             "creators": sorted(creators), "updaters": sorted(updaters)}
 
 

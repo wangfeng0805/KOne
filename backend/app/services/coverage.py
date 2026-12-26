@@ -66,6 +66,15 @@ def collect_sources(db, username, attachment_ids, confirmed, message, *, origina
 _sources = collect_sources
 
 
+def job_sources(db, job, *, original=False):
+    if job.state.get("delivery_review"):
+        from .delivery_analysis import sources
+        return sources(db, job)
+    state = job.state
+    return collect_sources(db, job.owner, state["attachment_ids"], state.get("confirmed") or {},
+                           state.get("message", ""), original=original)
+
+
 def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on_error=False):
     client = llm.chat_client()
     if client is None or not docs:

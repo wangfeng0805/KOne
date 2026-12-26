@@ -72,12 +72,21 @@ def _link_sources(db: Session, user: str, links: list[str], zentao_host: str, ki
                                         message="暂不支持自动读取此类链接，如需参考请下载后上传", parent=parent))
             continue
         key = _document_key(url)
-        if typ == "yuque" and shared is not None and key in shared:
-            shared[key].setdefault("parents", [shared[key]["parent"]]).append(parent)
+        if typ == "figma":
+            try:
+                key = ext.canonical_figma_url(url)
+            except ext.SourceError:
+                key = None  # fetch_link returns a sanitized failure row.
+        deduplicate = typ in ("yuque", "figma") and shared is not None and key is not None
+        if deduplicate and key in shared:
+            for row in shared[key]:
+                parents = row.setdefault("parents", [row["parent"]])
+                if parent not in parents:
+                    parents.append(parent)
             continue
         rows = ext.fetch_link(db, user, url, kind, parent=parent)
-        if typ == "yuque" and shared is not None and rows:
-            shared[key] = rows[0]
+        if deduplicate and rows:
+            shared[key] = rows
         out.extend(rows)
     return out
 

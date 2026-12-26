@@ -141,3 +141,158 @@ def test_undo_cannot_relink_deleted_file(client):
     assert client.delete(f"/api/attachments/{aid}").is_success
     assert client.post(f"/api/operations/{log['id']}/undo").status_code == 409
     assert not client.get(path).json()["steps"][0]["attachment_ids"]
+
+
+def test_review_and_execution_expose_only_the_current_steps_own_files(client, request):
+    from sqlalchemy import event
+    from app.db import SessionLocal, engine
+    from app.models import CaseReview, TestExecutionLog, TestPlan
+
+    linked, other, general = (upload(client, name) for name in ("说明.txt", "第二份.txt", "整例.txt"))
+    path = create(client, attachment_ids=[linked, general], steps=[
+        {"step": "查看", "attachment_ids": [linked]}, {"step": "提交", "attachment_ids": [linked]},
+    ])
+    cid = int(path.split("/")[-1])
+    second = create(client, attachment_ids=[other], steps=[{"step": "测试", "attachment_ids": [other]}])
+    cid2 = int(second.split("/")[-1])
+    plan = client.post("/api/test-plans", json={"name": "查附件", "case_ids": [cid, cid2]}).json()
+    review = client.post("/api/case-reviews", json={
+        "title": "核对附件", "case_ids": [cid, cid2], "reviewers": ["admin"],
+    }).json()
+    plan_url = f"/api/test-plans/{plan['id']}"
+    review_url = f"/api/case-reviews/{review['id']}"
+
+    def cleanup():
+        with SessionLocal() as db:
+            db.query(TestExecutionLog).filter_by(plan_id=plan["id"]).delete()
+            db.delete(db.get(TestPlan, plan["id"]))
+            db.delete(db.get(CaseReview, review["id"]))
+            db.commit()
+
+    request.addfinalizer(cleanup)
+    queries = []
+
+    def count_files(conn, cursor, statement, parameters, context, executemany):
+        if "FROM attachments" in statement:
+            queries.append(statement)
+
+    for detail in (plan_url, review_url):
+        queries.clear()
+        event.listen(engine, "before_cursor_execute", count_files)
+        try:
+            items = {i["case_id"]: i for i in client.get(detail).json()["items"]}
+        finally:
+            event.remove(engine, "before_cursor_execute", count_files)
+        assert items[cid]["attachments"] == [
+            {"id": linked, "filename": "说明.txt", "mime": "text/plain", "size": 7}
+        ]
+        assert [s["attachment_ids"] for s in items[cid]["steps"]] == [[linked], [linked]]
+        assert [a["id"] for a in items[cid2]["attachments"]] == [other]
+        assert len(queries) == 1 and "extracted_text" not in queries[0]
+
+    assert client.put(f"{plan_url}/cases/{cid}/execute", json={"exec_status": "passed"}).is_success
+    assert client.delete(f"/api/attachments/{linked}?expected_revision=1").is_success
+    for detail in (plan_url, review_url):
+        row = next(i for i in client.get(detail).json()["items"] if i["case_id"] == cid)
+        assert row["attachments"] == [] and not any(s["attachment_ids"] for s in row["steps"])
+        if detail == plan_url:
+            assert row["last_expectation"]["steps"][0]["attachment_ids"] == [linked]
+            assert "说明.txt" not in str(row["last_expectation"])
+
+
+def test_attachment_preview_and_download_access(client, request):
+    from pathlib import Path
+    from app.db import SessionLocal
+    from app.models import Attachment, Profile, User
+    from app.services.auth import create_token
+
+    aid = upload(client)
+    path = f"/api/attachments/{aid}"
+    with SessionLocal() as db:
+        users = [User(username=name, password_hash="unused", role="member")
+                 for name in ["step_qa", "step_pm"]]
+        db.add_all(users)
+        db.flush()
+        ids = [u.id for u in users]
+        db.add(Profile(user_id=users[1].id, jobs=["PM"]))
+        qa, pm = [{"Authorization": "Bearer " + create_token(user)} for user in users]
+        db.commit()
+
+    def cleanup():
+        with SessionLocal() as db:
+            db.query(Profile).filter(Profile.user_id.in_(ids)).delete()
+            db.query(User).filter(User.id.in_(ids)).delete()
+            db.commit()
+
+    request.addfinalizer(cleanup)
+    for url in (path, path + "/file", path + "/file?download=true"):
+        assert client.get(url, headers={"Authorization": ""}).status_code == 401
+        assert client.get(url, headers=pm).status_code == 403
+        assert client.get(url, headers=qa).status_code == 404  # Pending attachment is owner-only.
+    assert client.get(path).json() == {"id": aid, "filename": "条件说明.txt", "mime": "text/plain",
+                                        "size": 7, "preview": "example"}
+    create(client, attachment_ids=[aid], steps=[{"step": "查附件", "attachment_ids": [aid]}])
+    preview = client.get(path, headers=qa)
+    assert preview.json()["preview"] == "example"
+    assert "no-store" in preview.headers.get("cache-control", "")
+    assert client.get(path, headers=pm).status_code == 403
+    normal = client.get(path + "/file", headers=qa)
+    assert normal.content == b"example" and normal.headers["content-disposition"].startswith("inline;")
+    download = client.get(path + "/file?download=true", headers=qa)
+    assert download.content == b"example" and download.headers["content-disposition"].startswith("attachment;")
+    assert download.headers["x-content-type-options"] == "nosniff"
+    with SessionLocal() as db:
+        Path(db.get(Attachment, aid).stored_path).unlink()
+    for url in (path, path + "/file"):
+        assert client.get(url).status_code == 404
+    assert client.delete(path).is_success
+    assert client.get(path).status_code == 404
+
+
+def test_preview_excerpt_office_and_untrusted_types(client):
+    workbook = _xlsx([["测试", "样例"], ["人数", 80]])
+    text = "示例" * 2100
+    for name, data, mime, expected in [
+        ("明细.xlsx", workbook, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "人数"),
+        ("说明.txt", text.encode(), "text/plain", text[:4000]),
+        ("文档.html", b"<b>example</b>", "text/html", "<b>example</b>"),
+        ("包.zip", b"other", "application/octet-stream", ""),
+    ]:
+        row = client.post("/api/attachments", files={"file": (name, data, mime)}).json()
+        url = f"/api/attachments/{row['id']}"
+        result = client.get(url).json()
+        assert expected in result["preview"] and len(result["preview"]) <= 4000
+        if name.endswith(".zip"):
+            assert not result["preview"]
+        assert set(result) == {"id", "filename", "mime", "size", "preview"}
+        if mime != "text/plain":
+            res = client.get(url + "/file")
+            assert res.headers["content-disposition"].startswith("attachment;")
+            assert res.content == data
+
+
+def test_inline_media_allowlist_and_deleted_case(client, monkeypatch):
+    from app.db import SessionLocal
+    from app.models import TestCase
+    from app.services import doc_parser
+
+    monkeypatch.setattr(doc_parser, "parse_file", lambda *args: ("", ""))
+    for name, mime, disposition in [
+        ("步骤.pdf", "application/pdf", "inline"),
+        ("截图.png", "image/png", "inline"),
+        ("矢量.svg", "image/svg+xml", "attachment"),
+    ]:
+        result = client.post("/api/attachments", files={"file": (name, b"sample", mime)})
+        aid = result.json()["id"]
+        detail = f"/api/attachments/{aid}"
+        file = client.get(detail + "/file")
+        assert file.headers["content-disposition"].startswith(disposition + ";")
+        assert file.headers["x-content-type-options"] == "nosniff"
+        download = client.get(detail + "/file?download=true")
+        assert download.headers["content-disposition"].startswith("attachment;")
+        path = create(client, attachment_ids=[aid])
+        with SessionLocal() as db:
+            db.get(TestCase, int(path.split("/")[-1])).status = "deleted"
+            db.commit()
+        assert client.get(detail).status_code == 404
+        assert client.get(detail + "/file").status_code == 404

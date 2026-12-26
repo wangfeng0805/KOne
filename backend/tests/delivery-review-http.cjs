@@ -1,0 +1,167 @@
+// End-to-end delivery review and QA handoff. All data is generated in a test-only DB.
+// KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/delivery-review-http.cjs
+const assert = require('node:assert/strict')
+const {spawn} = require('node:child_process')
+const {once} = require('node:events')
+const {createInterface} = require('node:readline')
+const {mkdtempSync,rmSync} = require('node:fs')
+const path = require('node:path')
+const {chromium} = require('playwright')
+
+async function main() {
+  const tmp = mkdtempSync(path.join(require('node:os').tmpdir(),'kone-review-'))
+  const env={...process.env,TMPDIR:tmp,KASIQA_TEST_MODE:'1',KASIQA_TEST_USER:'review_fixture',KASIQA_TEST_PASSWORD:'fixture_only_123'}
+  delete env.DATABASE_URL
+  const server=spawn(process.env.KASI_PYTHON || 'python3',['-B','-c',`
+import base64, socket, sys, uvicorn
+def isolated(event, args):
+    if event == 'socket.connect' and isinstance(args[1], tuple):
+        raise AssertionError('unexpected outbound request')
+sys.addaudithook(isolated)
+from app.config import require_test_database
+from app.db import engine
+require_test_database(str(engine.url))
+from app.main import app
+from app.services import external_docs
+
+def figma(url):
+    return dict(title='退款确认画框', file_key='RefundExample', node_id='7:3',
+                version='V2', source_url=url, fetched_at='2026-01-02T14:00:00+00:00',
+                image=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='))
+external_docs.fetch_figma=figma
+external_docs.ocr_image_bytes=lambda data: '退款确认按钮显示累计金额。'
+sock=socket.socket()
+sock.bind(('127.0.0.1',0))
+print(sock.getsockname()[1],flush=True)
+uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
+`],{cwd:path.join(__dirname,'..'),env,stdio:['ignore','pipe','inherit']})
+  let browser
+  try {
+    const [port]=await once(createInterface({input:server.stdout}),'line',{signal:AbortSignal.timeout(20000)})
+    assert.ok(Number(port))
+    const origin='http://127.0.0.1:'+port
+    browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE})
+    const page=await browser.newPage({viewport:{width:1440,height:920}})
+    const errors=[]
+    page.setDefaultTimeout(7000)
+    page.on('pageerror',e=>errors.push(e.message))
+    page.on('response',r=>{ if(r.status()>=400)errors.push(r.status()+' '+new URL(r.url()).pathname) })
+    await page.route('**/*',route=>new URL(route.request().url()).origin===origin ? route.continue() : route.abort())
+    const headers={}
+    async function api(url,data,method=data?'POST':'GET') {
+      const response=await page.request.fetch(origin+'/api/'+url,{headers,method,data})
+      const output=await response.json()
+      assert.ok(response.ok(),url+' '+(output.detail || response.status()))
+      return output
+    }
+    const {token,user}=await api('auth/login',{username:env.KASIQA_TEST_USER,password:env.KASIQA_TEST_PASSWORD})
+    headers.Authorization='Bearer '+token
+    const product='示例退款产品'
+    const {record:project}=await api('delivery',{op:'product_create',product,pm:user.id,lead:user.id,library_id:1})
+    const module=project.modules[0]
+    const create=async (op,fields)=>{
+      const {project:{revision}}=await api('delivery?project_id='+project.id)
+      return (await api('delivery',{op,project_id:project.id,revision,...fields})).record
+    }
+    const request=await create('request_create',{title:'退款',description:'退款入口',customer:'客户',expected:'退还订单款项',priority:2})
+    const story=await create('story_create',{request_id:request.id,title:'查看退款记录',description:'查询已退金额和交易状态',criteria:'金额精确到分',module})
+    const base='enterprise/features'
+    const feature=await api(base,{product,module_name:module,name:'退款明细说明',library_id:1})
+    const featurePath=base+'/'+feature.id
+    const image=await api(featurePath+'/figma',{url:'https://www.figma.com/design/RefundExample?node-id=7-3'})
+    const body='退款详情只计入成功流水，每笔流水仅统计一次。\n![退款确认画框]('+image.url+')'
+    const revision=await api(featurePath,{current_prd:body,expected_updated_at:feature.updated_at},'PUT')
+    const saved=(await api(featurePath+'/revisions')).items[0]
+    await api(featurePath,{current_prd:'后续版本，不应纳入本轮。',expected_updated_at:revision.updated_at},'PUT')
+    await page.addInitScript(token=>localStorage.setItem('tc_token',token),token)
+    await page.goto(origin)
+    const button=(name,locator=page)=>locator.getByRole('button',{name,exact:true})
+    const dialog=page.locator('.rdw-dialog:visible')
+    async function enter(){
+      await button('研发管理').first().click()
+      await button('进入产品').click()
+      await button('研发需求',page.locator('.rd-nav')).click()
+    }
+    async function send() {
+      const posted=page.waitForResponse(r=>r.request().method()==='POST' && r.url()===origin+'/api/delivery')
+      await dialog.locator('button[type=submit]').click()
+      const response=await posted
+      const result=await response.json()
+      assert.equal(response.status(),200,result.detail)
+      await dialog.waitFor({state:'hidden'})
+      return result.record
+    }
+    await enter()
+    await button('提交产品评审').click()
+    await button('关联 PRD 评审版本',dialog).click()
+    await dialog.getByLabel('PRD 文档',{exact:true}).selectOption(String(feature.id))
+    await dialog.getByLabel('评审版本',{exact:true}).selectOption(String(saved.id))
+    await button('添加版本',dialog).click()
+    await button('查看正文',dialog).click()
+    await dialog.getByText(/退款详情只计入成功流水/).waitFor()
+    await button('查看快照',dialog).click()
+    await dialog.getByRole('img',{name:'退款确认画框'}).waitFor()
+    const submitted=await send()
+    assert.equal(submitted.review_round_id,1)
+    for(const [action,label,note] of [['产品评审','评审意见','按指定版本验证'],['技术设计','技术设计方案','金额使用分，按交易号去重'],['技术评审','评审意见','已核对金额精度']]) {
+      await button(action).click()
+      await dialog.getByText('与现行 PRD 不同').waitFor()
+      await dialog.getByLabel(label).fill(note)
+      await send()
+    }
+    const query='?project_id='+project.id+'&story_id='+story.id
+    const round=(await api('delivery/reviews'+query)).items[0]
+    assert.equal(round.status,'已通过')
+    assert.equal(round.documents[0].revision_id,saved.id)
+    assert.equal(round.documents[0].designs[0].node_id,'7:3')
+    assert.equal(round.design,'金额使用分，按交易号去重')
+    console.log('PASS isolated HTTP review, historical PRD and Figma snapshot')
+    const delegate=page.waitForResponse(r=>r.url()===origin+'/api/delivery/delegate' && r.request().method()==='POST')
+    await button('委派小卡分析测试点并生成覆盖矩阵').click()
+    const response=await delegate
+    const delegated=await response.json()
+    assert.ok(response.ok(),delegated.detail)
+    assert.ok(delegated.job_id)
+    const card=page.locator('.ai-panel .cr-review:visible')
+    await card.getByText(/生成前测试范围审核 · [1-9]\d* 项/).waitFor({timeout:20000})
+    const job=await api('jobs/'+delegated.job_id)
+    assert.equal(job.status,'coverage')
+    const matrix=job.messages.flatMap(m=>m.cards || []).find(c=>c.type==='coverage')
+    assert.ok(matrix?.items.length)
+    for (const evidence of ['研发需求','只计入成功流水','退款确认按钮','按交易号去重']) {
+      assert.ok(JSON.stringify(matrix.items).includes(evidence),evidence)
+    }
+    assert.ok(!JSON.stringify(job).includes('后续版本，不应纳入本轮'))
+    const table = card.getByRole('table',{name:'本轮测试覆盖矩阵'})
+    await table.waitFor({timeout:3000})
+    const visual = matrix.items.find(p=>p.source.startsWith('Figma'))
+    assert.equal(visual.action,'待确认')
+    const row = table.getByRole('row').filter({hasText:visual.id})
+    assert.match(await row.innerText(),/待确认/)
+    await row.getByRole('button',{name:'定位测试点 '+visual.id}).click()
+    await card.locator('.cr-row[data-point="'+visual.id+'"]:focus').waitFor({timeout:3000})
+    await page.setViewportSize({width:390,height:844})
+    assert.ok(await table.evaluate(t=>t.parentElement.getBoundingClientRect().width<=390))
+    await page.setViewportSize({width:1440,height:950})
+    await enter()
+    await button('详情').click()
+    const drawer=page.locator('.rd-drawer:visible')
+    await button('打开小卡任务',drawer).click()
+    await card.waitFor()
+    assert.equal((await api('delivery/delegate'+query+'&round_id=1')).job_id,delegated.job_id)
+    assert.deepEqual(errors,[])
+    console.log('PASS one-click delegation, matrix navigation and re-opening the same coverage review')
+    const preview=await api('jobs/'+delegated.job_id+'/deletion')
+    await api('jobs/'+delegated.job_id,{version:preview.version},'DELETE')
+    assert.equal((await api('delivery/delegate'+query+'&round_id=1')).job_id,null)
+    const next=await api('delivery/delegate',{project_id:project.id,story_id:story.id,round_id:1})
+    assert.ok(next.job_id && next.job_id!==delegated.job_id)
+    console.log('PASS renewed delegation after removing a fixture conversation')
+  } finally {
+    if(browser)await browser.close()
+    server.kill('SIGTERM')
+    if(server.exitCode===null)await Promise.race([once(server,'exit'),new Promise(r=>setTimeout(r,1800))])
+    rmSync(tmp,{recursive:true,force:true})
+  }
+}
+main().catch(e=>{console.error(e);process.exitCode=1})

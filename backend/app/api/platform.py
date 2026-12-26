@@ -136,7 +136,11 @@ def update_scheduler(body: scheduling.ConfigUpdate, user: User = Depends(require
 
 @router.get("/work-report")
 def my_work_report(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from ..services.delivery_patrol import inbox
     report = work_report.today(db, user)
+    items = inbox(db, user)
+    if items:
+        report["patrol"] = items
     db.commit()  # Persist the default roster on first visit.
     return report
 
@@ -252,10 +256,16 @@ def metrics(user: User=Depends(current_user), db: Session=Depends(get_db)):
 def rule_points(requirement: str = Query('', max_length=256),
                 db: Session = Depends(get_db), user: User = Depends(require_qa)):
     from ..models import GenerationJob, DraftReceipt, TestCase
-    from ..services import jobs
+    from ..services import delivery_review, jobs
     result = []
-    for job in db.query(GenerationJob).filter_by(owner=user.username).order_by(GenerationJob.updated_at.desc()):
-        if requirement.strip() and requirement.strip().lstrip('#').casefold() not in job.title.casefold():
+    query = delivery_review.visible_jobs(db, user, db.query(GenerationJob).filter_by(owner=user.username))
+    receipts = {}
+    for receipt in db.query(DraftReceipt).filter(DraftReceipt.job_id.in_(query.with_entities(GenerationJob.id).statement)):
+        receipts.setdefault(receipt.job_id, []).append(receipt)
+    case_ids = set()
+    term = requirement.strip().lstrip('#').casefold()
+    for job in query.order_by(GenerationJob.updated_at.desc()).yield_per(25):
+        if term and term not in job.title.casefold():
             continue
         card = jobs.card_of(job, 'coverage')
         if not card:
@@ -263,14 +273,21 @@ def rule_points(requirement: str = Query('', max_length=256),
         draft_card = jobs.card_of(job, "case_drafts") or {}
         drafts = {d["draft_id"]: d for d in draft_card.get("items", [])}
         accepted = {}
-        for receipt in db.query(DraftReceipt).filter_by(job_id=job.id):
+        for receipt in receipts.get(job.id, ()):
             for point in drafts.get(receipt.draft_id, {}).get('point_ids', []):
                 accepted.setdefault(point, []).append(receipt.case_id)
         for point in card.get('items', []):
             ids = list(dict.fromkeys(accepted.get(point['id'], []) + point.get('case_ids', [])))
-            cases = db.query(TestCase).filter(TestCase.status != "deleted",TestCase.id.in_(ids)).all() if ids else []
+            case_ids.update(ids)
             result.append(dict(key=job.id+':'+point['id'], requirement=job.title, job_id=job.id,
                 rule_id=point.get('rule_id',''), rule=point.get('quote') or point.get('source',''),
                 point_id=point['id'], point=point.get('point',''), dimension=point.get('dimension',''),
-                action=point.get('action',''), cases=[dict(id=c.id,title=c.title,status=c.status) for c in cases]))
+                action=point.get('action',''), cases=ids))
+    cases = {}
+    if case_ids:
+        rows = db.query(TestCase.id, TestCase.title, TestCase.status).filter(
+            TestCase.status != 'deleted', TestCase.id.in_(case_ids))
+        cases = {c.id: c._asdict() for c in rows}
+    for item in result:
+        item['cases'] = [cases[cid] for cid in item['cases'] if cid in cases]
     return {'items': result}

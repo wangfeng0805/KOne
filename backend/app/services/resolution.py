@@ -26,9 +26,7 @@ _BATCH = 12
 
 
 def _documents(db, job):
-    state = job.state
-    docs = coverage.collect_sources(db, job.owner, state["attachment_ids"], state.get("confirmed") or {},
-                                    state.get("message", ""), original=True)
+    docs = coverage.job_sources(db, job, original=True)
     return {f"doc:{k}": dict(id=f"doc:{k}", title=title, text=text) for k, (title, text) in docs.items()
             if text}
 

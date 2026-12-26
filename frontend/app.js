@@ -45,7 +45,8 @@ function editorStep(step = {}) {
   // randomUUID requires a secure context, but the team also edits over intranet HTTP.
   const id = step.step_id || Array.from(crypto.getRandomValues(new Uint8Array(16)),
     n => n.toString(16).padStart(2, '0')).join('');
-  return {step:'', expected:'', level:0, ...step, step_id:id, attachment_ids:[...(step.attachment_ids || [])]};
+  return {step:'', expected:'', level:0, ...step, step_id:id,
+    expected_overrides:(step.expected_overrides || []).map(rule=>({...rule})), attachment_ids:[...(step.attachment_ids || [])]};
 }
 
 const emptyCase = (libraryId, modulePath) => {
@@ -53,7 +54,7 @@ const emptyCase = (libraryId, modulePath) => {
   return {
     id: null, library_id: libraryId || 1, module_id: null,
     product, module_name, menu_l1, menu_l2,
-    title: '', precondition: '', projects: [], tags: [],
+    title: '', precondition: '', projects: [], environments: [], tags: [],
     steps: [editorStep()],
     case_type: '功能测试', stage: '功能测试阶段', priority: 2,
     keywords: '', version: '', requirement_ids: '', prd_doc: '', design_doc: '', bug_ids: '',
@@ -164,10 +165,17 @@ const RatingGallery = {
 
 const workbenchApp = createApp({
   template: '#tpl',
+  provide() {
+    return {viewAttachment: id => this.$refs.fileViewer?.open(id)};
+  },
   components: {
     ModelModePicker,
     OperationGuide: window.OperationGuide,
+    DeliveryHub: window.DeliveryHub,
     CaseStepFiles: window.CaseStepFiles,
+    CaseFileImage: window.CaseFileImage,
+    CaseFileViewer: window.CaseFileViewer,
+    CaseExpectations: window.CaseExpectations,
     ClientExcel: window.ClientExcel,
     DocumentReferences: {
       props: ['modelValue', 'label', 'disabled', 'heading', 'base'],
@@ -311,10 +319,11 @@ const workbenchApp = createApp({
         </button>`
     },
     SupportCenter:window.SupportCenter,
-    WorkReport:window.WorkReport, XiaokaLauncher:window.XiaokaLauncher, TestRail:window.TestRail, AgentHub:window.AgentHub,
+    UserMemoryDrawer:window.UserMemoryDrawer,
+    HomeDesk:window.HomeDesk, SmartImport:window.SmartImport, WorkReport:window.WorkReport, XiaokaLauncher:window.XiaokaLauncher, TestRail:window.TestRail, AgentHub:window.AgentHub,
     PlatformPanel:window.PlatformPanel, ScopeRules:window.ScopeRules, CoverageReview:window.CoverageReview,
     BugIntake:window.BugIntake, EnterpriseKnowledge:window.EnterpriseKnowledge, ArchiveKnowledge:window.ArchiveKnowledge,
-    FeatureTreeNav:window.FeatureTreeNav, FeatureWorkspace:window.FeatureWorkspace,
+    PrdTemplates:window.PrdTemplates, PrdFiles:window.PrdFiles, FeatureTreeNav:window.FeatureTreeNav, FeatureWorkspace:window.FeatureWorkspace,
     TestPlansView:window.TestPlansView, CaseReviewsView:window.CaseReviewsView,
   },
   setup() {
@@ -420,7 +429,7 @@ const workbenchApp = createApp({
     const chatExpanded=ref(false);
     const uiStyle=ref(localStorage.getItem('kasi.uiStyle')==='ai'?'ai':'traditional');
     function setUiStyle(value){uiStyle.value=value;localStorage.setItem('kasi.uiStyle',value);goHome();}
-    const newHome=()=>({input:'',busy:false,turns:[],error:'',optionsOpen:false,step:'',pendingText:'',pendingSource:null,
+    const newHome=()=>({input:'',conversation:'',busy:false,turns:[],error:'',optionsOpen:false,step:'',pendingText:'',pendingSource:null,
       sources:[],includeTasks:false,workerId:'',priority:1,workers:[],requestId:'',reportVersion:0});
     const aiHome=reactive(newHome());
     const aiCapabilities=computed(()=>Object.entries(user.value?.agents||{})
@@ -444,6 +453,11 @@ const workbenchApp = createApp({
       }
       loadJobs().catch(()=>ElMessage.warning('负责人已更新，对话列表暂时无法刷新。'));
     }
+    function openDeliveryJob({job_id,worker_id}){
+      aiHome.reportVersion++;
+      if(busy.value) return ElMessage.info('任务已提交，在当前操作完成后可从研发需求或工作台打开。');
+      return openReportTask(job_id,worker_id || '');
+    }
     function openReportTask(id,workerId=''){
       if(busy.value || !canQA.value)return;
       jobWorkerId.value=workerId;
@@ -453,7 +467,7 @@ const workbenchApp = createApp({
         enterQA('analysis');
         // Preserve edits when returning to a decision already open in this tab.
         if(existing.state.assignment && !existing.state.chatting && !existing.state.chatInput
-            && !existing.state.pendingFiles?.length && (canRetry.value || !currentStory.value))
+            && !existing.state.pendingFiles?.length && (canRetry.value || (!currentStory.value && !existing.state.assignment.delivery)))
           return resumeJob(id);
         return;
       }
@@ -478,11 +492,18 @@ const workbenchApp = createApp({
         aiHome.busy=true;
         const owner=user.value;
         try{
-          const r=await api('/api/platform/product',{method:'POST',json:{question:text,space_id:'*'}});
+          const r=await api('/api/platform/product',{method:'POST',json:{question:text,space_id:'*',conversation:aiHome.conversation}});
           if(user.value!==owner) return;
+          aiHome.conversation=r.conversation||'';
+          homeDesk.value?.remember('product',text,text);
           aiHome.turns.push({role:'user',text},{role:'assistant',text:r.answer||r.text||'暂无回答',sources:r.sources||[]});
           aiHome.input='';
-        }catch(e){if(user.value===owner)aiHome.error=e.message;}
+        }catch(e){
+          if(user.value===owner){
+            if(e.status===404)aiHome.conversation='';
+            aiHome.error=e.message;
+          }
+        }
         finally{if(user.value===owner)aiHome.busy=false;}
         return;
       }
@@ -601,7 +622,9 @@ const workbenchApp = createApp({
         if(user.value===owner) aiHome.busy=false;
       }
     }
+    const deliveryRef = ref(null);
     function navigate(id) {
+      if (id==='delivery' && area.value==='delivery') return deliveryRef.value?.home('我的产品');
       if (id==='knowledge' && canQA.value) return switchWorkspace('knowledge');
       if (id==='manage') return onUserCmd('metrics');
       area.value=id;
@@ -658,6 +681,11 @@ const workbenchApp = createApp({
       queued: '排队中', reading: '读取中', tasks: '确认任务', analysis: '分析中', decision: '确认信息', coverage: '确认测试点',
       generating: '生成中', reviewing: '自检中', drafts: '待审核', partial: '部分完成', completed: '已完成', failed: '失败',
     };
+    // Unsaved PRDs live in this login session only, and never go to browser storage.
+    const featureDrafts = new Map();
+    window.addEventListener('beforeunload', e => {
+      if (featureDrafts.size) { e.preventDefault(); e.returnValue = ''; }
+    });
     const featureTreeRef = ref(null);
     const archiveRef = ref(null);
     const featureState = reactive({
@@ -665,34 +693,71 @@ const workbenchApp = createApp({
       scope: null,
       createOpen: false,
       creating: false,
-      form: { product: '', module_name: '', module_id: null, name: '', project: '', version: '', summary: '' },
+      options: null,
+      optionsError: '',
+      files: [],
+      form: { product: '', module_name: '', archive_id: null, name: '', project: '', version: '', summary: '' },
     });
+    const prdModules = computed(() => featureState.options?.product_modules[featureState.form.product] || []);
+    watch(() => featureState.createOpen && libraryId.value, async (id, _, cleanup) => {
+      featureState.options = null;
+      featureState.optionsError = '';
+      if (!id) return;
+      let active = true;
+      cleanup(() => { active = false; });
+      try {
+        const options = await api('/api/enterprise/features/file-options?library_id=' + id);
+        if (!active) return;
+        const form = featureState.form;
+        if (!Object.hasOwn(options.product_modules, form.product)) form.product = '';
+        featureState.options = options;
+        if (!prdModules.value.includes(form.module_name)) form.module_name = '';
+      } catch (e) {
+        if (active) featureState.optionsError = '无法加载产品目录，请关闭后重试。';
+      }
+    });
+    function editArchivePrd(doc) {
+      const existing = featureState.files.find(file => file.archive_id === doc.id);
+      if (existing) {
+        featureState.id = existing.id;
+        return;
+      }
+      openCreateFeature({
+        archive_id: doc.id, name: doc.title, project: doc.project,
+        product: doc.product || knowledge.product,
+        module_name: knowledge.module || doc.module_name || doc.module_names?.[0],
+      });
+    }
     function openCreateFeature(preset = {}) {
       Object.assign(featureState.form, {
         product: preset?.product || '',
         module_name: preset?.module_name || '',
-        module_id: preset?.module_id || null,
-        name: '',
-        project: '',
+        archive_id: preset?.archive_id || null,
+        template_id: null,
+        name: (preset?.name || '').slice(0, 256),
+        project: preset?.project || '',
         version: '',
         summary: '',
       });
       featureState.createOpen = true;
     }
     async function submitCreateFeature() {
-      if (!featureState.form.product.trim() || !featureState.form.name.trim()) {
-        return ElMessage.warning('请填写所属产品和功能点名称');
+      if (featureState.creating || !featureState.options) return;
+      if (!featureState.form.product?.trim() || !featureState.form.name.trim()) {
+        return ElMessage.warning('请选择所属产品并填写文档标题');
       }
       featureState.creating = true;
       try {
-        const created = await api('/api/enterprise/features', {
+        const created = await api('/api/enterprise/features/files', {
           method: 'POST',
           json: { library_id: libraryId.value, ...featureState.form },
         });
         featureState.createOpen = false;
+        if (canQA.value && (featureState.scope || knowledge.product)) {
+          onSelectFeatureScope({product: created.product, module_name: created.module_name || ''});
+        }
         featureState.id = created.id;
-        featureState.scope = null;
-        ElMessage.success('已创建功能点 PRD');
+        ElMessage.success(featureState.form.archive_id ? '已打开可编辑的 PRD，原归档保持不变' : '已新建 PRD');
         featureTreeRef.value?.reload?.();
       } catch (e) {
         ElMessage.error(e.message || '创建失败');
@@ -764,7 +829,16 @@ const workbenchApp = createApp({
 
     const token = ref(localStorage.getItem('tc_token') || '');
     const user = ref(null);
-    const guideOpen = ref(false);
+    const patrolItems = ref([]);
+    watch(() => user.value?.id, () => {patrolItems.value = []});
+    async function openPatrol(item) {
+      const account = user.value?.id;
+      if (!account || item.owner !== account) return;
+      area.value = 'delivery';
+      await nextTick();
+      if (user.value?.id === account) await deliveryRef.value?.selectProject(item.project_id, '数字员工巡检', item.key);
+    }
+    const guideOpen = ref(false), openGuideDeferred = ref(false), memoryOpen = ref(false);
     const platformMode = ref(null), personalMode = ref('');
     const modelMode = computed(() => platformMode.value==='local' ? 'local' : personalMode.value || platformMode.value || 'hybrid');
     Vue.provide('modelMode', modelMode);
@@ -846,17 +920,17 @@ const workbenchApp = createApp({
     const defaultFilters = {
       status: 'active,draft,investigate', priority: null, case_type: null,
       stage: null, source: null, version: '', requirement_ids: '',
-      created_by: '', updated_by: '', created_range: null, updated_range: null, step_gap: '',
+      created_by: '', updated_by: '', created_range: null, updated_range: null, step_gap: '', environment: '',
     };
     const filters = reactive({...defaultFilters, project:'', customer:'', tags:[]});
-    const scopeCatalog = reactive({projects:[], customers:[], tags:[], creators:[], updaters:[]});
+    const scopeCatalog = reactive({projects:[], customers:[], environments:[], tags:[], creators:[], updaters:[]});
     const projectLabel = key => key === '*' ? '标准通用' : key === '?' ? '待归类' : key;
     const scopedProjects = computed(() => scopeCatalog.projects.filter(p =>
       !filters.customer || p.startsWith(filters.customer + '/')));
     const stepGapOptions = {incomplete:'步骤或预期待补充', no_steps:'没有步骤', no_action:'操作内容缺失',
       no_expected:'全部预期为空', some_expected:'部分预期为空'};
     const activeClassifications = computed(() => [
-      filters.project ? projectLabel(filters.project) : filters.customer, ...filters.tags, stepGapOptions[filters.step_gap]
+      filters.project ? projectLabel(filters.project) : filters.customer, filters.environment, ...filters.tags, stepGapOptions[filters.step_gap]
     ].filter(Boolean).join(' · '));
     function changeCustomer() {
       filters.project = '';
@@ -1031,7 +1105,13 @@ const workbenchApp = createApp({
       } finally { loggingIn.value = false; }
     }
     function logout() {
+      closeImport();
+      featureDrafts.clear();
+      featureState.files = [];
+      featureState.createOpen = false;
+      featureState.id = featureState.scope = null;
       guideOpen.value = false;
+      memoryOpen.value = false;
       supportSection.value = '';
       Object.assign(aiHome,newHome());
       employees.splice(0, employees.length, {id: ++employeeSequence, name: '测试助手1', state: {}, progress: '待命'});
@@ -1306,7 +1386,7 @@ const workbenchApp = createApp({
 
     async function retryJob() {
       if (busy.value || !jobId.value) return;
-      if(!draftCard.value?.recovery && assignment.value && !currentStory.value){
+      if(!draftCard.value?.recovery && assignment.value && !assignment.value.delivery && !currentStory.value){
         const id=await delegateStory(jobId.value);
         if(id && id===jobId.value){await loadJobs();await resumeJob(id);}
         return;
@@ -1332,6 +1412,30 @@ const workbenchApp = createApp({
       await loadCases(1);
       await refreshTotalAll();
       loadGovBanner();
+      await openGuideImpact();
+    }
+
+    async function openGuideImpact() {
+      const match = location.hash.match(/^#guide-impact\/([a-zA-Z0-9_-]{1,32})\/(\d+)$/);
+      if (!match) return;
+      const [,id,version] = match;
+      try {
+        const job = await api('/api/jobs/' + id);
+        const card = job.messages.flatMap(m=>m.cards || []).filter(c=>c.type==='coverage').at(-1);
+        if (job.id!==id || job.status==='tasks' || card?.revision!==Number(version) ||
+            !card.scenarios?.flows?.risk?.impact || !card.refinement || card.refinement.stale ||
+            card.items.some(r=>!r.refinement || r.refinement.stale)) {
+          return ElMessage.warning('审核记录已变化，请在系统操作指引中重新查询暂缓项。');
+        }
+        await switchWorkspace('analysis');
+        openGuideDeferred.value = true;
+        await resumeJob(id,job);
+        await nextTick();
+      } catch {
+        ElMessage.warning('无法打开暂缓明细，请核对当前账号和任务是否可用。');
+      } finally {
+        openGuideDeferred.value = false;
+      }
     }
 
     // ---------- 4 级菜单树（产品 - 模块 - 一级菜单 - 二级菜单） ----------
@@ -1511,7 +1615,7 @@ const workbenchApp = createApp({
       const qs = new URLSearchParams({ library_id: libraryId.value, status: filters.status || '', ...activityFilters() });
       if (moduleId.value) qs.set('module_id', moduleId.value);
       filters.tags.forEach(tag => qs.append('tags', tag));
-      ['priority', 'case_type', 'stage', 'source', 'version', 'requirement_ids', 'project', 'customer'].forEach(k => {
+      ['priority', 'case_type', 'stage', 'source', 'version', 'requirement_ids', 'project', 'customer', 'environment'].forEach(k => {
         if (filters[k]) qs.set(k, filters[k]);
       });
       return qs;
@@ -1549,7 +1653,7 @@ const workbenchApp = createApp({
       const body = { ...criteria, top_k:criteria.mode === 'fuzzy' ? 200 : pageSize.value,
         offset: (targetPage - 1) * pageSize.value,
         filters: {library_id:libraryId.value, module_id:moduleId.value, ...activityFilters(),
-          project:filters.project || '', customer:filters.customer || '', tags:[...filters.tags],
+          project:filters.project || '', customer:filters.customer || '', environment:filters.environment || '', tags:[...filters.tags],
           case_type:filters.case_type || null, stage:filters.stage || null, source:filters.source || null,
           version:filters.version || null, requirement_ids:filters.requirement_ids || null,
           priority:filters.priority ? [filters.priority] : null, status:status.length ? status : null} };
@@ -1696,7 +1800,7 @@ const workbenchApp = createApp({
       const res = !selected.value.length && inSearchMode.value && appliedSearch.value.mode !== 'fuzzy'
         ? await api('/api/search/export' + (preview ? '?preview=true' : ''), {method:'POST', json:{
             ...appliedSearch.value, ...(layout ? {layout} : {}), filters:{...appliedSearch.value.filters, project:filters.project || '',
-              customer:filters.customer || '', tags:[...filters.tags]}
+              customer:filters.customer || '', environment:filters.environment || '', tags:[...filters.tags]}
           }})
         : await api('/api/cases/export?' + qs, layout ? {method:'POST', json:layout} : {});
       if (preview) return res;
@@ -1710,6 +1814,7 @@ const workbenchApp = createApp({
     }
 
     // ---------- 用例新建 / 编辑（含未保存前的图片与文档上传） ----------
+    const expectationEditor = ref(null);
     const editorOpen = ref(false); const editorTab = ref('case');
     const editing = ref(emptyCase(1, '')); const history = ref([]);
     const similarCases = ref([]); let simTimer = null; const pendingDraft = ref(null);
@@ -1800,10 +1905,10 @@ const workbenchApp = createApp({
       const add = (label, old, current) => {
         if ((old ?? '') !== (current ?? '')) rows.push({label, old, current});
       };
-      const labels = {...fields, status:'状态', stage:'适用阶段', version:'业务版本', library_id:'用例库'};
+      const labels = {...fields, environments:'适用环境', status:'状态', stage:'适用阶段', version:'业务版本', library_id:'用例库'};
       function show(key,val) {
         if (key==='projects') return (val || []).map(projectLabel).join('、');
-        if (key==='tags') return (val || []).join('、');
+        if (key==='tags' || key==='environments') return (val || []).join('、');
         if (key==='priority' && val) return 'P'+val;
         if (key==='status') return meta.value.statuses[val] || val;
         return val;
@@ -1818,6 +1923,10 @@ const workbenchApp = createApp({
           const x=a.steps?.[i], y=b.steps?.[i];
           add('步骤 '+(i+1),x?.step,y?.step);
           add('预期 '+(i+1),x?.expected,y?.expected);
+          const overrides = step => (step?.expected_overrides || []).map(r =>
+            [r.customer && '客户 '+r.customer, r.project && '项目 '+r.project, r.environment && '环境 '+r.environment]
+              .filter(Boolean).join(' · ') + ' → ' + r.expected).join('\n');
+          add('步骤 '+(i+1)+' 定制预期', overrides(x), overrides(y));
           add('层级 '+(i+1),x?.level ?? 0,y?.level ?? 0);
           const names = step => (step?.attachment_ids || []).map(id => {
             const file = editing.value.attachments.find(a => a.id === id);
@@ -1894,8 +2003,46 @@ const workbenchApp = createApp({
       nextTick(() => reviewsViewRef.value?.openReview?.(reviewId));
     }
 
-    function jumpToPlan(planId) {
+    async function jumpToProductAsset(target, scope) {
+      if (scope.kind !== 'product') return;
+      const lid = scope.library_id || libraryId.value;
+      const owner = user.value;
+      const productScope = {product:scope.product,module_name:'',module_id:null};
+      if (!canQA.value) {
+        if (target !== '产品知识库' || !owner?.jobs?.includes('PM')) return;
+        // PM-only document access is limited to the default library.
+        libraryId.value = 1;
+        onSelectFeatureScope(productScope);
+        area.value = 'knowledge';
+        return;
+      }
+      const base = '/api/libraries/' + lid;
+      const [nodes, catalog] = await Promise.all([api(base+'/modules'), api(base+'/scope')]);
+      if (area.value !== 'delivery' || user.value !== owner || deliveryRef.value?.atHome || deliveryRef.value?.project?.id !== scope.id) return;
+      const root = nodes.find(r => r.id === scope.case_module_id || r.name === scope.product);
+      if (target === '测试用例库' && !root) return ElMessage.warning('当前用例库还没有此产品的目录，请先核对产品名称和用例库。');
+      libraryId.value = lid;
+      tree.value = nodes;
+      Object.assign(scopeCatalog, catalog);
+      Object.assign(filters, defaultFilters, {project:'', customer:'', tags:[]});
+      treeFilter.value = activeQuery.value = searchQ.value = '';
+      appliedSearch.value = null;
+      searchHits.value = [];
+      clearKnowledge();
+      knowledge.file = null;
+      knowledge.kind = 'all';
+      onSelectFeatureScope(productScope);
+      if (target === '产品知识库') return switchWorkspace('knowledge');
+      switchWorkspace('cases');
+      await nextTick();
+      selectModule(root.id);
+      refreshTotalAll();
+    }
+
+    function jumpToPlan(planId, targetLibrary) {
+      if (targetLibrary && canQA.value) libraryId.value=targetLibrary;
       enterQA('plans');
+      if (!planId) return;
       nextTick(() => plansViewRef.value?.openPlan?.(planId));
     }
 
@@ -1926,6 +2073,9 @@ const workbenchApp = createApp({
         planId: activePlans[0]?.id || null,
         newName: '',
         newVersion: filters.version || '',
+        customer:filters.customer || '',
+        project:['*','?'].includes(filters.project) ? '' : filters.project,
+        environment:filters.environment || '',
         assignee: user.value?.username || '',
       });
     }
@@ -1942,19 +2092,24 @@ const workbenchApp = createApp({
               library_id: libraryId.value,
               name: quickPlanModal.newName.trim(),
               version: quickPlanModal.newVersion.trim(),
+              customer:quickPlanModal.customer || '',
+              project:quickPlanModal.project || '',
+              environment:quickPlanModal.environment || '',
               case_ids: quickPlanModal.caseIds,
               default_assignee: quickPlanModal.assignee || '',
             },
           });
           targetPlanId = created.id;
-          ElMessage.success(`已创建测试计划 #${created.id} 并加入 ${quickPlanModal.caseIds.length} 条用例`);
+          ElMessage.success(`已创建测试计划 #${created.id} 并加入 ${created.metrics.total} 条用例`
+            + (created.inapplicable ? `（跳过不适用 ${created.inapplicable} 条）` : ''));
         } else {
           if (!targetPlanId) return ElMessage.warning('请选择目标测试计划');
           const res = await api(`/api/test-plans/${targetPlanId}/cases`, {
             method: 'POST',
             json: { case_ids: quickPlanModal.caseIds, assignee: quickPlanModal.assignee || '' },
           });
-          ElMessage.success(`已加入 ${res.added} 条用例` + (res.skipped ? `（跳过已在计划中 ${res.skipped} 条）` : ''));
+          ElMessage.success(`已加入 ${res.added} 条用例` + (res.skipped ? `（跳过已在计划中 ${res.skipped} 条）` : '')
+            + (res.inapplicable ? `（跳过不适用 ${res.inapplicable} 条）` : ''));
         }
         quickPlanModal.open = false;
         if (editing.value.id) loadCaseGov(editing.value.id);
@@ -2024,7 +2179,7 @@ const workbenchApp = createApp({
     });
     async function inspect(c) {
       return api('/api/cases/check',{method:'POST',json:{
-        library_id:libraryId.value,exclude_id:c.id||null,projects:c.projects||[],product:c.product||'',
+        library_id:libraryId.value,exclude_id:c.id||null,projects:c.projects||[],environments:c.environments||[],product:c.product||'',
         module_name:c.module_name||'',version:c.version||'',title:c.title,precondition:c.precondition||'',steps:c.steps||[]
       }});
     }
@@ -2145,6 +2300,8 @@ const workbenchApp = createApp({
       if (blank >= 0) return ElMessage.warning('请为第 ' + stepNo(blank) + ' 步的附件填写操作内容');
       if (!c.title.trim()) return ElMessage.error('请填写用例名称');
       if (!validProjectSelection(c.projects)) return;
+      const incomplete = c.steps.findIndex(s => s.expected_overrides?.length && (!s.step.trim() || !s.expected.trim()));
+      if (incomplete >= 0) return ElMessage.warning('第 ' + stepNo(incomplete) + ' 步已配置定制预期，请填写操作和标准预期');
       const body = { ...c };
       if (!normalizeDocuments(body)) return;
       ['id', 'attachments', 'module_path', 'created_at', 'updated_at', 'created_by', 'updated_by', 'owner', 'reviewer', 'revision', 'zentao_id','execution_reference', 'review_badge', 'exec_summary'].forEach(k => delete body[k]);
@@ -2182,23 +2339,24 @@ const workbenchApp = createApp({
     }
 
     // ---------- 导入 ----------
-    const importOpen = ref(false); const importFile = ref(null); const importPreview = ref(null); const importDone = ref(false);
-    const importForm = reactive({ source: 'zentao', status: 'active', default_module: '' });
-    const importSummary = computed(() => {
-      const p = importPreview.value; if (!p) return '';
-      return importDone.value
-        ? `导入完成：新增 ${p.created}，更新 ${p.updated}，跳过 ${p.skipped}，错误 ${p.errors.length}`
-        : `共识别 ${p.total} 行，错误 ${p.errors.length} 行（下方预览前 20 条）`;
-    });
-    async function runImport(dry) {
-      if (!dry && !await confirmWrite(`导入「${importFile.value.name}」？匹配到的已有导入用例将被更新。`)) return;
-      const fd = new FormData();
-      fd.append('library_id', libraryId.value); fd.append('file', importFile.value);
-      Object.entries(importForm).forEach(([k, v]) => fd.append(k, v)); fd.append('dry_run', dry);
-      importPreview.value = await api('/api/imports/excel', { method: 'POST', body: fd });
-      importDone.value = !dry;
-      if (!dry) { ElMessage.success('导入完成'); loadTree(); reloadList(); refreshTotalAll(); }
+    const importOpen = ref(false), importFile = ref(null);
+    let fromHome = false;
+    function openImport(file=null, home=false){
+      if(!canQA.value || importOpen.value) return;
+      fromHome=home;
+      importFile.value=file;
+      importOpen.value=true;
     }
+    function closeImport(){
+      importOpen.value=false;
+      importFile.value=null;
+      fromHome=false;
+    }
+    function finishImport({libraryId:id,file,result}){
+      if(id===libraryId.value){ loadTree(); reloadList(); refreshTotalAll(); }
+      if(fromHome) homeDesk.value?.receipt(file,result);
+    }
+    const homeDesk = ref(null);
 
     // ---------- AI 助手：上传 PRD/UI图 + 交互式决策卡片 + 批量生成草稿 ----------
     const messages = employeeRef('messages', []); const chatInput = employeeRef('chatInput', ''); const chatting = employeeRef('chatting', false);
@@ -3047,12 +3205,12 @@ const workbenchApp = createApp({
         title: d.title, precondition: d.precondition, priority: d.priority,
         case_type: d.case_type, stage: d.stage || '功能测试阶段',
         keywords: d.keywords, version: d.version || '',
-        projects:[...(d.projects || [])], tags:[...(d.tags || [])],
+        projects:[...(d.projects || [])], environments:[...(d.environments || [])], tags:[...(d.tags || [])],
         requirement_ids: d.requirement_ids || '',
         prd_doc: d.prd_doc || '', design_doc: d.design_doc || '',
         attachment_ids: [...(attIds || []), ...(d.attachment_ids || [])],
         source: 'ai',
-        steps: (d.steps || []).map(s => ({ step: s.step, expected: s.expected, level: s.level || 0 })),
+        steps: (d.steps || []).map(s => ({ step: s.step, expected: s.expected, expected_overrides:s.expected_overrides || [], level: s.level || 0 })),
       });
       pendingDraft.value = d;
     }
@@ -3073,6 +3231,10 @@ const workbenchApp = createApp({
       finally { systemParameters.saving = false; }
     }
     async function onUserCmd(cmd) {
+      if (cmd === 'memories') {
+        memoryOpen.value = true;
+        return;
+      }
       if (cmd === 'support') {
         if (user.value.role === 'admin') supportSection.value = 'all';
         return;
@@ -3170,7 +3332,7 @@ const workbenchApp = createApp({
       refreshMatrix, refineMatrix, pauseMatrix, api, editorRules, taskProject, designSources, designLocked, bugIntake, startBug, quality, trace, citations,
       busy, canRetry, retryJob, skipMissing, accepting, invertDrafts, discardDraft, pendingDraft,
       knowledge, knowledgeInput, filePicker, pickKnowledge, searchKnowledge, clearKnowledge, searchKinds,
-      guideOpen, modelMode, platformMode, personalMode, setModelMode,
+      guideOpen, openGuideDeferred, memoryOpen, modelMode, platformMode, personalMode, setModelMode,
       token, user, loginForm, loggingIn, login, logout, meta, libraryId, tree, treeRef, treeFilter, filterTreeNode, moduleId, totalAll,
       currentModulePath, formatHierarchy, levelOptions, onHierarchyLevelChange, applyCandidatePath,
       selectModule, addModule, renameModule, deleteModule,
@@ -3178,13 +3340,13 @@ const workbenchApp = createApp({
       scopeLabels, scopeOptions, scopeValue, changeScope, resetFilters,
       scopeCatalog, projectLabel, scopedProjects, changeCustomer, activeClassifications, stepGapOptions,
       batchScope, scopeCommands, submitScope,
-      openReportTask, jobWorkerChanged, selfTest, chooseWorker, assignableWorkers, delegateStory, assignment, chatExpanded, uiStyle, setUiStyle, aiHome, aiCapabilities, submitAiHome, rulePoints, loadRulePoints, saveColumnWidth, isFreezeBoundary, freezeCaseColumns, freezeListColumns, listLayouts, listDrag, listSave, listVisible, listMove, listReset, listCompare, caseColumns, visibleCaseColumns, dragCaseColumn, setCaseColumnVisible, moveCaseColumn, resetCaseColumns, compareCaseColumn, cases, pagedCases, total, page, pageSize, loading, selected, filters, loadCases, reloadList, onPageChange, batch, exportCases,
+      openDeliveryJob, openReportTask, jobWorkerChanged, selfTest, chooseWorker, assignableWorkers, delegateStory, assignment, chatExpanded, uiStyle, setUiStyle, aiHome, aiCapabilities, submitAiHome, rulePoints, loadRulePoints, saveColumnWidth, isFreezeBoundary, freezeCaseColumns, freezeListColumns, listLayouts, listDrag, listSave, listVisible, listMove, listReset, listCompare, caseColumns, visibleCaseColumns, dragCaseColumn, setCaseColumnVisible, moveCaseColumn, resetCaseColumns, compareCaseColumn, cases, pagedCases, total, page, pageSize, loading, selected, filters, loadCases, reloadList, onPageChange, batch, exportCases,
       modes, fields, operators, rules, newRule, resetRules, changeField, searchMode, searchQ, activeQuery, inSearchMode, searchInput, runSearch, clearSearch, onModeChange, hitLabel,
       removal, removeJob, removeCases, confirmRemoval, readyItems, conflictItems, batchView, inspectBatch, undoBatch, logs, openLogs, loadLogs, leftRev, rightRev, differences, restoring, restoreRevision,
-      editorOpen, editorTab, editing, editingStages, caseImages, caseDocs, caseFileInput, history, similarCases,
+      expectationEditor, editorOpen, editorTab, editing, editingStages, caseImages, caseDocs, caseFileInput, history, similarCases,
       newCase, openCase, checkSimilar, onEditHierarchyChange, stepNo, moveStep, saveCase,
       triggerCaseUpload, onCaseFilesSelected, onEditorPaste, deleteAttachment, editorStep, uploadingCase,
-      importOpen, importFile, importPreview, importDone, importForm, importSummary, runImport,
+      importOpen, importFile, confirmWrite, openImport, closeImport, finishImport, homeDesk,
       messages, chatInput, chatSource, chatting, pendingFiles, uploadingChat, chatFileInput,
       ztUrl, ztLoading, ztInput, integrations, reader, yuque, openYuque, syncYuque, saveYuque, canFill, missingYuque, readZentaoStory, confirmZentaoTasks, skipZentaoTasks,
       readSupplementLink, confirmMaterials, materialBlocker, showReviewFiles, srcIcon, okCount, taskBusy, fileGroups, openFile,
@@ -3195,11 +3357,11 @@ const workbenchApp = createApp({
       draftCard, reviewRequired, acknowledgeReview,
       msgBox, resetChat, sendChat, submitDecisionCard, acceptDrafts, editDraft,
       systemParameters, saveSystemParameter, supportSection, supportJobs, onUserCmd, fmt, statusTag, renderMd, onMdClick,
-      featureTreeRef, archiveRef, featureState, openCreateFeature, submitCreateFeature,
+      featureDrafts, featureTreeRef, archiveRef, featureState, prdModules, openCreateFeature, editArchivePrd, submitCreateFeature,
       knowledgeProductGroups, knowledgeProducts, knowledgeModules, onKnowledgeProductChange, onKnowledgeModuleChange,
       onSelectFeatureScope, clearFeatureSelection,
       plansViewRef, reviewsViewRef, reviewsInitialTab, govBanner, loadGovBanner, caseGov, loadCaseGov,
-      openReviewsCenter, jumpToReview, jumpToPlan, onGovernanceChanged,
+      openReviewsCenter, jumpToReview, jumpToPlan, jumpToProductAsset, deliveryRef, openPatrol, patrolItems, onGovernanceChanged,
       quickPlanModal, openQuickPlanModal, submitQuickPlan, quickReviewModal, openQuickReviewModal, submitQuickReview,
     };
   },

@@ -88,7 +88,8 @@ def retry(job_id: str, user: User = Depends(require_qa), db: Session = Depends(g
 
 def _retry(db, user, job_id):
     job = jobs.load(db, user.username, job_id, lock=True)
-    if job.status != "failed" or not job.state.get("delegation") or jobs.card_of(job, "zentao_story"):
+    if (job.status != "failed" or not job.state.get("delegation") or job.state.get("delivery_review")
+            or jobs.card_of(job, "zentao_story")):
         raise HTTPException(409, "仅可重试尚未读取成功的委派任务")
     job.status = "reading"
     job.state["delegation"].pop("reason", None)

@@ -24,7 +24,7 @@ from ..services.audit import record
 from ..services.review_groups import groups
 from ..db import SessionLocal, get_db
 from ..models import GenerationJob, DraftReceipt, RatingImage, User, TestCase
-from ..services import matrix, matrix_batches, refinement
+from ..services import delivery_review, matrix, matrix_batches, refinement
 from ..schemas import ChatRequest
 from ..services import jobs, yuque_agent
 from ..services.auth import current_user, require_qa
@@ -70,7 +70,7 @@ def list_jobs(user: User = Depends(require_qa)):
                         GenerationJob.state["delegation"]["worker_id"].as_string().label("worker_id"),
                         GenerationJob.status, GenerationJob.state["delegation"]["employee"].as_string().label("employee")
                         ).filter_by(owner=user.username)
-        rows = rows.order_by(GenerationJob.updated_at.desc()).all()
+        rows = delivery_review.visible_jobs(db, user, rows).order_by(GenerationJob.updated_at.desc()).all()
         images = jobs.rating_images(db, [j.id for j in rows])
         return [dict(summary(j, names), rating_images=images.get(j.id, [])) for j in rows]
 
@@ -106,7 +106,7 @@ def get_job(job_id: str, user: User = Depends(require_qa)):
         if assignment and assignment.get("worker_id"):
             names = dict(db.query(Worker.id, Worker.name).filter_by(actor=user.username, role="kasiqa",
                                                                   id=assignment["worker_id"]).all())
-        public = {k: assignment[k] for k in ("sources", "employee", "worker_id", "include_tasks", "reason")
+        public = {k: assignment[k] for k in ("sources", "employee", "worker_id", "include_tasks", "reason", "delivery")
                   if k in assignment} if assignment else None
         return dict(summary(job, names), rating_images=jobs.rating_images(db, [job.id]).get(job.id, []),
                     delegation=public, library_id=job.state.get("library_id"), project=job.state.get("project",""), messages=messages,
@@ -124,6 +124,9 @@ class ResultComment(BaseModel, extra="forbid"):
 @router.put("/jobs/{job_id}/rating")
 def rate_result(job_id: str, body: ResultRating | ResultComment,
                 user: User = Depends(require_qa), db: Session = Depends(get_db)):
+    ref = db.query(GenerationJob.state["delivery_review"]).filter_by(id=job_id, owner=user.username).scalar()
+    if ref:
+        delivery_review.authorize_review(db, user, **ref)
     changes = ({"rating_comment": body.rating_comment.strip()} if isinstance(body, ResultComment)
                else {"rating": body.rating})
     # A rating must not move a past conversation into today's work or overwrite its live state.
@@ -146,10 +149,12 @@ def update_rating_images(job_id: str, images: list[UploadFile] = File(default_fa
     if len(images) > 5 or len(removed) > 5:
         raise HTTPException(422, "每条评价最多上传 5 张图片")
     # Serialize edits to the same conversation. Keep the score and job timestamp intact.
-    job = (db.query(GenerationJob.id, GenerationJob.rating_comment)
+    job = (db.query(GenerationJob.id, GenerationJob.rating_comment, GenerationJob.state["delivery_review"].label("ref"))
            .filter_by(id=job_id, owner=user.username).with_for_update().first())
     if not job:
         raise HTTPException(404, "任务不存在")
+    if job.ref:
+        delivery_review.authorize_review(db, user, **job.ref)
     existing = jobs.rating_images(db, [job_id]).get(job_id, [])
     if not set(removed).issubset(existing):
         raise HTTPException(409, "评价图片已变化，请重新打开对话后重试")
@@ -179,13 +184,17 @@ def update_rating_images(job_id: str, images: list[UploadFile] = File(default_fa
 @router.get("/jobs/{job_id}/rating/images/{image_id}")
 def rating_screenshot(job_id: str, image_id: int, db: Session = Depends(get_db),
                       user: User = Depends(current_user)):
-    query = (db.query(RatingImage.data, RatingImage.media_type).join(GenerationJob)
+    query = (db.query(RatingImage.data, RatingImage.media_type, GenerationJob.state["delivery_review"].label("ref"))
+             .select_from(RatingImage).join(GenerationJob)
              .filter(RatingImage.id == image_id, RatingImage.job_id == job_id))
     if user.role != "admin":
         query = query.filter(GenerationJob.owner == user.username)
     image = query.first()
     if not image:
         raise HTTPException(404, "图片不存在")
+    if image.ref:
+        require_qa(user, db)
+        delivery_review.authorize_review(db, user, **image.ref)
     return Response(content=image.data, media_type=image.media_type,
                     headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
@@ -207,6 +216,8 @@ def change_worker(job_id: str, body: WorkerChange, user: User = Depends(require_
                .with_for_update().one_or_none())
         if job is None:
             raise HTTPException(404, "任务不存在")
+        if ref := job.state.get("delivery_review"):
+            delivery_review.authorize_review(db, user, **ref)
         delegation = job.state.get("delegation") or {}
         if job.status not in work_report.PENDING or delegation.get("employee") != "kasiqa":
             raise HTTPException(409, "仅可分配待办中的测试委派任务")
@@ -331,6 +342,13 @@ def trace(case_id: int, user: User = Depends(require_qa)):
         if not receipt:
             return []
         job = db.get(GenerationJob, receipt.job_id)
+        if ref := job.state.get("delivery_review"):
+            try:
+                delivery_review.authorize_review(db, user, **ref)
+            except HTTPException as exc:
+                if exc.status_code in (403, 404, 422):
+                    return []
+                raise
         card = jobs.card_of(job,"coverage")
         draft = jobs.draft_map(job).get(receipt.draft_id,{})
         if not card:
@@ -440,7 +458,8 @@ def process(job_id, owner, queue, *, close_stream=True):
             message = str(exc) if isinstance(exc, jobs.MissingPoints) else "任务执行失败，请检查模型配置和资料后重试。"
             if isinstance(exc, HTTPException):
                 message = str(exc.detail)
-            job = jobs.load(db, owner, job_id)
+            # A revoked membership must still let the worker persist its failure, never return the job.
+            job = jobs.load(db, owner, job_id, authorize=False)
             reason = type(exc).__name__
             stage = job.state.get("stage", "")
             if isinstance(exc, CloudFailure):
