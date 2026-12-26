@@ -1,12 +1,12 @@
 # 02 · 用例资产管理、检索与交付（Case Library & Search）
 
-- **版本基线**：`v1.2.0`
-- **关联源码**：`backend/app/api/cases.py`、`api/catalog.py`、`api/export_templates.py`、`services/cases.py`、`services/modules.py`、`services/case_steps.py`、`services/search_index.py`、`services/field_search.py`、`services/advice.py`、`services/importer.py`、`services/client_excel.py`、`services/undo.py`
+- **版本基线**：`v1.3.0`
+- **关联源码**：`backend/app/api/cases.py`、`api/catalog.py`、`api/export_templates.py`、`api/test_plans.py`、`api/case_reviews.py`、`models/testing.py`、`services/cases.py`、`services/modules.py`、`services/case_steps.py`、`services/search_index.py`、`services/field_search.py`、`services/advice.py`、`services/importer.py`、`services/client_excel.py`、`services/undo.py`、`services/test_plans.py`、`services/case_reviews.py`
 
 ## 1. 定位与非目标
 
-- **目标**：维护团队共享的标准与项目专有测试用例资产，保障多人协作下的目录同源性、版本可追溯、批量可回退、精准/语义双检索与灵活客户交付。
-- **非目标**：本期不含测试计划执行、执行通过率统计及在线多人评审评论（见 `07-roadmap-and-non-goals.md`）。
+- **目标**：维护团队共享的标准与项目专有测试用例资产，保障多人协作下的目录同源性、版本可追溯、批量可回退、精准/语义双检索、灵活客户交付，以及**用例库在线评审、多测试计划独立执行统计与长期未使用活性复核治理**。
+- **非目标**：本期不含对外部业务系统的自动化测试脚本执行与按环境覆写标准用例预期结果（见 `07-roadmap-and-non-goals.md`）。
 
 ## 2. 核心业务规则
 
@@ -22,6 +22,10 @@
 | `R-CASE-08` | **Excel/CSV 往返与客户自定义模板**：支持禅道导出格式导入（支持 `dry_run` 预览、按禅道编号去重与同批内部查重）。标准导出沿用固定表头；「客户模板」按账号持久化，支持自定义列名、列序、固定值、优先级映射、每例一行/每步一行及前 10 行预览，不修改标准用例原始内容。 | `[已实现]` |
 | `R-CASE-09` | **操作日志与级联批量回退**：所有增改废、批量修改与草稿入库记入 `operation_logs` 与 `batch_changes`。回退前逐条检查后续修订冲突，支持跳过冲突项仅回退安全条目，并支持对“回退操作本身”再次回退。 | `[已实现]` |
 | `R-CASE-10` | **软删除与列表体验**：删除用例默认软删除为 `deprecated`（保留历史）；用例列表 13 个可配置列支持表头快捷隐藏、列宽/顺序调整与冻结列，偏好按浏览器存储。 | `[已实现]` |
+| `R-CASE-11` | **用例库在线评审与修改闭环跟踪**：支持勾选用例发起在线评审并指定一位或多位系统内评审人；支持针对整条用例、名称、前置条件或具体步骤操作/预期发表带原文快照的定位评论与二级回复；评论跟踪「待修改 / 已修改 / 已确认解决 / 无需修改」四种状态；用例结论支持「待评审 / 评审通过 / 需修改 / 已修改待复审 / 驳回」，被标为「需修改」的用例在保存产生新修订（`revision`）后自动流转为「已修改待复审」，并在用例列表与编辑抽屉实时展示评审状态和结论。 | `[已实现]` |
+| `R-CASE-12` | **多测试计划引用与独立执行结果**：支持创建多个测试计划（按勾选用例或按产品目录子树批量引入），同一条 `TestCase` 可同时被多个 `TestPlan` 引用（`TestPlanCase` 唯一约束 `(plan_id, case_id)`）；各计划的执行状态（`unexecuted / passed / failed / blocked / skipped`）、指派执行人、实际结果、分步结果与关联缺陷编号完全独立互不覆盖，每次执行写入 `TestExecutionLog`；用例后续产生新修订时在计划内提示「新修订 `R_n`」。 | `[已实现]` |
+| `R-CASE-13` | **按版本、模块、执行人多维统计报告**：支持按单个测试计划、目标版本或所属产品过滤，统一按**版本（Version）**、**模块（产品 / 模块）**、**执行人（Executor / Assignee）**三个维度统计用例总数、已执行数、未执行数、通过数与通过率、失败数与失败率、阻塞数与阻塞率及跳过数。 | `[已实现]` |
+| `R-CASE-14` | **用例活性监测与长期未使用自动复核提醒**：综合最后执行时间（超期从未执行或超 `inactive_days` 未执行，默认 90 天）、窗口内最低执行频率（`min_executions`）及关联禅道需求状态（`ai_user_requirements` 关闭原因为 `cancel / willnotdo / duplicate`、状态为 `changing` 或已关闭从未执行）自动识别待复核用例并在用例库顶栏提醒；支持批量「确认仍有效（完成复核）」（写入 `CaseFreshnessCheck` 不虚增用例修订号）、「转入在线评审」或「批量标记废弃」（生成可回退批次日志）。 | `[已实现]` |
 
 ## 3. 已知待修复口径问题
 

@@ -196,10 +196,18 @@ def revoke(db: Session, source: Source, username: str) -> None:
     _log_change(db, source, "revoked")
 
 
+def is_local_snapshot_url(url: str) -> bool:
+    """识别无真实线上源站链接的本地归档或现行 PRD 内部占位地址（禁止走线上重拉以免误清空向量）。"""
+    u = (url or "").strip().lower()
+    return u.startswith(("https://www.yuque.com/archive/doc/", "https://www.yuque.com/feature-spec/"))
+
+
 def sync(db: Session, source: Source, username: str) -> str:
     """Refresh one explicitly approved source. Fail closed if its access cannot be verified."""
     if source.status == "revoked":
         raise ValueError("已撤回的文档需要重新授权")
+    if is_local_snapshot_url(source.url) or source.source not in ("yuque", "feishu"):
+        return "unchanged"
     source.updated_by, source.checked_at = username, datetime.now(timezone.utc)
     try:
         if source.source == "yuque":

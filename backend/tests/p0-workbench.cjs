@@ -195,8 +195,9 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       }
       await button('测试 Agent').click();
       await side.getByText('测试工作台',{exact:true}).waitFor();
-      assert.deepEqual(await side.locator('button:not(:disabled)').allTextContents(),['返回工作台','测试工作台','用例管理','AI对话','测试点覆盖矩阵']);
-      assert.deepEqual(await page.locator('.kw-qa b').allTextContents(),['用例管理','AI对话','测试点覆盖矩阵']);
+      assert.deepEqual(await side.locator('button:not(:disabled)').allTextContents(),['返回工作台','测试工作台','用例管理','测试计划与执行','用例评审与复核','AI对话','测试点覆盖矩阵']);
+      assert.deepEqual(await side.locator('button:disabled').allTextContents(),['自动化测试']);
+      assert.deepEqual(await page.locator('.kw-qa b').allTextContents(),['用例管理','测试计划与执行','用例评审与复核','AI对话','测试点覆盖矩阵']);
       await side.getByText('测试点覆盖矩阵',{exact:true}).click();
       const demo=page.locator('.matrix-example');
       await demo.getByText('全部 8',{exact:true}).waitFor();
@@ -483,9 +484,10 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await row.waitFor();
       await side.getByText('测试点覆盖矩阵',{exact:true}).click();
       await side.locator('.current').filter({hasText:'测试点覆盖矩阵'}).waitFor();
-      await page.locator('.cm-grid tbody tr').first().waitFor();
       assert.equal(await page.locator('.ai-panel.embedded').count(),0);
-      await button('在小卡中查看范围审核').click();
+      // 未完成的分析任务不进入覆盖矩阵，应展示空态提示且不强制弹遮罩
+      await page.getByText(/暂无已完成的分析任务/).waitFor();
+      await page.locator('.cm-top').getByRole('button',{name:'打开小卡助手',exact:true}).click();
       await row.getByText(/产品规则/).click();
       await row.locator('.cr-option input').first().check();
       await button('保存并重新匹配').click();
@@ -502,6 +504,12 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await designTrace.getByText(/退卡前必须结清余额/).first().waitFor();
       await page.keyboard.press('Escape');
       await page.locator('.trace-box').first().waitFor({state:'hidden'});
+      // 任务完成后进入覆盖矩阵，应直接展示本轮已纳入 100% 覆盖与中性留痕文案
+      await side.getByText('测试点覆盖矩阵',{exact:true}).click();
+      await page.locator('.cm-grid tbody tr').first().waitFor();
+      await page.locator('.cm-summary').getByText(/本轮已纳入.*100%/).waitFor();
+      await page.locator('.cm-grid tbody tr').first().getByText('已覆盖').waitFor();
+      await page.locator('.cm-top').getByRole('button',{name:'在小卡中查看范围审核',exact:true}).click();
       await page.setViewportSize({width:390,height:830});
       await page.locator('.cr-review').scrollIntoViewIfNeeded();
       assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));

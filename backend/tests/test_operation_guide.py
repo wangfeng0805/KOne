@@ -278,6 +278,8 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("怎么用历史文档纯化中心勾选喂AI对比版本差异？", "archive_purify"),
         ("怎么把历史文档进入AI知识库？", "archive_purify"),
         ("怎么按产品与模块澄清现行PRD？", "feature_prd"),
+        ("怎么创建测试计划并查看按版本模块执行人的多维统计报告？", "test_plans"),
+        ("怎么在用例库发起在线评审并自动复核长期未使用的用例？", "case_reviews"),
     ]
     # New chapters must be discoverable from a user's question, not just their exact title.
     assert {key for _, key in queries} == set(guide.BY_ID)
@@ -366,6 +368,8 @@ def test_guide_current_paths_and_discovery():
     ("如何找回已忽略的测试点？", "match", "恢复"),
     ("历史文档归档池会被小卡自动召回吗？", "archive_purify", "进入AI知识库"),
     ("如何用AI合成现行PRD？", "feature_prd", "同步至 AI 知识库"),
+    ("同一条用例被多个测试计划引用时执行结果相互独立吗？", "test_plans", "多维统计报告"),
+    ("怎么自动复核长期未使用的用例？", "case_reviews", "确认仍有效"),
 ])
 def test_workflow_help(question, key, label):
     article = guide.direct_match(question)

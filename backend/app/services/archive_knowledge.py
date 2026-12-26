@@ -26,17 +26,21 @@ from sqlalchemy.orm import Session, defer
 
 from ..ai_platform import gateway
 from ..ai_platform.spaces import bind as bind_space
+from ..config import settings
 from ..domain.product_catalog import (
     OFFICIAL_PRODUCT_CATALOG,
     OFFICIAL_PRODUCT_MODULES,
+    PRODUCT_CATEGORY,
     canonical_product,
-    infer_module_for_doc,
-    search_terms_for_module,
-    search_terms_for_product,
+    exact_product_aliases,
+    infer_doc_classification,
+    infer_modules_for_doc,
 )
 from ..models import ArchiveDocument, EnterpriseSource, Library, Module
-from . import doc_parser, enterprise as ek, llm
+from . import doc_parser, enterprise as ek, external_docs as ext, llm
 from .audit import record
+from .uploads import max_upload_bytes
+from .zentao import ZentaoClient, ZentaoError, parse_story_url, redact_source
 
 log = logging.getLogger(__name__)
 
@@ -168,7 +172,20 @@ def _infer_doc_meta(repo: str, folder_path: str, title: str) -> tuple[str, bool,
     return doc_type, is_release_log, product, project
 
 
+def _doc_modules(module_name: str | None, module_names: list | None) -> list[str]:
+    out: list[str] = []
+    for item in (module_names or []):
+        s = str(item or "").strip()
+        if s and s not in out:
+            out.append(s)
+    primary = (module_name or "").strip()
+    if primary and primary not in out:
+        out.insert(0, primary)
+    return out
+
+
 def _summary(doc: ArchiveDocument, snippet: str = "") -> dict:
+    mods = _doc_modules(doc.module_name, doc.module_names)
     return {
         "id": doc.id,
         "library_id": doc.library_id,
@@ -182,7 +199,8 @@ def _summary(doc: ArchiveDocument, snippet: str = "") -> dict:
         "slug": doc.slug,
         "url": doc.url,
         "product": doc.product,
-        "module_name": doc.module_name or "",
+        "module_name": mods[0] if mods else "",
+        "module_names": mods,
         "project": doc.project,
         "doc_updated_at": doc.doc_updated_at.isoformat() if doc.doc_updated_at else None,
         "doc_created_at": doc.doc_created_at.isoformat() if doc.doc_created_at else None,
@@ -319,41 +337,33 @@ def search_archive(
     if doc_type:
         query = query.filter(ArchiveDocument.doc_type == doc_type)
     if product:
-        p_terms = search_terms_for_product(product)
-        p_conds = []
-        for pt in p_terms:
-            ppat = f"%{pt}%"
-            p_conds.extend([
-                ArchiveDocument.product == pt,
-                ArchiveDocument.product.ilike(ppat),
-                ArchiveDocument.project.ilike(ppat),
-                ArchiveDocument.folder_path.ilike(ppat),
-                ArchiveDocument.title.ilike(ppat),
-            ])
-        query = query.filter(or_(*p_conds))
+        p_aliases = exact_product_aliases(product)
+        query = query.filter(
+            or_(
+                ArchiveDocument.product.in_(p_aliases),
+                ArchiveDocument.project.in_(p_aliases),
+            )
+        )
     if module_name:
         clean_mod = module_name.strip()
-        m_terms = search_terms_for_module(product, clean_mod)
-        m_conds = [ArchiveDocument.module_name == clean_mod]
-        for mt in m_terms:
-            mpat = f"%{mt}%"
-            m_conds.extend([
-                ArchiveDocument.module_name.ilike(mpat),
-                ArchiveDocument.folder_path.ilike(mpat),
-                ArchiveDocument.title.ilike(mpat),
-                ArchiveDocument.body_text.ilike(mpat),
-            ])
-        query = query.filter(or_(*m_conds))
+        cand_rows = query.with_entities(
+            ArchiveDocument.id, ArchiveDocument.module_name, ArchiveDocument.module_names
+        ).all()
+        matched_ids = [
+            did for did, mn, mns in cand_rows
+            if clean_mod in _doc_modules(mn, mns)
+        ]
+        if not matched_ids:
+            empty_counts = {
+                "total": 0, "unverified": 0, "verified": 0,
+                "partial_deprecated": 0, "deprecated": 0, "suspect_deprecated": 0,
+            }
+            return {"items": [], "total": 0, "page": page, "size": size, "status_counts": empty_counts}
+        query = query.filter(ArchiveDocument.id.in_(matched_ids))
     if project:
         query = query.filter(ArchiveDocument.project == project)
-    if status:
-        query = query.filter(ArchiveDocument.status == status)
-    elif not include_deprecated:
-        query = query.filter(ArchiveDocument.status != "deprecated")
     if not include_release_logs and doc_type != "发版日志":
         query = query.filter(ArchiveDocument.is_release_log.is_(False))
-    if only_suspect:
-        query = query.filter(ArchiveDocument.suspect_deprecated.is_(True))
 
     for term in terms:
         pattern = f"%{term}%"
@@ -370,8 +380,30 @@ def search_archive(
 
     if only_linked:
         # Cross-dialect safe check for non-empty JSON list: evaluate on filtered ids
-        candidates = query.options(defer(ArchiveDocument.body_text)).all()
-        candidates = [d for d in candidates if d.linked_stories]
+        scoped_all = query.options(defer(ArchiveDocument.body_text)).all()
+        scoped_linked = [d for d in scoped_all if d.linked_stories]
+        by_st = {s: 0 for s in ARCHIVE_STATUSES}
+        suspect_cnt = 0
+        for d in scoped_linked:
+            by_st[d.status] = by_st.get(d.status, 0) + 1
+            if d.suspect_deprecated:
+                suspect_cnt += 1
+        active_total = sum(by_st[s] for s in ARCHIVE_STATUSES if include_deprecated or s != "deprecated")
+        status_counts = {
+            "total": active_total,
+            "unverified": by_st["unverified"],
+            "verified": by_st["verified"],
+            "partial_deprecated": by_st["partial_deprecated"],
+            "deprecated": by_st["deprecated"],
+            "suspect_deprecated": suspect_cnt,
+        }
+        candidates = scoped_linked
+        if status:
+            candidates = [d for d in candidates if d.status == status]
+        elif not include_deprecated:
+            candidates = [d for d in candidates if d.status != "deprecated"]
+        if only_suspect:
+            candidates = [d for d in candidates if d.suspect_deprecated]
         total = len(candidates)
         if sort == "updated_asc":
             candidates.sort(key=lambda d: (d.doc_updated_at is None, d.doc_updated_at or datetime.max.replace(tzinfo=timezone.utc), d.id))
@@ -390,7 +422,32 @@ def search_archive(
             items = [_summary(d, _make_snippet(bodies.get(d.id, ""), d.excerpt, terms)) for d in page_docs]
         else:
             items = [_summary(d) for d in page_docs]
-        return {"items": items, "total": total, "page": page, "size": size}
+        return {"items": items, "total": total, "page": page, "size": size, "status_counts": status_counts}
+
+    # Compute live status counts within the current product/module/keyword scope (before single-status tab filter)
+    scoped_rows = query.with_entities(ArchiveDocument.status, ArchiveDocument.suspect_deprecated).all()
+    by_st = {s: 0 for s in ARCHIVE_STATUSES}
+    suspect_cnt = 0
+    for st, susp in scoped_rows:
+        by_st[st] = by_st.get(st, 0) + 1
+        if susp:
+            suspect_cnt += 1
+    active_total = sum(by_st[s] for s in ARCHIVE_STATUSES if include_deprecated or s != "deprecated")
+    status_counts = {
+        "total": active_total,
+        "unverified": by_st["unverified"],
+        "verified": by_st["verified"],
+        "partial_deprecated": by_st["partial_deprecated"],
+        "deprecated": by_st["deprecated"],
+        "suspect_deprecated": suspect_cnt,
+    }
+
+    if status:
+        query = query.filter(ArchiveDocument.status == status)
+    elif not include_deprecated:
+        query = query.filter(ArchiveDocument.status != "deprecated")
+    if only_suspect:
+        query = query.filter(ArchiveDocument.suspect_deprecated.is_(True))
 
     total = query.count()
 
@@ -422,7 +479,7 @@ def search_archive(
         _summary(d, _make_snippet(d.body_text, d.excerpt, terms) if terms else d.excerpt)
         for d in docs
     ]
-    return {"items": items, "total": total, "page": page, "size": size}
+    return {"items": items, "total": total, "page": page, "size": size, "status_counts": status_counts}
 
 
 def extract_local_images(doc: ArchiveDocument) -> list[dict]:
@@ -623,6 +680,7 @@ def create_archive_doc(
     url: str = "",
     product: str = "",
     module_name: str = "",
+    module_names: list[str] | None = None,
     project: str = "",
     doc_updated_at: str = "",
     status: str = "unverified",
@@ -643,12 +701,15 @@ def create_archive_doc(
         if m:
             slug = m.group(3)
     source_key = f"manual:{uuid4().hex}"
-    clean_prod = canonical_product(product) if product.strip() else ""
-    clean_mod = (module_name or "").strip() or infer_module_for_doc(clean_prod, folder_path, title, clean_body[:260])
+    inferred_prod, inferred_proj = infer_doc_classification(repo, folder_path, title)
+    clean_prod = canonical_product(product) if product.strip() else inferred_prod
+    clean_proj = canonical_product(project) if project.strip() else inferred_proj
+    explicit_mods = _doc_modules(module_name, module_names)
+    clean_mods = explicit_mods or infer_modules_for_doc(clean_prod, folder_path, title, clean_body[:280])
     doc = ArchiveDocument(
         library_id=library_id,
         source_key=source_key,
-        source_type=source_type if source_type in ("yuque", "feishu", "manual") else "manual",
+        source_type=source_type if source_type in ("yuque", "feishu", "zentao", "manual") else "manual",
         repo=repo.strip() or "人工补录",
         doc_type=doc_type.strip() or "PRD",
         is_release_log=(doc_type.strip() == "发版日志"),
@@ -657,8 +718,9 @@ def create_archive_doc(
         slug=slug[:128],
         url=url.strip()[:1024],
         product=clean_prod[:128],
-        module_name=clean_mod[:128],
-        project=project.strip()[:128],
+        module_name=(clean_mods[0][:128] if clean_mods else ""),
+        module_names=clean_mods,
+        project=clean_proj[:128],
         doc_updated_at=parsed_dt,
         doc_created_at=parsed_dt,
         status=status,
@@ -690,6 +752,7 @@ def update_status(
     clear_replaced_by: bool = False,
     product: str | None = None,
     module_name: str | None = None,
+    module_names: list[str] | None = None,
     project: str | None = None,
     doc_type: str | None = None,
 ) -> dict:
@@ -714,10 +777,21 @@ def update_status(
         doc.deprecation_note = deprecation_note.strip()
     if status == "verified":
         doc.suspect_deprecated = False
+    if status == "deprecated" and doc.promoted_source_id:
+        src = db.get(EnterpriseSource, doc.promoted_source_id)
+        if src is not None and src.status != "revoked":
+            ek.revoke(db, src, actor)
+        doc.promoted_source_id = None
     if product is not None:
         doc.product = canonical_product(product)[:128] if product.strip() else ""
-    if module_name is not None:
-        doc.module_name = module_name.strip()[:128]
+    if module_names is not None:
+        clean_mods = _doc_modules("", module_names)
+        doc.module_names = clean_mods
+        doc.module_name = clean_mods[0][:128] if clean_mods else ""
+    elif module_name is not None:
+        m = module_name.strip()[:128]
+        doc.module_name = m
+        doc.module_names = [m] if m else []
     if project is not None:
         doc.project = project.strip()[:128]
     if doc_type is not None and doc_type.strip():
@@ -767,14 +841,17 @@ def promote_to_enterprise(
 
     canonical = ""
     if doc.url:
-        try:
-            canonical = ek.canonical_url(doc.url)
-        except ValueError:
-            canonical = ""
+        if doc.source_type == "zentao" and doc.url.startswith("https://"):
+            canonical = doc.url[:1024]
+        else:
+            try:
+                canonical = ek.canonical_url(doc.url)
+            except ValueError:
+                canonical = ""
     if not canonical:
         canonical = f"https://www.yuque.com/archive/doc/{doc.id}"
 
-    src_kind = "feishu" if doc.source_type == "feishu" else "yuque"
+    src_kind = doc.source_type if doc.source_type in ("feishu", "zentao") else "yuque"
     source = None
     if doc.promoted_source_id:
         source = db.get(EnterpriseSource, doc.promoted_source_id)
@@ -844,6 +921,40 @@ def promote_to_enterprise(
             "allow_product": source.allow_product,
             "folder": source.folder,
         },
+    }
+
+
+def demote_from_enterprise(
+    db: Session,
+    *,
+    library_id: int,
+    doc_id: int,
+    actor: str,
+) -> dict:
+    """将归档文档从顶层 AI 知识库移出（撤回授权、清空分段与缓存，不删除归档原文）。"""
+    doc = db.query(ArchiveDocument).filter_by(library_id=library_id, id=doc_id).first()
+    if not doc:
+        raise HTTPException(404, "找不到该历史文档")
+    if not doc.promoted_source_id:
+        raise HTTPException(409, "该文档当前不在 AI 知识库中")
+    source = db.get(EnterpriseSource, doc.promoted_source_id)
+    revoked_id = doc.promoted_source_id
+    if source is not None and source.status != "revoked":
+        ek.revoke(db, source, actor)
+    doc.promoted_source_id = None
+    doc.reviewed_by = actor
+    doc.reviewed_at = _utc_now()
+    record(
+        db,
+        actor,
+        "移出AI知识库",
+        f"归档 #{doc.id} · 撤回 #{revoked_id}",
+        doc.title[:80],
+    )
+    db.commit()
+    return {
+        "revoked_source_id": revoked_id,
+        "document": get_archive_doc(db, library_id, doc.id),
     }
 
 
@@ -1175,3 +1286,498 @@ def import_local_yuque(
     )
     db.commit()
     return stats
+
+
+_ZENTAO_REQ_VIEW_RE = re.compile(r"/(?:requirement|story|projectstory)-view-(\d+)", re.I)
+
+
+def _check_zentao_base(base_url: str) -> str:
+    from urllib.parse import urlparse
+
+    p = urlparse(base_url)
+    if p.scheme not in ("http", "https") or not p.netloc:
+        raise ZentaoError("禅道地址无效")
+    if settings.ZENTAO_ACCOUNT and not settings.ZENTAO_BASE_URL:
+        raise ZentaoError("请先在系统环境配置公司禅道地址 ZENTAO_BASE_URL")
+    if settings.ZENTAO_BASE_URL:
+        configured = urlparse(settings.ZENTAO_BASE_URL)
+        allow = configured.netloc
+        if (
+            not allow
+            or p.netloc != allow
+            or p.scheme != configured.scheme
+            or not p.path.rstrip("/").startswith(configured.path.rstrip("/"))
+        ):
+            raise ZentaoError(f"仅支持公司禅道地址：{allow}")
+    return base_url
+
+
+def _parse_any_zentao_story(raw: str) -> dict | None:
+    """识别禅道需求号（#6004 / 6004）或禅道 Story / UR 链接，非禅道地址返回 None。"""
+    from urllib.parse import urlparse
+
+    s = (raw or "").strip()
+    if not s:
+        return None
+    if re.fullmatch(r"#?[1-9][0-9]*", s):
+        info = parse_story_url(s)
+        _check_zentao_base(info["base_url"])
+        return info
+    parsed = urlparse(s)
+    host = (parsed.hostname or "").lower()
+    cfg_host = (urlparse(settings.ZENTAO_BASE_URL or "").hostname or "").lower()
+    if parsed.scheme in ("http", "https") and host and (host.endswith(".chandao.net") or (cfg_host and host == cfg_host)):
+        try:
+            info = parse_story_url(s)
+            _check_zentao_base(info["base_url"])
+            return info
+        except ZentaoError:
+            m = _ZENTAO_REQ_VIEW_RE.search(parsed.path)
+            if m:
+                prefix = parsed.path.rsplit("/", 1)[0] + "/"
+                base = f"{parsed.scheme}://{parsed.netloc}{prefix}"
+                _check_zentao_base(base)
+                return {"base_url": base, "story_id": int(m.group(1)), "execution_id": None, "url": s}
+            raise
+    return None
+
+
+def _persist_synced_markdown(source_type: str, slug_hint: str, title: str, url: str, body: str) -> str:
+    safe = re.sub(r"[^0-9A-Za-z_\-\u4e00-\u9fff]+", "_", slug_hint or title)[:80].strip("_") or uuid4().hex[:12]
+    folder = Path(settings.DATA_DIR) / "synced_prds" / source_type
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{safe}.md"
+    header = f"# {title}\n\n" + (f"> 来源：{url}\n\n" if url else "")
+    target.write_text(header + body, encoding="utf-8")
+    return str(target)
+
+
+def _upsert_and_maybe_promote(
+    db: Session,
+    *,
+    library_id: int,
+    actor: str,
+    can_promote: bool,
+    auto_promote: bool,
+    source_key: str,
+    source_type: str,
+    repo: str,
+    doc_type: str,
+    title: str,
+    url: str,
+    body_text: str,
+    product_override: str = "",
+    module_names_override: list[str] | None = None,
+    project_override: str = "",
+    story_hint_product: str = "",
+    story_hint_module: str = "",
+    story_ref: dict | None = None,
+) -> dict:
+    now = _utc_now()
+    clean_title = (title or "").strip()[:512] or "未命名文档"
+    clean_body = (body_text or "").replace("\x00", "").strip()
+    if not clean_body:
+        raise ValueError("读取到的文档正文为空")
+    digest = hashlib.sha256((clean_title + "\n" + clean_body).encode("utf-8")).hexdigest()
+
+    row = db.query(ArchiveDocument).filter_by(library_id=library_id, source_key=source_key).first()
+    if row is None and url:
+        row = db.query(ArchiveDocument).filter_by(library_id=library_id, url=url).order_by(ArchiveDocument.id).first()
+
+    inferred_prod, inferred_proj = infer_doc_classification(
+        repo,
+        story_hint_module,
+        f"{story_hint_product} {clean_title}",
+        [story_ref] if story_ref else None,
+    )
+    clean_prod = canonical_product(product_override) if product_override.strip() else (
+        canonical_product(story_hint_product) if story_hint_product.strip() and canonical_product(story_hint_product) in PRODUCT_CATEGORY else inferred_prod
+    )
+    clean_proj = canonical_product(project_override) if project_override.strip() else inferred_proj
+    if clean_proj and PRODUCT_CATEGORY.get(clean_proj) == "标准产品":
+        clean_proj = ""
+
+    explicit_mods = _doc_modules("", module_names_override) if module_names_override else []
+    clean_mods = explicit_mods or infer_modules_for_doc(
+        clean_prod, story_hint_module, clean_title, clean_body[:280]
+    )
+
+    slug = ""
+    if source_type == "yuque" and url:
+        m = _YUQUE_URL_RE.search(url)
+        if m:
+            slug = m.group(3)[:128]
+    elif source_type == "zentao" and story_ref:
+        slug = f"story-{story_ref['id']}"
+    else:
+        slug = hashlib.sha1(source_key.encode("utf-8")).hexdigest()[:16]
+
+    local_md = _persist_synced_markdown(source_type, slug, clean_title, url, clean_body)
+
+    action = "imported"
+    if row is None:
+        stories = [story_ref] if story_ref else []
+        row = ArchiveDocument(
+            library_id=library_id,
+            source_key=source_key[:256],
+            source_type=source_type,
+            repo=repo[:128],
+            doc_type=(doc_type or "PRD")[:32],
+            is_release_log=((doc_type or "PRD") == "发版日志"),
+            title=clean_title,
+            folder_path=repo[:512],
+            slug=slug[:128],
+            url=url[:1024],
+            local_path=local_md[:1024],
+            product=clean_prod[:128],
+            module_name=(clean_mods[0][:128] if clean_mods else ""),
+            module_names=clean_mods,
+            project=clean_proj[:128],
+            doc_updated_at=now,
+            doc_created_at=now,
+            status="verified",
+            deprecation_note="",
+            linked_stories=stories,
+            suspect_deprecated=False,
+            body_text=clean_body,
+            excerpt=_clean_excerpt(clean_body, 280),
+            char_count=len(clean_body),
+            content_hash=digest,
+            reviewed_by=actor,
+            reviewed_at=now,
+            imported_at=now,
+        )
+        db.add(row)
+        db.flush()
+    else:
+        action = "updated" if row.content_hash != digest else "unchanged"
+        row.title = clean_title
+        if url:
+            row.url = url[:1024]
+        row.local_path = local_md[:1024]
+        row.body_text = clean_body
+        row.excerpt = _clean_excerpt(clean_body, 280)
+        row.char_count = len(clean_body)
+        if row.content_hash != digest:
+            row.content_hash = digest
+            row.doc_updated_at = now
+        if product_override.strip() or not row.product:
+            row.product = clean_prod[:128]
+        if explicit_mods or not _doc_modules(row.module_name, row.module_names):
+            row.module_names = clean_mods
+            row.module_name = clean_mods[0][:128] if clean_mods else ""
+        if project_override.strip() or not row.project:
+            row.project = clean_proj[:128]
+        if story_ref:
+            cur_stories = list(row.linked_stories or [])
+            if not any(str(x.get("id")) == str(story_ref["id"]) for x in cur_stories):
+                cur_stories.append(story_ref)
+                row.linked_stories = cur_stories
+        if row.status != "deprecated":
+            row.status = "verified"
+            row.suspect_deprecated = False
+        row.reviewed_by = actor
+        row.reviewed_at = now
+        row.imported_at = now
+        db.flush()
+
+    kb_synced = False
+    kb_result = ""
+    if auto_promote and can_promote and row.status != "deprecated":
+        folder = " / ".join(x for x in (row.product, row.module_name) if x) or row.repo or "地址导入"
+        is_std = PRODUCT_CATEGORY.get(row.product) == "标准产品"
+        src_proj = "" if is_std else (row.project if row.project != row.product else "")
+        prom = promote_to_enterprise(
+            db,
+            library_id=library_id,
+            doc_id=row.id,
+            actor=actor,
+            folder=folder,
+            product=row.product,
+            module=row.module_name,
+            project=src_proj,
+            knowledge_type=row.doc_type or "PRD",
+            allow_ai=True,
+            allow_product=True,
+            team_confirmed=True,
+        )
+        kb_synced = True
+        kb_result = prom["result"]
+
+    return {
+        "status": "ok",
+        "action": action,
+        "source_type": source_type,
+        "doc_id": row.id,
+        "title": row.title,
+        "url": row.url,
+        "product": row.product,
+        "module_names": _doc_modules(row.module_name, row.module_names),
+        "char_count": row.char_count,
+        "kb_synced": kb_synced,
+        "kb_result": kb_result,
+        "promoted_source_id": row.promoted_source_id,
+    }
+
+
+def import_archive_from_links(
+    db: Session,
+    *,
+    library_id: int,
+    actor: str,
+    can_promote: bool,
+    urls: list[str],
+    product: str = "",
+    module_names: list[str] | None = None,
+    project: str = "",
+    doc_type: str = "PRD",
+    auto_promote: bool = True,
+) -> dict:
+    """支持通过禅道需求地址/编号、飞书云文档地址、语雀文档地址一键拉取入库并自动同步至 AI 知识库。"""
+    if not db.get(Library, library_id):
+        raise HTTPException(404, "资料库不存在")
+    cleaned_lines = list(dict.fromkeys(u.strip() for u in urls if u and u.strip()))
+    if not cleaned_lines:
+        raise HTTPException(422, "请至少输入一条禅道、飞书或语雀地址")
+    if len(cleaned_lines) > 20:
+        raise HTTPException(422, "单次最多导入 20 条地址")
+
+    results: list[dict] = []
+    seen_doc_urls: set[str] = set()
+
+    for raw in cleaned_lines:
+        # 1. Check if Zentao Story URL or ID (#6004 / story-view-6004.html / execution-storyView-...)
+        try:
+            zt_info = _parse_any_zentao_story(raw)
+        except ZentaoError as exc:
+            results.append({"status": "failed", "input": raw, "source_type": "zentao", "message": str(exc)})
+            continue
+
+        if zt_info is not None:
+            try:
+                from urllib.parse import urlparse
+
+                with ZentaoClient(zt_info["base_url"]) as zc:
+                    s = zc.get_story(zt_info["story_id"], zt_info["execution_id"])
+                    spec = ext.html_to_text(s.get("spec") or "")
+                    verify = ext.html_to_text(s.get("verify") or "")
+                    head = [f"禅道需求 #{s['id']}：{s['title']}"]
+                    for label, key in (
+                        ("所属产品", "product"),
+                        ("所属模块", "module"),
+                        ("需求状态", "status"),
+                        ("所处阶段", "stage"),
+                        ("优先级", "pri"),
+                    ):
+                        if s.get(key) not in (None, "", "/"):
+                            head.append(f"{label}：{s[key]}")
+                    body = "\n".join(head) + f"\n\n## 需求描述\n{spec or '（空）'}"
+                    if verify and verify not in ("（空）", "(空)"):
+                        body += f"\n\n## 验收标准\n{verify}"
+                    ocr = zc.ocr_inline_images((s.get("spec") or "") + (s.get("verify") or ""), attachments=s.get("files") or [])
+                    body = redact_source(body, ocr)
+                    story_url = zt_info["url"] or s.get("url") or f"{zt_info['base_url']}story-view-{s['id']}.html"
+                    embedded_links = ext.extract_links(s.get("spec") or "", s.get("verify") or "")
+                    zt_host = urlparse(zc.base).netloc
+
+                story_ref = {
+                    "id": str(s["id"]),
+                    "title": s["title"],
+                    "product": s.get("product") or "",
+                    "status": s.get("status") or "",
+                    "url": story_url,
+                }
+                item = _upsert_and_maybe_promote(
+                    db,
+                    library_id=library_id,
+                    actor=actor,
+                    can_promote=can_promote,
+                    auto_promote=auto_promote,
+                    source_key=f"zentao:story:{s['id']}",
+                    source_type="zentao",
+                    repo="禅道需求",
+                    doc_type=doc_type or "PRD",
+                    title=f"【禅道 #{s['id']}】{s['title']}",
+                    url=story_url,
+                    body_text=body,
+                    product_override=product,
+                    module_names_override=module_names,
+                    project_override=project,
+                    story_hint_product=str(s.get("product") or ""),
+                    story_hint_module=str(s.get("module") or ""),
+                    story_ref=story_ref,
+                )
+                item["input"] = raw
+                results.append(item)
+
+                # Also auto-fetch any Feishu / Yuque PRD links embedded inside this Zentao Story!
+                for link in embedded_links[:8]:
+                    if urlparse(link).netloc == zt_host:
+                        continue
+                    ltype = ext.classify_link(link)
+                    if ltype not in ("feishu", "yuque"):
+                        continue
+                    try:
+                        canon_link = ek.canonical_url(link)
+                    except ValueError:
+                        continue
+                    if canon_link in seen_doc_urls:
+                        continue
+                    seen_doc_urls.add(canon_link)
+                    try:
+                        fetched = ext.fetch_yuque(canon_link, actor) if ltype == "yuque" else ext.fetch_feishu(canon_link)
+                        sub = _upsert_and_maybe_promote(
+                            db,
+                            library_id=library_id,
+                            actor=actor,
+                            can_promote=can_promote,
+                            auto_promote=auto_promote,
+                            source_key=f"link:{canon_link}",
+                            source_type=ltype,
+                            repo="飞书关联文档" if ltype == "feishu" else "Antank产品文档",
+                            doc_type=doc_type or "PRD",
+                            title=fetched["title"],
+                            url=canon_link,
+                            body_text=fetched["text"],
+                            product_override=product,
+                            module_names_override=module_names,
+                            project_override=project,
+                            story_hint_product=str(s.get("product") or ""),
+                            story_hint_module=str(s.get("module") or ""),
+                            story_ref=story_ref,
+                        )
+                        sub["input"] = canon_link
+                        sub["from_story"] = str(s["id"])
+                        results.append(sub)
+                    except Exception as sub_exc:  # noqa: BLE001
+                        results.append({
+                            "status": "failed",
+                            "input": canon_link,
+                            "source_type": ltype,
+                            "from_story": str(s["id"]),
+                            "message": f"禅道关联文档拉取失败：{sub_exc}",
+                        })
+            except Exception as exc:  # noqa: BLE001
+                results.append({"status": "failed", "input": raw, "source_type": "zentao", "message": str(exc)})
+            continue
+
+        # 2. Check if Feishu or Yuque URL
+        typ = ext.classify_link(raw)
+        if typ in ("feishu", "yuque"):
+            try:
+                canon = ek.canonical_url(raw)
+                if canon in seen_doc_urls:
+                    continue
+                seen_doc_urls.add(canon)
+                fetched = ext.fetch_yuque(canon, actor) if typ == "yuque" else ext.fetch_feishu(canon)
+                item = _upsert_and_maybe_promote(
+                    db,
+                    library_id=library_id,
+                    actor=actor,
+                    can_promote=can_promote,
+                    auto_promote=auto_promote,
+                    source_key=f"link:{canon}",
+                    source_type=typ,
+                    repo="飞书关联文档" if typ == "feishu" else "Antank产品文档",
+                    doc_type=doc_type or "PRD",
+                    title=fetched["title"],
+                    url=canon,
+                    body_text=fetched["text"],
+                    product_override=product,
+                    module_names_override=module_names,
+                    project_override=project,
+                )
+                item["input"] = raw
+                results.append(item)
+            except Exception as exc:  # noqa: BLE001
+                results.append({"status": "failed", "input": raw, "source_type": typ, "message": str(exc)})
+            continue
+
+        results.append({
+            "status": "failed",
+            "input": raw,
+            "source_type": "other",
+            "message": "不支持的地址格式：请输入禅道需求地址/编号（如 #6004）、飞书云文档链接或语雀文档链接",
+        })
+
+    ok_items = [r for r in results if r.get("status") == "ok"]
+    fail_items = [r for r in results if r.get("status") != "ok"]
+    record(
+        db,
+        actor,
+        "地址导入知识文档",
+        f"库 #{library_id} · 输入 {len(cleaned_lines)} 条",
+        f"成功 {len(ok_items)} 篇 / 失败 {len(fail_items)} 条",
+    )
+    db.commit()
+    return {
+        "items": results,
+        "ok_count": len(ok_items),
+        "kb_count": sum(1 for r in ok_items if r.get("kb_synced")),
+        "failed_count": len(fail_items),
+    }
+
+
+def upload_archive_file(
+    db: Session,
+    *,
+    library_id: int,
+    actor: str,
+    can_promote: bool,
+    filename: str,
+    mime: str,
+    data: bytes,
+    product: str = "",
+    module_names: list[str] | None = None,
+    project: str = "",
+    doc_type: str = "PRD",
+    auto_promote: bool = True,
+) -> dict:
+    """上传本地文档（Word/PDF/Markdown/TXT/Excel）解析正文进入文档库并可选同步至 AI 知识库。"""
+    if not db.get(Library, library_id):
+        raise HTTPException(404, "资料库不存在")
+    if not data:
+        raise HTTPException(422, "上传文件不能为空")
+    limit = max_upload_bytes()
+    if len(data) > limit:
+        raise HTTPException(413, f"文件超过单文件大小上限（{limit // (1024 * 1024)} MB）")
+
+    ext_name = Path(filename or "upload.txt").suffix.lower()
+    allowed = {".md", ".txt", ".docx", ".doc", ".pdf", ".xlsx", ".csv"}
+    if ext_name not in allowed:
+        raise HTTPException(422, "仅支持上传 .md / .docx / .doc / .pdf / .txt / .xlsx / .csv 文档")
+
+    folder = Path(settings.DATA_DIR) / "synced_prds" / "uploads"
+    folder.mkdir(parents=True, exist_ok=True)
+    saved_path = folder / f"{uuid4().hex}{ext_name}"
+    saved_path.write_bytes(data)
+
+    caption, extracted = doc_parser.parse_file(str(saved_path), filename, mime or "")
+    clean_text = (extracted or "").replace("\x00", "").strip()
+    if not clean_text:
+        saved_path.unlink(missing_ok=True)
+        raise HTTPException(422, caption or "未能从文件中提取出有效文字内容")
+
+    title = Path(filename).stem.strip() or "上传文档"
+    file_hash = hashlib.sha256(data).hexdigest()[:24]
+    item = _upsert_and_maybe_promote(
+        db,
+        library_id=library_id,
+        actor=actor,
+        can_promote=can_promote,
+        auto_promote=auto_promote,
+        source_key=f"upload:{file_hash}",
+        source_type="manual",
+        repo="本地上传",
+        doc_type=doc_type or "PRD",
+        title=title,
+        url="",
+        body_text=clean_text,
+        product_override=product,
+        module_names_override=module_names,
+        project_override=project,
+    )
+    record(db, actor, "上传本地知识文档", f"#{item['doc_id']} · {title[:48]}", f"{len(clean_text)} 字 · kb={item['kb_synced']}")
+    db.commit()
+    return item
+

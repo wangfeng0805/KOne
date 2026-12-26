@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="/static/feature-specs.css">
 <link rel="stylesheet" href="/static/matrix.css">
 <link rel="stylesheet" href="/static/client-excel.css">
+<link rel="stylesheet" href="/static/testing-governance.css">
 </head>
 <body>
 <div id="app"></div>
@@ -97,7 +98,7 @@
       </form>
       <el-alert v-if="aiHome.error && !aiHome.optionsOpen" :title="aiHome.error" type="error"/>
       <p v-if="!aiCapabilities.length">当前角色尚无已开放的对话能力，请联系管理员。</p>
-      <div class="ai-native-shortcuts"><el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button><el-button @click="navigate('links')">需求池</el-button><el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button><el-button v-if="canQA" @click="enterQA('matrix')">测试点覆盖矩阵</el-button><el-button @click="navigate('knowledge')">知识库</el-button></div>
+      <div class="ai-native-shortcuts"><el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button><el-button @click="navigate('links')">需求池</el-button><el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button><el-button v-if="canQA" @click="enterQA('plans')">测试计划</el-button><el-button v-if="canQA" @click="enterQA('reviews')">用例评审</el-button><el-button v-if="canQA" @click="enterQA('matrix')">测试点覆盖矩阵</el-button><el-button @click="navigate('knowledge')">知识库</el-button></div>
       <work-report :user="user" v-if="aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </main>
     <el-dialog v-model="aiHome.optionsOpen" class="assign-story" width="min(94vw,580px)" append-to-body
@@ -242,9 +243,23 @@
           <el-button class="mobile-only" @click="treeOpen=true">目录</el-button>
           <h1>{{ currentModulePath ? currentModulePath.split('/').filter(Boolean).join(' / ') : '全部用例' }}</h1>
           <div class="spacer"></div>
+          <el-button @click="enterQA('plans')">测试计划与统计</el-button>
+          <el-button @click="enterQA('reviews')">在线评审与复核</el-button>
           <el-button type="primary" @click="enterQA('analysis')">小卡助手</el-button>
           <el-button @click="newCase()">＋ 手动创建用例</el-button>
         </header>
+        <div v-if="govBanner.visible && (govBanner.staleCount > 0 || govBanner.myReviewCount > 0)" class="case-gov-banner" role="region" aria-label="用例治理自动提醒">
+          <span v-if="govBanner.myReviewCount > 0">
+            📋 指派给你的在线评审单 <b>{{ govBanner.myReviewCount }}</b> 个
+            <el-button link type="primary" size="small" @click="openReviewsCenter('reviews')">去评审 →</el-button>
+          </span>
+          <span v-if="govBanner.staleCount > 0">
+            ⏰ 自动识别长期未使用或关联需求已变更的待复核用例 <b>{{ govBanner.staleCount }}</b> 条
+            <el-button link type="warning" size="small" @click="openReviewsCenter('stale')">立即复核 →</el-button>
+          </span>
+          <div class="spacer"></div>
+          <el-button link size="small" @click="govBanner.visible=false">暂不提醒</el-button>
+        </div>
         <!-- 统一搜索栏：智能语义搜索 / 关键词搜索 / 高级搜索 -->
         <div class="search-bar">
           <el-radio-group v-model="searchMode" class="mode-switch" @change="onModeChange">
@@ -311,7 +326,9 @@
           <el-dropdown :disabled="!selected.length" @command="batch($event)">
             <el-button :disabled="!selected.length">批量操作 ({{ selected.length }}) ▾</el-button>
             <template #dropdown><el-dropdown-menu>
-              <el-dropdown-item v-for="p in [1,2,3,4]" :key="p" :command="{priority:p}">优先级 → P{{ p }}</el-dropdown-item>
+              <el-dropdown-item command="addToPlan">加入测试计划…</el-dropdown-item>
+              <el-dropdown-item command="startReview">发起在线评审…</el-dropdown-item>
+              <el-dropdown-item v-for="p in [1,2,3,4]" :key="p" :command="{priority:p}" divided>优先级 → P{{ p }}</el-dropdown-item>
               <el-dropdown-item :command="{status:'active'}" divided>状态 → 正常</el-dropdown-item>
               <el-dropdown-item :command="{status:'deprecated'}">状态 → 废弃</el-dropdown-item>
               <el-dropdown-item v-for="(label,key) in scopeCommands" :key="key" :command="key">{{ label }}…</el-dropdown-item>
@@ -425,6 +442,15 @@
             <template #default="{row}">
               <div class="title-cell">
                 <el-link type="primary" @click="openCase(row.id)">{{ row.title }}</el-link>
+                <span v-if="row.review_badge" :class="['case-rev-pill', 'st-' + row.review_badge.status]"
+                      :title="(row.review_badge.review_title || '在线评审') + (row.review_badge.conclusion ? '：' + row.review_badge.conclusion : '')"
+                      style="cursor:pointer" @click.stop="jumpToReview(row.review_badge.review_id)">
+                  {{ row.review_badge.status_label }}
+                </span>
+                <span v-if="row.exec_summary?.plan_count" class="case-exec-pill"
+                      :title="'已被 ' + row.exec_summary.plan_count + ' 个测试计划引用，累计执行 ' + row.exec_summary.execution_count + ' 次'">
+                  {{ row.exec_summary.plan_count }}计划·{{ row.exec_summary.execution_count }}次
+                </span>
                 <span v-if="row.image_count" class="att-pill" title="含图片">{{ row.image_count }}</span>
                 <span v-if="row.attachment_count > row.image_count" class="att-pill" title="含附件">📎 {{ row.attachment_count - row.image_count }}</span>
               </div>
@@ -474,6 +500,16 @@
                        :page-sizes="[20,50,100]" :current-page="page" @current-change="onPageChange" @size-change="s => {pageSize=s; onPageChange(1)}" />
       </el-main>
 
+      <el-main v-if="workspace==='plans'" class="main" style="padding:0">
+        <test-plans-view ref="plansViewRef" :api="api" :library-id="libraryId" :tree="tree" :user="user"
+                         @open-case="openCase" @changed="onGovernanceChanged"></test-plans-view>
+      </el-main>
+
+      <el-main v-if="workspace==='reviews'" class="main" style="padding:0">
+        <case-reviews-view ref="reviewsViewRef" :api="api" :library-id="libraryId" :tree="tree" :user="user"
+                           :initial-tab="reviewsInitialTab" @open-case="openCase" @changed="onGovernanceChanged"></case-reviews-view>
+      </el-main>
+
       <el-main v-if="workspace==='knowledge'" class="knowledge" @paste="pickKnowledge($event.clipboardData?.files[0])"
                @dragover.prevent @drop.prevent="pickKnowledge($event.dataTransfer.files[0])">
         <div class="knowledge-inner">
@@ -502,7 +538,7 @@
               </el-select>
               <input ref="filePicker" type="file" hidden accept=".docx,.pdf,.xlsx,.csv,.md,.txt,.png,.jpg,.jpeg,.webp,.bmp"
                 @change="pickKnowledge($event.target.files[0]);$event.target.value=''" />
-              <el-button size="small" :disabled="knowledge.busy" @click="filePicker.click()">上传图片或文档</el-button>
+              <el-button size="small" :disabled="knowledge.busy" @click="filePicker.click()" title="上传截图或文档检索相似用例与资料">上传图片或文档</el-button>
               <el-tag v-if="knowledge.file" :closable="!knowledge.busy" @close="knowledge.file=null;knowledge.searched=false">{{ knowledge.file.name }}</el-tag>
             </div>
           </div>
@@ -578,8 +614,8 @@
       </el-dialog>
       <split-pane name="jobs" label="对话列表" v-if="workspace==='analysis'">
         <el-aside class="aside job-list" :class="{drawer:treeOpen}">
-          <div class="side-title">对话列表</div>
-          <p class="muted" style="margin:0 0 16px">与 AI 助手的聊天记录</p>
+          <div class="side-title">{{ matrixMode ? '已完成任务' : '对话列表' }}</div>
+          <p class="muted" style="margin:0 0 16px">{{ matrixMode ? '仅展示已完成用例入库的需求分析' : '与 AI 助手的聊天记录' }}</p>
           <div class="job-controls">
             <el-input v-model="jobNameQuery" clearable size="small" placeholder="搜索需求名称" aria-label="搜索需求名称" />
             <el-input v-model="jobZentaoQuery" clearable size="small" placeholder="禅道 ID，如 4482 或 #4482" aria-label="搜索禅道ID" />
@@ -596,9 +632,9 @@
               <el-option label="禅道号：从小到大" value="id-asc" />
               <el-option label="禅道号：从大到小" value="id-desc" />
             </el-select>
-            <small class="muted">显示 {{filteredJobs.length}} / {{jobs.length}} 条</small>
+            <small class="muted">显示 {{filteredJobs.length}} / {{(matrixMode ? matrixJobs : jobs).length}} 条</small>
           </div>
-          <p v-if="!jobs.length" class="muted">还没有分析任务</p>
+          <p v-if="!(matrixMode ? matrixJobs : jobs).length" class="muted">{{ matrixMode ? '还没有已完成的分析任务' : '还没有分析任务' }}</p>
           <p v-else-if="!filteredJobs.length" class="muted">没有匹配的分析任务，请调整搜索条件</p>
           <div v-for="job in filteredJobs" :key="job.id" class="job-entry">
           <button class="job-row" :class="{current:jobId===job.id}" :disabled="busy" @click="resumeJob(job.id)">
@@ -616,20 +652,20 @@
           <el-button class="mobile-only" @click="treeOpen=true">任务历史</el-button>
           <h2>测试点覆盖矩阵</h2>
           <el-button link type="primary" @click="exampleOpen=true">查看样例</el-button>
-          <el-button @click="reviewPoints">{{ latestCoverage ? '在小卡中查看范围审核' : '打开小卡助手' }}</el-button>
+          <el-button @click="reviewPoints">{{ activeJob?.status==='completed' && latestCoverage ? '在小卡中查看范围审核' : '打开小卡助手' }}</el-button>
         </div>
-        <el-select class="cm-job" :model-value="jobId" aria-label="选择分析任务" placeholder="选择分析任务" filterable
-                   :disabled="busy || !jobs.length" @change="id=>resumeJob(id)">
-          <el-option v-for="job in jobs" :key="job.id" :value="job.id"
+        <el-select class="cm-job" :model-value="activeJob?.status==='completed' ? jobId : null" aria-label="选择已完成的分析任务" placeholder="选择已完成的分析任务" filterable
+                   :disabled="busy || !matrixJobs.length" @change="id=>resumeJob(id)">
+          <el-option v-for="job in matrixJobs" :key="job.id" :value="job.id"
                      :label="[job.title,job.worker_name,statusLabels[job.status],fmt(job.updated_at)].filter(Boolean).join(' · ')" />
         </el-select>
-        <template v-if="latestCoverage">
+        <template v-if="activeJob?.status==='completed' && latestCoverage">
           <div class="cm-summary">
-            <strong>用例已承接 {{matrixStats.formal}} / {{matrixStats.total}} 项审核范围（{{matrixStats.percent}}%）</strong>
-            <span>未承接 {{matrixStats.total-matrixStats.formal}} 项</span>
+            <strong>本轮已纳入 {{matrixStats.included}} 项 · 已覆盖 {{matrixStats.formal}} / {{matrixStats.included}}（{{matrixStats.includedPercent}}%）</strong>
             <span>本次入库 {{allDrafts.filter(d=>d.accepted_case_id && !d.case_deleted).length}} 条用例</span>
+            <span>共识别 {{matrixStats.allTotal}} 项：未纳入 {{matrixStats.unselected}} 项 · 已排除 {{matrixStats.excluded}} 项</span>
           </div>
-          <small>这是生成前的测试范围审核快照，系统自动保留与用例的关联。用例承接不代表场景覆盖完整或测试执行通过。</small>
+          <small>本任务用例已全部审核入库，以下为本轮范围确认留痕；若后续需补充未纳入项，可在小卡助手发起新一轮分析。用例覆盖不代表场景完整或测试执行通过。</small>
           <div class="cr-tabs">
             <button :aria-pressed="matrixFilter==='全部'" @click="matrixFilter='全部'">全部 {{matrixRows.length}}</button>
             <button v-for="g in matrixStats.groups" :key="g.name" :aria-pressed="matrixFilter===g.name" @click="matrixFilter=g.name">{{g.name}} {{g.count}}</button>
@@ -637,8 +673,8 @@
           </div>
           <div class="cm-grid" :key="jobId+matrixFilter+matrixSearch">
             <table aria-label="测试点与用例覆盖矩阵">
-              <thead><tr><th>规则 / 测试点</th><th>测试内容与依据</th><th>处理方式</th><th>覆盖状态</th><th>关联用例</th></tr></thead>
-              <tbody><tr v-for="{p,state,ids,note} in visibleMatrix" :key="p.id">
+              <thead><tr><th>规则 / 测试点</th><th>测试内容与依据</th><th>覆盖状态</th><th>关联用例</th></tr></thead>
+              <tbody><tr v-for="{p,state,tag,ids,note} in visibleMatrix" :key="p.id">
                 <td>{{p.rule_id}}<br><b>{{p.id}}</b></td>
                 <td>{{p.point}}
                   <small v-if="p.refinement">{{p.refinement.system}} · {{p.refinement.priority}} · {{p.refinement.necessity}} · {{p.refinement.kind}} · {{p.refinement.decision}}{{p.refinement.stale?'（待复核）':''}}</small>
@@ -646,8 +682,7 @@
                   <p v-if="p.refinement">评估依据 · {{p.refinement.reason}}</p>
                   <p v-if="p.source">{{p.source}}</p><p v-if="p.expected">预期 · {{p.expected}}</p><p v-if="p.reason">{{p.reason}}</p>
                 </details></td>
-                <td>{{p.action}}<small v-if="!p.selected && !p.exclusion">未勾选</small></td>
-                <td><el-tag :type="state==='正式覆盖'?'success':state==='已排除'?'info':'warning'">{{state}}</el-tag><small>{{note}}</small></td>
+                <td><el-tag :type="tag">{{state}}</el-tag><small>{{note}}</small></td>
                 <td><el-button v-for="id in ids" :key="id" link type="primary" @click="openCase(id)">#{{id}}</el-button>{{ids.length?'':'—'}}</td>
               </tr></tbody>
             </table>
@@ -655,7 +690,7 @@
           </div>
         </template>
         <p v-else-if="matrixLoading || taskBusy" role="status">正在加载覆盖矩阵…</p>
-        <el-empty v-else :description="jobId?'该任务还没有测试点，可在小卡助手中继续分析。':'请选择分析任务，或查看次卡转赠样例。'" />
+        <el-empty v-else :description="matrixJobs.length ? '请选择已完成的分析任务查看最终覆盖矩阵。' : '暂无已完成的分析任务。请在小卡助手中完成用例审核入库后在此查看，或先查看次卡转赠样例。'" />
       </section>
       <!-- 右侧 AI 助手（支持上传 PRD Word / 设计文档 / UI 图 + 交互式决策卡片 + 批量草稿审阅） -->
       <el-aside v-if="workspace==='analysis' && !matrixMode" class="ai-panel embedded" :class="{'chat-expanded':chatExpanded}" @keydown.esc="chatExpanded=false" @paste="onAiPaste" @dragover.prevent @drop.prevent="onChatFilesSelected({target:$event.dataTransfer},'prd')">
@@ -1163,12 +1198,14 @@
           <strong>{{ activeJob?.title }}</strong>
           <p>{{ activeJob?.worker_name ? activeJob.worker_name+' · ' : '' }}{{ statusLabels[activeJob?.status] }}</p>
           <div v-if="latestCoverage">
-            <h2>测试点正式覆盖率</h2>
-            <strong>{{matrixStats.formal}} / {{matrixStats.total}}（{{matrixStats.percent}}%）</strong>
-            <el-progress :show-text="false" :percentage="matrixStats.percent" />
-            <small>已入库或已复用的测试点 / 范围内测试点</small>
-            <button class="cm-stat" v-for="g in matrixStats.groups" :key="g.name" @click="showMatrix(g.name)">{{g.name}} <b>{{g.count}}</b></button>
-            <el-button link type="primary" @click="showMatrix()">查看覆盖矩阵</el-button>
+            <h2>{{ matrixFinalized ? '本轮测试点覆盖率' : '测试点正式覆盖率' }}</h2>
+            <strong>{{matrixStats.formal}} / {{ matrixFinalized ? matrixStats.included : matrixStats.total }}（{{matrixStats.percent}}%）</strong>
+            <el-progress :show-text="false" :percentage="matrixStats.percent" :status="matrixFinalized && matrixStats.percent===100 ? 'success' : ''" />
+            <small v-if="matrixFinalized">本轮纳入 {{matrixStats.included}} 项（另未纳入 {{matrixStats.unselected}} 项、已排除 {{matrixStats.excluded}} 项）</small>
+            <small v-else>已入库或已复用的测试点 / 范围内测试点</small>
+            <button class="cm-stat" v-for="g in matrixStats.groups" :key="g.name" :disabled="activeJob?.status!=='completed'" @click="showMatrix(g.name)">{{g.name}} <b>{{g.count}}</b></button>
+            <el-button v-if="activeJob?.status==='completed'" link type="primary" @click="showMatrix()">查看覆盖矩阵</el-button>
+            <small v-else class="muted" style="display:block;margin-top:4px">用例审核入库完成后可查看最终覆盖矩阵</small>
             <br>
             <small>统计测试设计，未计执行结果</small>
           </div>
@@ -1544,6 +1581,65 @@
           </div>
           <el-empty v-else description="暂无修订记录" />
         </el-tab-pane>
+        <el-tab-pane v-if="editing.id" label="评审与执行" name="governance">
+          <div v-loading="caseGov.loading" style="display:flex;flex-direction:column;gap:16px;padding:4px 0">
+            <section class="tg-section-block">
+              <div class="tg-section-head">
+                <span>在线评审结论与意见（{{ caseGov.reviews.length }}）</span>
+                <el-button size="small" link type="primary" @click="openQuickReviewModal([editing])">＋ 对本用例发起评审</el-button>
+              </div>
+              <template v-if="caseGov.reviews.length">
+                <div v-for="rv in caseGov.reviews" :key="rv.review_id" style="border-top:1px solid #f1f5f9;padding:8px 0">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <el-link type="primary" @click="editorOpen=false;jumpToReview(rv.review_id)"><b>#{{ rv.review_id }} {{ rv.review_title }}</b></el-link>
+                    <el-tag size="small" :type="rv.item_status==='approved'?'success':rv.item_status==='changes_requested'?'danger':rv.item_status==='modified'?'primary':'warning'">
+                      {{ rv.item_status_label }}
+                    </el-tag>
+                    <span class="muted" style="font-size:12px">送审 R{{ rv.initial_revision }} · 评审 R{{ rv.reviewed_revision }}</span>
+                    <span v-if="rv.decided_by_label" class="muted" style="font-size:12px">· 评审人 {{ rv.decided_by_label }}</span>
+                  </div>
+                  <div v-if="rv.conclusion" style="font-size:13px;color:#1e293b;margin-top:4px">评审结论：{{ rv.conclusion }}</div>
+                  <div v-for="cm in rv.comments" :key="cm.id" style="margin-top:6px;padding:6px 10px;background:#f8fafc;border-radius:6px;font-size:12.5px">
+                    <b>{{ cm.author_label }}</b> <el-tag size="small" effect="plain">{{ cm.target_label }}</el-tag>
+                    <el-tag size="small" style="margin-left:4px">{{ cm.resolution_label }}</el-tag>：{{ cm.content }}
+                  </div>
+                </div>
+              </template>
+              <p v-else class="muted" style="margin:6px 0 0">该用例尚未参与过在线评审。</p>
+            </section>
+
+            <section class="tg-section-block">
+              <div class="tg-section-head">
+                <span>各测试计划独立执行结果（{{ caseGov.plans.length }} 个计划引用）</span>
+                <el-button size="small" link type="primary" @click="openQuickPlanModal([editing])">＋ 加入测试计划</el-button>
+              </div>
+              <el-table v-if="caseGov.plans.length" border size="small" :data="caseGov.plans">
+                <el-table-column label="测试计划" min-width="190">
+                  <template #default="{row}">
+                    <el-link type="primary" @click="editorOpen=false;jumpToPlan(row.plan_id)">#{{ row.plan_id }} {{ row.plan_name }}</el-link>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="version" label="版本" width="90" />
+                <el-table-column label="本计划独立结果" width="120">
+                  <template #default="{row}">
+                    <el-tag size="small" :type="row.exec_status==='passed'?'success':row.exec_status==='failed'?'danger':row.exec_status==='blocked'?'warning':'info'">
+                      {{ row.exec_status_label }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="执行人 / 指派" width="120">
+                  <template #default="{row}">{{ row.executed_by || row.assignee || '—' }}</template>
+                </el-table-column>
+                <el-table-column prop="bug_ids" label="关联Bug" width="110" />
+                <el-table-column prop="actual_result" label="实际结果" min-width="150" show-overflow-tooltip />
+                <el-table-column label="最近执行时间" width="146">
+                  <template #default="{row}">{{ fmt(row.executed_at) || '—' }}</template>
+                </el-table-column>
+              </el-table>
+              <p v-else class="muted" style="margin:6px 0 0">暂未被任何测试计划引用。</p>
+            </section>
+          </div>
+        </el-tab-pane>
       </el-tabs>
       </div>
     </el-drawer>
@@ -1600,6 +1696,67 @@
         <el-button type="primary" @click="runImport(false)" :disabled="!importFile || !importPreview || importDone">确认导入</el-button>
       </template>
     </el-dialog>
+
+    <!-- 从用例库快捷加入测试计划 -->
+    <el-dialog v-model="quickPlanModal.open" title="将所选用例加入测试计划" width="min(94vw, 520px)" append-to-body>
+      <p class="muted" style="margin-top:0">已选 <b>{{ quickPlanModal.caseIds.length }}</b> 条用例。同一条用例可被多个测试计划同时引用，各计划执行结果完全独立。</p>
+      <el-form label-width="96px">
+        <el-form-item label="添加方式">
+          <el-radio-group v-model="quickPlanModal.mode">
+            <el-radio value="existing" :disabled="!quickPlanModal.plans.length">加入已有测试计划</el-radio>
+            <el-radio value="new">新建测试计划并加入</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="quickPlanModal.mode==='existing'" label="目标计划" required>
+          <el-select v-model="quickPlanModal.planId" filterable placeholder="选择已有测试计划" style="width:100%">
+            <el-option v-for="p in quickPlanModal.plans" :key="p.id" :value="p.id"
+                       :label="'#' + p.id + ' ' + p.name + (p.version ? ' (' + p.version + ')' : '')" />
+          </el-select>
+        </el-form-item>
+        <template v-else>
+          <el-form-item label="新计划名称" required>
+            <el-input v-model="quickPlanModal.newName" maxlength="256" placeholder="如：V3.2 核心回归测试计划" />
+          </el-form-item>
+          <el-form-item label="目标版本">
+            <el-input v-model="quickPlanModal.newVersion" maxlength="64" placeholder="如：V3.2" />
+          </el-form-item>
+        </template>
+        <el-form-item label="指派执行人">
+          <el-select v-model="quickPlanModal.assignee" filterable allow-create default-first-option clearable placeholder="可选" style="width:100%">
+            <el-option v-for="u in quickPlanModal.users" :key="u.username" :value="u.username" :label="u.display_name || u.username" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="quickPlanModal.open=false">取消</el-button>
+        <el-button type="primary" :loading="quickPlanModal.saving" @click="submitQuickPlan">确认加入计划</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 从用例库快捷发起在线评审 -->
+    <el-dialog v-model="quickReviewModal.open" title="发起用例在线评审" width="min(94vw, 540px)" append-to-body>
+      <p class="muted" style="margin-top:0">将对选中的 <b>{{ quickReviewModal.caseIds.length }}</b> 条用例发起在线评审，指定评审人可逐条或针对具体步骤评论并跟踪修改。</p>
+      <el-form label-width="96px">
+        <el-form-item label="评审主题" required>
+          <el-input v-model="quickReviewModal.title" maxlength="256" placeholder="如：会员次卡与退款场景新增用例评审" />
+        </el-form-item>
+        <el-form-item label="指定评审人" required>
+          <el-select v-model="quickReviewModal.reviewers" multiple filterable placeholder="选择一位或多位评审人" style="width:100%">
+            <el-option v-for="u in quickReviewModal.users" :key="u.username" :value="u.username" :label="(u.display_name || u.username) + ' (' + u.username + ')'" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="截止日期">
+          <el-input v-model="quickReviewModal.dueDate" placeholder="可选 YYYY-MM-DD" />
+        </el-form-item>
+        <el-form-item label="评审说明">
+          <el-input v-model="quickReviewModal.description" type="textarea" :rows="2" placeholder="可选补充重点关注的业务规则或测试边界" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="quickReviewModal.open=false">取消</el-button>
+        <el-button type="primary" :loading="quickReviewModal.saving" @click="submitQuickReview">发起并打开评审单</el-button>
+      </template>
+    </el-dialog>
   </el-container>
 </div>
 </script>
@@ -1631,6 +1788,8 @@
 <script src="/static/matrix.js"></script>
 <script src="/static/client-excel.js"></script>
 <script src="/static/step-files.js"></script>
+<script src="/static/test-plans.js"></script>
+<script src="/static/case-reviews.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

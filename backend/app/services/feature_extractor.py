@@ -19,7 +19,7 @@ from ..domain.product_catalog import (
     PRODUCT_CATEGORY,
     canonical_product,
     infer_doc_classification,
-    infer_module_for_doc,
+    infer_modules_for_doc,
 )
 from ..models import ArchiveDocument, FeatureSpec, FeatureSpecDocument, Module
 from .audit import record
@@ -168,29 +168,32 @@ def normalize_archive_products(db: Session, library_id: int = 1, actor: str = "a
         if new_proj and PRODUCT_CATEGORY.get(new_proj) == "标准产品":
             new_proj = ""
 
-        # Infer official module for this product (keep manually assigned valid module if already set)
+        # Infer official modules for this product (supports multi-module docs; preserves manual valid list if already reviewed)
         valid_mods = OFFICIAL_PRODUCT_MODULES.get(new_prod, ())
-        cur_mod = (doc.module_name or "").strip()
-        if cur_mod and cur_mod in valid_mods:
-            new_mod = cur_mod
+        cur_mods = [m.strip() for m in (doc.module_names or []) if isinstance(m, str) and m.strip() in valid_mods]
+        if doc.reviewed_by and cur_mods:
+            new_mods = cur_mods
         elif valid_mods:
-            new_mod = infer_module_for_doc(new_prod, doc.folder_path, doc.title, doc.excerpt)
+            new_mods = infer_modules_for_doc(new_prod, doc.folder_path, doc.title, doc.excerpt)
         else:
-            new_mod = ""
+            new_mods = []
+        new_mod = new_mods[0] if new_mods else ""
 
         changed = (
             (doc.product != new_prod[:128])
             or ((doc.module_name or "") != new_mod[:128])
+            or ((doc.module_names or []) != new_mods)
             or (doc.project != new_proj[:128])
         )
         if changed:
             doc.product = new_prod[:128]
             doc.module_name = new_mod[:128]
+            doc.module_names = new_mods
             doc.project = new_proj[:128]
             updated += 1
         if doc.product:
             with_prod += 1
-        if doc.module_name:
+        if doc.module_names:
             with_mod += 1
         if doc.project:
             with_proj += 1

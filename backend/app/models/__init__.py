@@ -1,4 +1,4 @@
-"""统一数据模型注册中心：导入本包即向 Base.metadata 注册全量 42 张表（供启动建表与 Alembic 迁移）。"""
+"""统一数据模型注册中心：导入本包即向 Base.metadata 注册全量 49 张表（供启动建表与 Alembic 迁移）。"""
 from .core import (
     CASE_TYPES,
     SOURCES,
@@ -51,6 +51,20 @@ from .platform import (
     Worker,
 )
 from .search import case_search_values
+from .testing import (
+    COMMENT_RESOLUTIONS,
+    EXEC_STATUSES,
+    PLAN_STATUSES,
+    REVIEW_ITEM_STATUSES,
+    REVIEW_STATUSES,
+    CaseFreshnessCheck,
+    CaseReview,
+    CaseReviewComment,
+    CaseReviewItem,
+    TestExecutionLog,
+    TestPlan,
+    TestPlanCase,
+)
 
 __all__ = [
     "CASE_TYPES",
@@ -99,4 +113,16 @@ __all__ = [
     "WorkEvent",
     "Worker",
     "case_search_values",
+    "COMMENT_RESOLUTIONS",
+    "EXEC_STATUSES",
+    "PLAN_STATUSES",
+    "REVIEW_ITEM_STATUSES",
+    "REVIEW_STATUSES",
+    "CaseFreshnessCheck",
+    "CaseReview",
+    "CaseReviewComment",
+    "CaseReviewItem",
+    "TestExecutionLog",
+    "TestPlan",
+    "TestPlanCase",
 ]

@@ -80,6 +80,7 @@ class Module(Base):
 
 
 class TestCase(Base):
+    __test__ = False
     __tablename__ = "test_cases"
     id: Mapped[int] = mapped_column(primary_key=True)
     library_id: Mapped[int] = mapped_column(ForeignKey("libraries.id", ondelete="CASCADE"), index=True)

@@ -1,14 +1,15 @@
 """企业知识中心 · 历史文档搜索与纯化中心接口（底层归档池，严禁小卡自动召回）。"""
+import json
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import User
-from ..services import archive_knowledge as ak
+from ..services import archive_knowledge as ak, yuque_agent
 from ..services.auth import require_admin, require_qa
 from .enterprise import Label
 
@@ -40,13 +41,14 @@ class ArchiveCreate(BaseModel):
     library_id: int = Field(1, ge=1)
     title: str = Field(min_length=1, max_length=512)
     body_text: str = Field(min_length=1, max_length=500000)
-    source_type: Literal["yuque", "feishu", "manual"] = "manual"
+    source_type: Literal["yuque", "feishu", "zentao", "manual"] = "manual"
     repo: Label = "人工补录"
     doc_type: Label = "PRD"
     folder_path: str = Field("", max_length=512)
     url: str = Field("", max_length=1024)
     product: Label = ""
     module_name: Label = ""
+    module_names: list[Label] | None = None
     project: Label = ""
     doc_updated_at: str = Field("", max_length=40)
     status: Literal["unverified", "verified", "partial_deprecated", "deprecated"] = "unverified"
@@ -62,6 +64,7 @@ class ArchiveStatusUpdate(BaseModel):
     clear_replaced_by: bool = False
     product: Label | None = None
     module_name: Label | None = None
+    module_names: list[Label] | None = None
     project: Label | None = None
     doc_type: Label | None = None
 
@@ -142,9 +145,74 @@ def set_status(doc_id: int, body: ArchiveStatusUpdate, db: Session = Depends(get
     return ak.update_status(db, doc_id=doc_id, actor=user.username, **body.model_dump())
 
 
+class ArchiveDemote(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    library_id: int = Field(1, ge=1)
+
+
 @router.post("/{doc_id}/promote")
 def promote(doc_id: int, body: ArchivePromote, db: Session = Depends(get_db), user: User = Depends(require_admin)):
     return ak.promote_to_enterprise(db, doc_id=doc_id, actor=user.username, **body.model_dump())
+
+
+@router.post("/{doc_id}/demote")
+def demote(doc_id: int, body: ArchiveDemote, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    return ak.demote_from_enterprise(db, doc_id=doc_id, actor=user.username, **body.model_dump())
+
+
+class ArchiveImportLinks(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    library_id: int = Field(1, ge=1)
+    urls: list[str] = Field(min_length=1, max_length=20)
+    product: Label = ""
+    module_names: list[Label] | None = None
+    project: Label = ""
+    doc_type: Label = "PRD"
+    auto_promote: bool = True
+
+
+@router.post("/import-links", dependencies=[Depends(yuque_agent.select_reader)])
+def import_links(body: ArchiveImportLinks, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    return ak.import_archive_from_links(
+        db,
+        actor=user.username,
+        can_promote=(user.role == "admin"),
+        **body.model_dump(),
+    )
+
+
+@router.post("/upload-file")
+async def upload_file(
+    file: UploadFile = File(...),
+    library_id: int = Form(1, ge=1),
+    product: str = Form(""),
+    module_names_json: str = Form("[]"),
+    project: str = Form(""),
+    doc_type: str = Form("PRD"),
+    auto_promote: bool = Form(True),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_qa),
+):
+    data = await file.read()
+    try:
+        parsed_mods = json.loads(module_names_json) if module_names_json else []
+        mods = [str(x).strip()[:128] for x in parsed_mods if str(x).strip()] if isinstance(parsed_mods, list) else []
+    except ValueError:
+        mods = []
+    return ak.upload_archive_file(
+        db,
+        library_id=library_id,
+        actor=user.username,
+        can_promote=(user.role == "admin"),
+        filename=file.filename or "upload.md",
+        mime=file.content_type or "",
+        data=data,
+        product=product.strip()[:128],
+        module_names=mods,
+        project=project.strip()[:128],
+        doc_type=doc_type.strip()[:32] or "PRD",
+        auto_promote=auto_promote,
+    )
 
 
 @router.post("/analyze")

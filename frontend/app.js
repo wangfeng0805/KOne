@@ -315,6 +315,7 @@ const workbenchApp = createApp({
     PlatformPanel:window.PlatformPanel, ScopeRules:window.ScopeRules, CoverageReview:window.CoverageReview,
     BugIntake:window.BugIntake, EnterpriseKnowledge:window.EnterpriseKnowledge, ArchiveKnowledge:window.ArchiveKnowledge,
     FeatureTreeNav:window.FeatureTreeNav, FeatureWorkspace:window.FeatureWorkspace,
+    TestPlansView:window.TestPlansView, CaseReviewsView:window.CaseReviewsView,
   },
   setup() {
     const employees = reactive([{id: 1, name: '测试助手1', state: {}, progress: '待命'}]);
@@ -384,16 +385,16 @@ const workbenchApp = createApp({
       matrixFilter.value=filter;
       matrixSearch.value='';
       exampleOpen.value=false;
+      const alreadyCompleted=()=>activeJob.value?.status==='completed' && Boolean(latestCoverage.value?.items?.length);
       const canRestore=()=>request===matrixRequest && matrixMode.value && !inHub.value &&
-        area.value==='work' && employee.value===owner && !busy.value && !jobId.value &&
-        !messages.value.length && !chatInput.value && !ztUrl.value && !pendingFiles.value.length && !taskProject.value;
+        area.value==='work' && employee.value===owner && !busy.value && !alreadyCompleted() &&
+        !chatInput.value && !ztUrl.value && !pendingFiles.value.length;
       matrixLoading.value=canRestore();
       try {
         await loading;
         if(!canRestore()) return;
-        // The job list is newest first. Skip intake tasks that have no test points yet.
-        for(const entry of jobs.value){
-          if(!['coverage','generating','reviewing','drafts','partial','completed'].includes(entry.status)) continue;
+        // 覆盖矩阵仅展示已完成的分析任务；默认自动定位最近一条已完成且含测试点的任务。
+        for(const entry of matrixJobs.value){
           const job=await api('/api/jobs/'+encodeURIComponent(entry.id));
           if(!canRestore()) return;
           if(job.messages?.some(m=>m.cards?.some(c=>c.type==='coverage' && c.items?.length))){
@@ -625,10 +626,12 @@ const workbenchApp = createApp({
       const match = String(job.title || '').match(/^\s*#(\d+)(?:\s|$)/);
       return match ? Number(match[1]) : null;
     }
+    const matrixJobs = computed(() => jobs.value.filter(job => job.status === 'completed'));
     const filteredJobs = computed(() => {
       const name = jobNameQuery.value.trim().toLocaleLowerCase();
       const rawId = jobZentaoQuery.value.trim().replace(/^#/, '');
-      const rows = jobs.value.filter(job => {
+      const baseList = matrixMode.value ? matrixJobs.value : jobs.value;
+      const rows = baseList.filter(job => {
         const assignee = job.delegated ? (job.worker_id || (job.status==='queued'?'pending':'legacy')) : 'self';
         if (jobWorkerId.value && jobWorkerId.value !== assignee) return false;
         const title = String(job.title || '').replace(/^\s*#\d+\s*/, '').toLocaleLowerCase();
@@ -1328,6 +1331,7 @@ const workbenchApp = createApp({
       await loadTree();
       await loadCases(1);
       await refreshTotalAll();
+      loadGovBanner();
     }
 
     // ---------- 4 级菜单树（产品 - 模块 - 一级菜单 - 二级菜单） ----------
@@ -1652,6 +1656,8 @@ const workbenchApp = createApp({
     }
 
     async function batch(cmd, label='', rows=selected.value) {
+      if (cmd === 'addToPlan') return openQuickPlanModal(rows);
+      if (cmd === 'startReview') return openQuickReviewModal(rows);
       if (cmd === 'move') return openMove();
       if (cmd==='remove') return removeCases(selected.value);
       if (scopeCommands[cmd]) {
@@ -1834,17 +1840,178 @@ const workbenchApp = createApp({
           editorTab.value = 'history';
         }
         reloadList(); loadTree(); refreshTotalAll();
+        loadCaseGov(id); onGovernanceChanged(false);
         ElMessage.success('已回退，当前修订为 R'+result.revision);
       } finally { restoring.value = false; }
     }
+    const plansViewRef = ref(null), reviewsViewRef = ref(null), reviewsInitialTab = ref('reviews');
+    const govBanner = reactive({ visible: true, staleCount: 0, myReviewCount: 0 });
+    const caseGov = reactive({ loading: false, reviews: [], plans: [], logs: [] });
+    const quickPlanModal = reactive({
+      open: false, saving: false, mode: 'existing', planId: null, newName: '', newVersion: '',
+      assignee: '', caseIds: [], plans: [], users: [],
+    });
+    const quickReviewModal = reactive({
+      open: false, saving: false, title: '', reviewers: [], dueDate: '', description: '', caseIds: [], users: [],
+    });
+
+    async function loadGovBanner() {
+      if (!canQA.value || !user.value) return;
+      try {
+        const [staleRes, revRes] = await Promise.all([
+          api(`/api/case-governance/stale?library_id=${libraryId.value}&size=1`, { quiet: true }),
+          api(`/api/case-reviews?library_id=${libraryId.value}&reviewer=${encodeURIComponent(user.value.username)}`, { quiet: true }),
+        ]);
+        govBanner.staleCount = staleRes?.summary?.total_stale || 0;
+        govBanner.myReviewCount = (revRes?.items || []).filter(r => ['open', 'in_progress'].includes(r.status)).length;
+      } catch { /* ignore quiet banner errors */ }
+    }
+
+    async function loadCaseGov(id) {
+      if (!id || !canQA.value) return;
+      caseGov.loading = true;
+      try {
+        const res = await api(`/api/cases/${id}/governance`, { quiet: true });
+        if (editing.value.id === id) {
+          caseGov.reviews = res.reviews || [];
+          caseGov.plans = res.plans || [];
+          caseGov.logs = res.logs || [];
+        }
+      } catch {
+        caseGov.reviews = []; caseGov.plans = []; caseGov.logs = [];
+      } finally { caseGov.loading = false; }
+    }
+
+    function openReviewsCenter(tabName = 'reviews') {
+      reviewsInitialTab.value = tabName;
+      enterQA('reviews');
+      nextTick(() => reviewsViewRef.value?.switchTab?.(tabName));
+    }
+
+    function jumpToReview(reviewId) {
+      reviewsInitialTab.value = 'reviews';
+      enterQA('reviews');
+      nextTick(() => reviewsViewRef.value?.openReview?.(reviewId));
+    }
+
+    function jumpToPlan(planId) {
+      enterQA('plans');
+      nextTick(() => plansViewRef.value?.openPlan?.(planId));
+    }
+
+    function onGovernanceChanged(refreshList = true) {
+      loadGovBanner();
+      if (refreshList) {
+        reloadList();
+        refreshTotalAll();
+      }
+      reviewsViewRef.value?.reloadActive?.();
+    }
+
+    async function openQuickPlanModal(rows = selected.value) {
+      const ids = (rows || []).map(r => r.id).filter(Boolean);
+      if (!ids.length) return ElMessage.warning('请先选择要加入测试计划的用例');
+      const [planRes, userList] = await Promise.all([
+        api(`/api/test-plans?library_id=${libraryId.value}`, { quiet: true }).catch(() => ({ items: [] })),
+        api('/api/users', { quiet: true }).catch(() => []),
+      ]);
+      const activePlans = (planRes.items || []).filter(p => p.status !== 'archived');
+      Object.assign(quickPlanModal, {
+        open: true,
+        saving: false,
+        caseIds: ids,
+        plans: activePlans,
+        users: userList || [],
+        mode: activePlans.length ? 'existing' : 'new',
+        planId: activePlans[0]?.id || null,
+        newName: '',
+        newVersion: filters.version || '',
+        assignee: user.value?.username || '',
+      });
+    }
+
+    async function submitQuickPlan() {
+      quickPlanModal.saving = true;
+      try {
+        let targetPlanId = quickPlanModal.planId;
+        if (quickPlanModal.mode === 'new') {
+          if (!quickPlanModal.newName.trim()) return ElMessage.warning('请输入新测试计划名称');
+          const created = await api('/api/test-plans', {
+            method: 'POST',
+            json: {
+              library_id: libraryId.value,
+              name: quickPlanModal.newName.trim(),
+              version: quickPlanModal.newVersion.trim(),
+              case_ids: quickPlanModal.caseIds,
+              default_assignee: quickPlanModal.assignee || '',
+            },
+          });
+          targetPlanId = created.id;
+          ElMessage.success(`已创建测试计划 #${created.id} 并加入 ${quickPlanModal.caseIds.length} 条用例`);
+        } else {
+          if (!targetPlanId) return ElMessage.warning('请选择目标测试计划');
+          const res = await api(`/api/test-plans/${targetPlanId}/cases`, {
+            method: 'POST',
+            json: { case_ids: quickPlanModal.caseIds, assignee: quickPlanModal.assignee || '' },
+          });
+          ElMessage.success(`已加入 ${res.added} 条用例` + (res.skipped ? `（跳过已在计划中 ${res.skipped} 条）` : ''));
+        }
+        quickPlanModal.open = false;
+        if (editing.value.id) loadCaseGov(editing.value.id);
+        reloadList();
+        jumpToPlan(targetPlanId);
+      } finally { quickPlanModal.saving = false; }
+    }
+
+    async function openQuickReviewModal(rows = selected.value) {
+      const ids = (rows || []).map(r => r.id).filter(Boolean);
+      if (!ids.length) return ElMessage.warning('请先选择要发起在线评审的用例');
+      const userList = await api('/api/users', { quiet: true }).catch(() => []);
+      const firstTitle = rows?.[0]?.title || '';
+      Object.assign(quickReviewModal, {
+        open: true,
+        saving: false,
+        caseIds: ids,
+        users: userList || [],
+        title: ids.length === 1 && firstTitle ? `用例评审：${firstTitle.slice(0, 48)}` : `${currentModulePath.value ? currentModulePath.value.replace(/^\/+/, '') + ' · ' : ''}用例在线评审（${ids.length} 条）`,
+        reviewers: user.value?.username ? [user.value.username] : [],
+        dueDate: '',
+        description: '',
+      });
+    }
+
+    async function submitQuickReview() {
+      if (!quickReviewModal.title.trim()) return ElMessage.warning('请输入评审主题');
+      if (!quickReviewModal.reviewers.length) return ElMessage.warning('请至少指定一位评审人');
+      quickReviewModal.saving = true;
+      try {
+        const created = await api('/api/case-reviews', {
+          method: 'POST',
+          json: {
+            library_id: libraryId.value,
+            title: quickReviewModal.title.trim(),
+            reviewers: quickReviewModal.reviewers,
+            due_date: quickReviewModal.dueDate || '',
+            description: quickReviewModal.description.trim(),
+            case_ids: quickReviewModal.caseIds,
+          },
+        });
+        quickReviewModal.open = false;
+        ElMessage.success(`已创建在线评审单 #${created.id}`);
+        if (editing.value.id) loadCaseGov(editing.value.id);
+        onGovernanceChanged();
+        jumpToReview(created.id);
+      } finally { quickReviewModal.saving = false; }
+    }
+
     async function openCase(id) {
       pendingDraft.value = null;
       const c = await api(`/api/cases/${id}`);
       c.steps = c.steps.length ? c.steps.map(editorStep) : [editorStep()];
       editing.value = { ...c, attachment_ids: [], note: '' };
       similarCases.value = []; editorTab.value = 'case'; editorOpen.value = true;
-      history.value = [];
-      await loadHistory(id);
+      history.value = []; caseGov.reviews = []; caseGov.plans = []; caseGov.logs = [];
+      await Promise.all([loadHistory(id), loadCaseGov(id)]);
     }
     const quality = ref([]), trace = ref([]), editorRules = ref([]);
     let adviceRequest=0;
@@ -1980,7 +2147,7 @@ const workbenchApp = createApp({
       if (!validProjectSelection(c.projects)) return;
       const body = { ...c };
       if (!normalizeDocuments(body)) return;
-      ['id', 'attachments', 'module_path', 'created_at', 'updated_at', 'created_by', 'updated_by', 'owner', 'reviewer', 'revision', 'zentao_id','execution_reference'].forEach(k => delete body[k]);
+      ['id', 'attachments', 'module_path', 'created_at', 'updated_at', 'created_by', 'updated_by', 'owner', 'reviewer', 'revision', 'zentao_id','execution_reference', 'review_badge', 'exec_summary'].forEach(k => delete body[k]);
       if (pendingDraft.value && !c.id) {
         const draft = pendingDraft.value;
         const result = await acceptDrafts([{ ...draft, ...body }], body.attachment_ids);
@@ -2009,8 +2176,9 @@ const workbenchApp = createApp({
       }
       const fresh = await api(`/api/cases/${editing.value.id}`);
       editing.value = { ...fresh, steps:fresh.steps.map(editorStep), attachment_ids: [], note: '' };
-      await loadHistory(fresh.id);
+      await Promise.all([loadHistory(fresh.id), loadCaseGov(fresh.id)]);
       reloadList(); loadTree(); refreshTotalAll();
+      onGovernanceChanged(false);
     }
 
     // ---------- 导入 ----------
@@ -2054,8 +2222,10 @@ const workbenchApp = createApp({
       return matches.some(d => d.accepted_case_id) ? '已入库' : matches.length + ' 条草稿';
     }
     // Count each point once, regardless of how many cases it produced.
+    const matrixFinalized = computed(() => Boolean(activeJob.value?.status === 'completed' || latestCoverage.value?._submitted));
     const matrixRows = computed(()=>{
       const card=latestCoverage.value;
+      const finalized=matrixFinalized.value;
       const byPoint=new Map();
       for(const d of allDrafts.value){
         if(d.case_deleted || d.discarded || d._state==='discarded') continue;
@@ -2064,30 +2234,71 @@ const workbenchApp = createApp({
           byPoint.get(id).push(d);
         }
       }
-      return (card?.items||[]).map(p=>{
+      const rows=(card?.items||[]).map((p,idx)=>{
         const drafts=byPoint.get(p.id)||[];
-        const ids=drafts.map(d=>d.accepted_case_id).filter(Boolean);
-        if(card._submitted && p.selected && p.action==='复用') ids.push(...(p.case_ids||[]));
-        let state;
-        if(p.exclusion) state='已排除';
-        else if(p.stale_case || p.stale_evidence) state='待复核';
-        else if(p.action==='待确认') state='待确认';
-        else if(!p.selected) state=p.action==='补充'?'补充未选':'未勾选';
-        else if(ids.length) state='正式覆盖';
-        else if(drafts.length) state='仅有草稿';
-        else state=card._submitted?'待覆盖':'待提交';
-        const note=p.exclusion || (state==='待复核'?'用例或依据已变化':p.unclear && !p.clarification?'需澄清规则或补充依据':p.gap || '');
-        return {p,state,ids:[...new Set(ids)],note};
+        const ids=[...new Set([
+          ...drafts.map(d=>d.accepted_case_id).filter(Boolean),
+          ...(card._submitted && p.selected && p.action==='复用' ? (p.case_ids||[]) : []),
+        ])];
+        let state, tag='warning', note='', rank=idx;
+        if(finalized){
+          if(p.exclusion){
+            state='已排除'; tag='info'; note=p.exclusion; rank=7;
+          } else if(p.stale_case || p.stale_evidence){
+            state='待复核'; tag='warning'; note='用例或依据已变化'; rank=2;
+          } else if(p.action==='待确认'){
+            state='未纳入（未澄清）'; tag='info'; note='提交时规则未澄清，未纳入本轮生成'; rank=6;
+          } else if(!p.selected){
+            state=p.action==='补充'?'未纳入（未选补充）':'未纳入（本轮未选）';
+            tag='info';
+            note=p.action==='补充'?'本轮未选择补充现有用例':'本轮人工未勾选生成';
+            rank=p.action==='补充'?5:4;
+          } else if(ids.length){
+            state='已覆盖'; tag='success'; note=p.action==='复用'?'复用已有用例':'本轮已入库'; rank=0;
+          } else if(drafts.length){
+            state='仅有草稿'; tag='warning'; note='草稿待审核入库'; rank=1;
+          } else {
+            state='未生成用例'; tag='warning'; note=p.gap || '本轮未产出用例'; rank=3;
+          }
+        } else {
+          if(p.exclusion){ state='已排除'; tag='info'; }
+          else if(p.stale_case || p.stale_evidence){ state='待复核'; tag='warning'; }
+          else if(p.action==='待确认'){ state='待确认'; tag='warning'; }
+          else if(!p.selected){ state=p.action==='补充'?'补充未选':'未勾选'; tag='warning'; }
+          else if(ids.length){ state='正式覆盖'; tag='success'; }
+          else if(drafts.length){ state='仅有草稿'; tag='warning'; }
+          else { state=card._submitted?'待覆盖':'待提交'; tag='warning'; }
+          note=p.exclusion || (state==='待复核'?'用例或依据已变化':p.unclear && !p.clarification?'需澄清规则或补充依据':p.gap || '');
+        }
+        return {p,state,tag,ids,note,rank,idx};
       });
+      if(finalized) rows.sort((a,b)=>(a.rank-b.rank)||(a.idx-b.idx));
+      return rows;
     });
     const matrixStats=computed(()=>{
+      const finalized=matrixFinalized.value;
       const counts={};
       for(const {state} of matrixRows.value) counts[state]=(counts[state]||0)+1;
-      const total=matrixRows.value.length-(counts['已排除']||0), formal=counts['正式覆盖']||0;
-      const groups=['正式覆盖','仅有草稿','待确认','补充未选','未勾选','待提交','待覆盖','待复核','已排除']
-        .filter(k=>counts[k] || ['正式覆盖','仅有草稿','已排除'].includes(k))
+      const allTotal=matrixRows.value.length;
+      const excluded=counts['已排除']||0;
+      const unselected=(counts['未纳入（未澄清）']||0)+(counts['未纳入（本轮未选）']||0)+(counts['未纳入（未选补充）']||0)
+        +(counts['待确认']||0)+(counts['未勾选']||0)+(counts['补充未选']||0);
+      const included=Math.max(0, allTotal-excluded-unselected);
+      const total=allTotal-excluded;
+      const formal=finalized ? (counts['已覆盖']||0) : (counts['正式覆盖']||0);
+      const includedPercent=included ? Math.round(100*formal/included) : 0;
+      const order=finalized
+        ? ['已覆盖','仅有草稿','待复核','未生成用例','未纳入（本轮未选）','未纳入（未选补充）','未纳入（未澄清）','已排除']
+        : ['正式覆盖','仅有草稿','待确认','补充未选','未勾选','待提交','待覆盖','待复核','已排除'];
+      const alwaysShow=finalized ? ['已覆盖','已排除'] : ['正式覆盖','仅有草稿','已排除'];
+      const groups=order
+        .filter(k=>counts[k] || alwaysShow.includes(k))
         .map(name=>({name,count:counts[name]||0}));
-      return {total,formal,groups,percent:total?Math.round(100*formal/total):0};
+      return {
+        allTotal, included, unselected, excluded, total, formal, groups,
+        includedPercent,
+        percent: finalized ? includedPercent : (total ? Math.round(100*formal/total) : 0),
+      };
     });
     const visibleMatrix=computed(()=>{
       const q=matrixSearch.value.trim().toLowerCase();
@@ -2951,7 +3162,7 @@ const workbenchApp = createApp({
     });
 
     return {
-      filteredJobs, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
+      filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
       employees, employeeId, employee, employeeLocked, switchEmployee, addEmployee, renameEmployee, deleteEmployee,
       matrixLoading,exampleOpen,matrixExample:window.matrixExample,matrixMode,goHome,goJob,chooseKind,area, navigate, hub, control, inHub, enterQA, canQA, workspace, switchWorkspace, currentStory, canSupplement, showFilters, treeOpen, jobs, jobId, loadJobs, resumeJob, statusLabels, activeJob, rateJob, ratingPending, ratingComment, commentChanged, saveComment,
       ratingPhotos, ratingPicker, addPhotos, removePhoto, pastePhoto, hasReview,
@@ -2987,6 +3198,9 @@ const workbenchApp = createApp({
       featureTreeRef, archiveRef, featureState, openCreateFeature, submitCreateFeature,
       knowledgeProductGroups, knowledgeProducts, knowledgeModules, onKnowledgeProductChange, onKnowledgeModuleChange,
       onSelectFeatureScope, clearFeatureSelection,
+      plansViewRef, reviewsViewRef, reviewsInitialTab, govBanner, loadGovBanner, caseGov, loadCaseGov,
+      openReviewsCenter, jumpToReview, jumpToPlan, onGovernanceChanged,
+      quickPlanModal, openQuickPlanModal, submitQuickPlan, quickReviewModal, openQuickReviewModal, submitQuickReview,
     };
   },
  }).directive('column-drag', {

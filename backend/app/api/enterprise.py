@@ -171,6 +171,9 @@ def synchronize(body: Sync, db: Session = Depends(get_db), user: User = Depends(
                 if doc.revision != key.revision:
                     items.append(dict(result="skipped", url=url, reason="版本已变化，请刷新目录"))
                     continue
+                if ek.is_local_snapshot_url(url) or doc.source not in ("yuque", "feishu"):
+                    items.append(dict(result="skipped", url=url, reason="本地归档或禅道快照无线上源链接，已跳过在线重拉并保留现有向量"))
+                    continue
                 if body.reauthorize:
                     if doc.status != "revoked":
                         raise HTTPException(409, "请先撤回旧授权")

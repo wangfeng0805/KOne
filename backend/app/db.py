@@ -143,6 +143,8 @@ def ensure_schema() -> None:
             alters.append("ALTER TABLE archive_documents ADD COLUMN image_notes TEXT NOT NULL DEFAULT ''")
         if "module_name" not in cols:
             alters.append("ALTER TABLE archive_documents ADD COLUMN module_name VARCHAR(128) NOT NULL DEFAULT ''")
+        if "module_names" not in cols:
+            alters.append("ALTER TABLE archive_documents ADD COLUMN module_names JSON NOT NULL DEFAULT '[]'")
     if "ai_user_requirements" in tables:
         cols = {c["name"] for c in insp.get_columns("ai_user_requirements")}
         for name, sql_type in (

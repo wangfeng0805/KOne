@@ -256,6 +256,12 @@
   background: #e0e7ff;
   border-color: #818cf8;
 }
+.ak-scope-link.is-active-mod {
+  background: #4338ca;
+  border-color: #4338ca;
+  color: #fff;
+  font-weight: 600;
+}
 .ft-label, .ft-mod-btn, .ft-feat-btn {
   flex: 1;
   min-width: 0;

@@ -276,4 +276,35 @@ def test_official_product_catalog_auto_extract_and_alias_search(client):
     es2 = client.post(FEAT + "/ensure-scope", json={"library_id": 1, "product": "订单管理", "module_name": "门票退单管理"})
     assert es2.status_code == 200 and es2.json()["id"] == es1.json()["id"]
 
+    # Multi-module doc displays all modules and keeps exact count parity between tree and search status_counts
+    d_multi = client.post(ARCHIVE, json={
+        "title": "标准小程序选座购票与个人中心升级",
+        "source_type": "yuque",
+        "doc_type": "PRD",
+        "product": "微信小程序 (境内，标准版）",
+        "body_text": "涉及座位图选座、购票及个人中心实名观演人。",
+    }).json()
+    assert set(d_multi["module_names"]) >= {"座位图", "票务", "用户"}
+
+    s_user = client.post(
+        ARCHIVE + "/search",
+        json={"library_id": 1, "product": "微信小程序 (境内，标准版）", "module_name": "用户"},
+    ).json()
+    assert s_user["total"] == s_user["status_counts"]["total"] >= 1
+    assert any(it["id"] == d_multi["id"] and "用户" in it["module_names"] for it in s_user["items"])
+
+    tree2 = client.get(FEAT + "/tree").json()
+    wx_node = next(p for p in tree2["products"] if p["product"] == "微信小程序 (境内，标准版）")
+    user_mod = next(m for m in wx_node["modules"] if m["module_name"] == "用户")
+    assert user_mod["doc_count"] == s_user["total"]
+
+    # Updating multiple module_names via PATCH /status persists cleanly
+    patched = client.patch(
+        f"{ARCHIVE}/{d_multi['id']}/status",
+        json={"library_id": 1, "status": "verified", "module_names": ["用户", "前端"]},
+    ).json()
+    assert patched["module_names"] == ["用户", "前端"]
+    assert patched["module_name"] == "用户"
+
+
 

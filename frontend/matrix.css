@@ -209,9 +209,8 @@
   white-space: nowrap;
 }
 .cm-grid th:first-child { width: 112px; }
-.cm-grid th:nth-child(3) { width: 92px; }
-.cm-grid th:nth-child(4) { width: clamp(116px, 10vw, 166px); }
-.cm-grid th:last-child { width: 17%; }
+.cm-grid th:nth-child(3) { width: clamp(150px, 15vw, 220px); }
+.cm-grid th:last-child { width: 18%; }
 .cm-grid :is(th,td):not(:nth-child(2)) { text-align: center; }
 .cm-grid td:first-child { color: #64748b; font-variant-numeric: tabular-nums; }
 .cm-grid td:first-child b { color: var(--ink); }

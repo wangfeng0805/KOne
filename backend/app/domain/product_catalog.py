@@ -209,6 +209,14 @@ def canonical_product(raw: str) -> str:
     return s
 
 
+def exact_product_aliases(product: str) -> list[str]:
+    """返回与主字典标准名精确等价的别名集合（用于数据库精确归属匹配，避免短词误召回）。"""
+    canon = canonical_product(product)
+    terms = {product.strip(), canon}
+    terms.update(_REVERSE_ALIASES.get(canon, set()))
+    return sorted(t for t in terms if t)
+
+
 def search_terms_for_product(product: str) -> list[str]:
     """返回搜索某产品时应同时覆盖的别名关键词列表（如 订单管理 -> ['订单管理', '订单管理系统']）。"""
     canon = canonical_product(product)
@@ -461,14 +469,14 @@ _MODULE_MATCH_RULES: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
         ("座票", ("座票", "选座")),
     ),
     "微信小程序 (境内，标准版）": (
-        ("座位图", ("座位图", "选座")),
+        ("座位图", ("座位图", "选座", "座区", "锁座")),
         ("项目详情", ("项目详情", "演出详情", "详情页")),
         ("地图", ("地图", "导览")),
-        ("商品", ("商品", "商城", "文创")),
-        ("会员", ("会员", "次卡", "权益卡", "积分")),
-        ("票务", ("票务", "购票", "门票", "联票", "套票", "订单")),
-        ("用户", ("用户", "登录", "个人中心", "实名", "观演人")),
-        ("前端", ("前端", "首页", "装修", "ui", "样式", "埋点")),
+        ("商品", ("商品", "商城", "文创", "周边")),
+        ("会员", ("会员卡", "次卡", "权益卡", "储值卡", "会员积分", "会员等级", "会员体系", "积分")),
+        ("票务", ("票务", "购票", "门票", "联票", "套票", "抢票", "演出", "场次")),
+        ("用户", ("用户中心", "用户模块", "用户登录", "个人中心", "登录", "注册", "实名", "观演人", "手机号", "账号", "用户信息", "我的页面")),
+        ("前端", ("前端", "首页", "装修", "ui", "样式", "埋点", "订阅消息", "富文本", "专题页", "弹窗", "跳转")),
     ),
     "会员系统": (
         ("会员360", ("会员360", "会员档案", "会员详情", "会员基础", "会员")),
@@ -481,23 +489,37 @@ _MODULE_MATCH_RULES: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
     ),
 }
 
+# 在正文中过于泛化、仅允许在目录/标题命中的词（防止正文随口提到“订单/门票/会员”造成过多误挂）
+_EXCERPT_GENERIC_STOP = {"订单", "门票", "会员", "商品", "演出", "场次", "账号", "弹窗", "跳转"}
 
-def infer_module_for_doc(product: str, folder_path: str = "", title: str = "", excerpt: str = "") -> str:
-    """为归档文档推断该产品下的官方模块（仅对有官方模块的产品赋值，无模块的产品返回空串）。"""
+
+def infer_modules_for_doc(product: str, folder_path: str = "", title: str = "", excerpt: str = "") -> list[str]:
+    """为归档文档推断该产品下涉及的全部官方模块（按标题/目录优先，支持多模块）。"""
     canon = canonical_product(product)
     rules = _MODULE_MATCH_RULES.get(canon)
     if not rules:
-        return ""
+        return []
     primary = f"{folder_path} / {title}".casefold()
+    found: list[str] = []
     for mod_name, hints in rules:
         if any(h in primary for h in hints):
-            return mod_name
+            found.append(mod_name)
     if excerpt:
-        low_ex = excerpt[:260].casefold()
+        low_ex = excerpt[:280].casefold()
         for mod_name, hints in rules:
-            if any(h in low_ex for h in hints):
-                return mod_name
-    return ""
+            if mod_name in found:
+                continue
+            specific = [h for h in hints if h not in _EXCERPT_GENERIC_STOP]
+            if any(h in low_ex for h in specific):
+                found.append(mod_name)
+    # 最多保留 4 个最相关模块，并按官方模块顺序排好（同时保留命中优先顺序：标题命中排在摘要命中前）
+    return found[:4]
+
+
+def infer_module_for_doc(product: str, folder_path: str = "", title: str = "", excerpt: str = "") -> str:
+    """兼容单模块入口：返回最优先命中的官方模块名。"""
+    mods = infer_modules_for_doc(product, folder_path, title, excerpt)
+    return mods[0] if mods else ""
 
 
 def search_terms_for_module(product: str, module_name: str) -> list[str]:

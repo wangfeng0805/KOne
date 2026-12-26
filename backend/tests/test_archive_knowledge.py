@@ -272,3 +272,167 @@ def test_zentao_batch_import_and_pool_server_filters(client):
     assert detail["kind"] == "UR"
     assert detail["opened_by"] == "王五"
     assert detail["external_links"]["feishu"] == ["https://wtvrhpmlkj.feishu.cn/wiki/TestToken"]
+
+
+def test_demote_and_deprecated_auto_remove_from_ai_kb(client):
+    d = client.post(ARCHIVE, json={
+        "title": "AI知识库移出测试规则",
+        "source_type": "yuque",
+        "product": "会员卡",
+        "body_text": "移出测试唯一口令：KONE_DEMOTE_RULE_9981。",
+    }).json()
+    prom = client.post(f"{ARCHIVE}/{d['id']}/promote", json={
+        "library_id": 1, "folder": "会员卡", "product": "会员卡",
+        "team_confirmed": True, "allow_ai": True, "allow_product": True,
+    })
+    assert prom.status_code == 200
+    assert prom.json()["document"]["promoted_source_id"] is not None
+
+    # Member cannot demote
+    assert client.post(f"{ARCHIVE}/{d['id']}/demote", json={"library_id": 1}, headers=_member_headers()).status_code == 403
+
+    # Admin demotes cleanly -> immediately invisible to enterprise retrieve
+    dem = client.post(f"{ARCHIVE}/{d['id']}/demote", json={"library_id": 1})
+    assert dem.status_code == 200, dem.text
+    assert dem.json()["document"]["promoted_source_id"] is None
+    with SessionLocal() as db:
+        assert ek.retrieve(db, "admin", 1, "KONE_DEMOTE_RULE_9981", product="会员卡", for_model=True) == []
+
+    # Re-promote then mark deprecated -> auto-removed from AI KB
+    prom2 = client.post(f"{ARCHIVE}/{d['id']}/promote", json={
+        "library_id": 1, "folder": "会员卡", "product": "会员卡",
+        "team_confirmed": True, "allow_ai": True, "allow_product": True,
+    })
+    assert prom2.status_code == 200 and prom2.json()["document"]["promoted_source_id"] is not None
+    dep = client.patch(f"{ARCHIVE}/{d['id']}/status", json={"library_id": 1, "status": "deprecated"})
+    assert dep.status_code == 200 and dep.json()["promoted_source_id"] is None
+    with SessionLocal() as db:
+        assert ek.retrieve(db, "admin", 1, "KONE_DEMOTE_RULE_9981", product="会员卡", for_model=True) == []
+
+
+def test_import_archive_from_zentao_and_feishu_links_and_local_file(client, monkeypatch):
+    from app.config import settings
+    from app.services import external_docs as ext, zentao as zt_mod
+
+    monkeypatch.setattr(settings, "ZENTAO_BASE_URL", "https://lengliwh.chandao.net")
+
+    feishu_body = {"ver": "V1"}
+
+    def fake_feishu(url: str) -> dict:
+        return {
+            "title": f"次卡线上转赠PRD_{feishu_body['ver']}",
+            "text": f"次卡转赠口令 KONE_FEISHU_LINK_7712 版本 {feishu_body['ver']}：每张次卡仅可转赠 1 次。",
+        }
+
+    class FakeZentaoClient:
+        def __init__(self, base_url: str):
+            self.base = base_url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get_story(self, story_id: int, execution_id=None) -> dict:
+            assert story_id == 6088
+            return {
+                "id": 6088,
+                "title": "次卡线上转赠体验优化",
+                "product": "【标准产品】会员卡",
+                "module": "/次卡",
+                "status": "active",
+                "stage": "developing",
+                "pri": 2,
+                "url": "https://lengliwh.chandao.net/story-view-6088.html",
+                "spec": '<p>禅道需求口令 KONE_ZENTAO_STORY_6088，详见飞书PRD：<a href="https://wtvrhpmlkj.feishu.cn/wiki/AbcDef123">飞书PRD</a></p>',
+                "verify": "<p>转赠成功后原持卡人不可核销</p>",
+                "files": [],
+            }
+
+        def ocr_inline_images(self, html: str, attachments=None) -> list:
+            return []
+
+    monkeypatch.setattr(ext, "fetch_feishu", fake_feishu)
+    monkeypatch.setattr(ak, "ZentaoClient", FakeZentaoClient)
+    monkeypatch.setattr(zt_mod, "ZentaoClient", FakeZentaoClient)
+
+    # 1. Import via Zentao URL (auto-imports BOTH Zentao story AND its embedded Feishu PRD into Archive + AI KB!)
+    res = client.post(f"{ARCHIVE}/import-links", json={
+        "library_id": 1,
+        "urls": [
+            "https://lengliwh.chandao.net/story-view-6088.html",
+            "https://evil.example.com/story-view-1.html",
+        ],
+        "auto_promote": True,
+    })
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["ok_count"] == 2
+    assert data["kb_count"] == 2
+    assert data["failed_count"] == 1
+
+    ok_types = {r["source_type"]: r for r in data["items"] if r["status"] == "ok"}
+    assert "zentao" in ok_types and "feishu" in ok_types
+    assert ok_types["zentao"]["product"] == "会员卡"
+    assert "次卡" in ok_types["zentao"]["module_names"]
+    assert ok_types["feishu"]["product"] == "会员卡"
+    assert ok_types["feishu"]["from_story"] == "6088"
+
+    # Both Zentao story text and embedded Feishu PRD are immediately searchable in AI Knowledge Base!
+    with SessionLocal() as db:
+        hits_fs = ek.retrieve(db, "admin", 1, "KONE_FEISHU_LINK_7712", product="会员卡", for_model=True)
+        hits_zt = ek.retrieve(db, "admin", 1, "KONE_ZENTAO_STORY_6088", product="会员卡", for_model=True)
+        hits_ac = ek.retrieve(db, "admin", 1, "转赠成功后原持卡人不可核销", product="会员卡", for_model=True)
+        assert hits_fs and "V1" in hits_fs[0]["text"]
+        assert hits_zt and "KONE_ZENTAO_STORY_6088" in hits_zt[0]["text"]
+        assert hits_ac and "转赠成功后原持卡人不可核销" in hits_ac[0]["text"]
+
+    # 2. Re-importing direct Feishu URL after PRD update performs idempotent update + revision bump (no duplicate)
+    feishu_body["ver"] = "V2"
+    res2 = client.post(f"{ARCHIVE}/import-links", json={
+        "library_id": 1,
+        "urls": ["https://wtvrhpmlkj.feishu.cn/wiki/AbcDef123"],
+        "auto_promote": True,
+    })
+    assert res2.status_code == 200
+    item2 = res2.json()["items"][0]
+    assert item2["action"] == "updated" and item2["doc_id"] == ok_types["feishu"]["doc_id"]
+    with SessionLocal() as db:
+        hits_v2 = ek.retrieve(db, "admin", 1, "KONE_FEISHU_LINK_7712", product="会员卡", for_model=True)
+        assert hits_v2 and "V2" in hits_v2[0]["text"]
+
+    # 3. Upload local Markdown file into archive + AI KB
+    up = client.post(
+        f"{ARCHIVE}/upload-file",
+        files={"file": ("退票阶梯手续费补充说明.md", "# 退票手续费\n开场前24小时退票口令 KONE_LOCAL_MD_5519。".encode("utf-8"), "text/markdown")},
+        data={"library_id": "1", "product": "高级票务管理", "auto_promote": "true"},
+    )
+    assert up.status_code == 200, up.text
+    assert up.json()["kb_synced"] is True and up.json()["product"] == "高级票务管理"
+    with SessionLocal() as db:
+        hits_md = ek.retrieve(db, "admin", 1, "KONE_LOCAL_MD_5519", product="高级票务管理", for_model=True)
+        assert hits_md and "开场前24小时" in hits_md[0]["text"]
+
+    # 4. Guard against accidental online re-sync on local-archive / uploaded docs without real external URL
+    local_src_id = up.json()["promoted_source_id"]
+    with SessionLocal() as db:
+        local_src = db.get(EnterpriseSource, local_src_id)
+        rev_before = local_src.revision
+    sync_resp = client.post("/api/enterprise/read-yuque", json={
+        "library_id": 1,
+        "targets": [{"id": local_src_id, "revision": rev_before}],
+        "team_confirmed": True,
+        "allow_ai": True,
+    })
+    assert sync_resp.status_code == 200, sync_resp.text
+    assert sync_resp.json()["items"][0]["result"] == "skipped"
+    # Existing vector & active status MUST remain intact!
+    with SessionLocal() as db:
+        local_src_after = db.get(EnterpriseSource, local_src_id)
+        assert local_src_after.status == "active" and local_src_after.parts >= 1
+        hits_after = ek.retrieve(db, "admin", 1, "KONE_LOCAL_MD_5519", product="高级票务管理", for_model=True)
+        assert hits_after and "开场前24小时" in hits_after[0]["text"]
+
+
+

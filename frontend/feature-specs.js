@@ -109,9 +109,9 @@ window.FeatureTreeNav = {
       </div>
       <div class="ft-tree" v-loading="loading">
         <div v-for="grp in groupedProducts" :key="grp.category" class="ft-group">
-          <button type="button" class="ft-group-head" @click="toggleGroup(grp.category)">
+          <button type="button" class="ft-group-head" :title="grp.category + '：' + grp.items.length + ' 个产品 / ' + grp.docTotal + ' 篇文档'" @click="toggleGroup(grp.category)">
             <span>{{ isGroupOpen(grp.category) ? '▾' : '▸' }} {{ grp.category }}</span>
-            <i>{{ grp.items.length }}</i>
+            <i>{{ grp.items.length }}/{{ grp.docTotal }}</i>
           </button>
           <div v-if="isGroupOpen(grp.category)" class="ft-group-body">
             <div v-for="p in grp.items" :key="p.product" class="ft-prod">

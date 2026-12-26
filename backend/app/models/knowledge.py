@@ -120,6 +120,7 @@ class ArchiveDocument(Base):
     local_path: Mapped[str] = mapped_column(String(1024), default="")
     product: Mapped[str] = mapped_column(String(128), default="", index=True)
     module_name: Mapped[str] = mapped_column(String(128), default="", server_default="", index=True)
+    module_names: Mapped[list] = mapped_column(JSON, default=list)
     project: Mapped[str] = mapped_column(String(128), default="", index=True)
     doc_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     doc_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

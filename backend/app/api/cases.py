@@ -19,7 +19,7 @@ from ..models import CASE_TYPES, Attachment, CaseHistory, Library, TestCase, Use
 from ..schemas import BatchUpdate, CaseActivityFilters, CaseCreate, CaseUpdate, DraftAccept, SearchRequest, SimilarRequest
 from ..services.audit import batch_item, batch_record, case_change, record
 from ..schemas import RestoreRequest, Step
-from ..services import case_steps
+from ..services import case_reviews as review_svc, case_steps, test_plans as plan_svc
 from ..services import cases as case_svc
 from ..services import client_excel, doc_parser, importer, scope, zentao
 from ..services.auth import require_qa
@@ -90,7 +90,20 @@ def list_cases(library_id: int | None = None, module_id: int | None = None,
     rows = (q.options(undefer_group("case_activity")).order_by(TestCase.id.desc())
             .offset((page - 1) * size).limit(size).all())
     paths = module_paths(db, lib_id)
-    return {"total": total, "items": [case_svc.brief(c, paths.get(c.module_id, "")) for c in rows]}
+    cids = [c.id for c in rows]
+    rev_badges = review_svc.batch_case_review_badges(db, cids)
+    exec_sums = plan_svc.batch_case_exec_summaries(db, cids)
+    return {
+        "total": total,
+        "items": [
+            {
+                **case_svc.brief(c, paths.get(c.module_id, "")),
+                "review_badge": rev_badges.get(c.id),
+                "exec_summary": exec_sums.get(c.id),
+            }
+            for c in rows
+        ],
+    }
 
 
 def _export_rows(library_id: int | None = None, module_id: int | None = None,
@@ -234,6 +247,7 @@ def update_case(case_id: int, body: CaseUpdate, db: Session = Depends(get_db),
     case_svc.prepare_documents(data, case)
     case_svc.update_case(db, case, data, user.display_name or user.username, body.note)
     _bind_attachments(db, case, body.attachment_ids or [], user.username, explicit_fields=body.model_fields_set)
+    review_svc.on_case_updated(db, case)
     case_change(db, user.username, "编辑用例", case, before)
     db.commit()
     db.refresh(case)
@@ -293,6 +307,7 @@ def batch_update(body: BatchUpdate, db: Session = Depends(get_db), user: User = 
         case_svc.update_case(db, case, row_data, user.display_name or user.username, "批量修改",
                              directory_paths=paths)
         if case.revision != revision:
+            review_svc.on_case_updated(db, case)
             changes.append(batch_item(case, before))
     operation_id = batch_record(db, user.username, changes, len(rows))
     db.commit()
@@ -325,6 +340,7 @@ def restore(case_id: int, body: RestoreRequest, db: Session = Depends(get_db), u
                          directory_paths=module_paths(db, case.library_id))
     if case.revision == body.expected_revision:
         raise HTTPException(409, "目标版本与当前内容相同，无需回退")
+    review_svc.on_case_updated(db, case)
     case_change(db, user.username, "回退用例", case, before, note)
     db.commit()
     case_svc.sync_index(db, [case.id])
@@ -339,15 +355,32 @@ def history(case_id: int, db: Session = Depends(get_db), _: User = Depends(requi
 
 
 # ---------- 检索 ----------
+def _attach_governance_badges(db: Session, items: list[dict]) -> list[dict]:
+    cids = [it["id"] for it in items if isinstance(it.get("id"), int)]
+    if not cids:
+        return items
+    rev_badges = review_svc.batch_case_review_badges(db, cids)
+    exec_sums = plan_svc.batch_case_exec_summaries(db, cids)
+    return [
+        {
+            **it,
+            "review_badge": rev_badges.get(it.get("id")),
+            "exec_summary": exec_sums.get(it.get("id")),
+        }
+        for it in items
+    ]
+
+
 @router.post("/search")
 def search(body: SearchRequest, db: Session = Depends(get_db), _: User = Depends(require_qa)):
     f = body.filters.model_dump()
     f["library_id"] = _default_lib_id(db, f.get("library_id"))
     if body.mode != "fuzzy":
         q = case_svc.literal_query(db, body, f)
+        raw_items = case_svc.literal_results(db, q, body.query, body.rules, body.offset, body.top_k)
         return {"total": q.order_by(None).count(), "mode": body.mode, "semantic": False,
-                "items": case_svc.literal_results(db, q, body.query, body.rules, body.offset, body.top_k)}
-    items = case_svc.search(db, body.query, f, body.top_k, mode=body.mode)
+                "items": _attach_governance_badges(db, raw_items)}
+    items = _attach_governance_badges(db, case_svc.search(db, body.query, f, body.top_k, mode=body.mode))
     return {"total": len(items), "items": items, "mode": body.mode,
             "semantic": embedding_enabled(), "embed": embed_info(), "index": index.stats()}
 

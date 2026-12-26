@@ -102,11 +102,16 @@ def feature_tree(db: Session, library_id: int) -> dict:
         for (fid,) in db.query(FeatureSpecDocument.feature_id).filter(FeatureSpecDocument.feature_id.in_(fids)).all():
             doc_counts[fid] += 1
 
-    # Count non-release-log, non-deprecated archive docs per canonical product & module
+    # Count non-release-log, non-deprecated archive docs per canonical product & module (multi-module aware)
     prod_doc_counts: dict[str, int] = defaultdict(int)
     mod_doc_counts: dict[tuple[str, str], int] = defaultdict(int)
     arch_rows = (
-        db.query(ArchiveDocument.product, ArchiveDocument.module_name, ArchiveDocument.project)
+        db.query(
+            ArchiveDocument.product,
+            ArchiveDocument.module_name,
+            ArchiveDocument.module_names,
+            ArchiveDocument.project,
+        )
         .filter(
             ArchiveDocument.library_id == library_id,
             ArchiveDocument.is_release_log.is_(False),
@@ -114,18 +119,27 @@ def feature_tree(db: Session, library_id: int) -> dict:
         )
         .all()
     )
-    for ap, amod, aproj in arch_rows:
-        seen_p = set()
+    for ap, amod, amods, aproj in arch_rows:
+        seen_p: set[str] = set()
+        doc_mods: list[str] = []
+        for item in (amods or []):
+            s = str(item or "").strip()
+            if s and s not in doc_mods:
+                doc_mods.append(s)
+        if amod and amod.strip() and amod.strip() not in doc_mods:
+            doc_mods.insert(0, amod.strip())
         if ap:
             cp = canonical_product(ap)
             prod_doc_counts[cp] += 1
             seen_p.add(cp)
-            if amod:
-                mod_doc_counts[(cp, amod.strip())] += 1
+            for m in doc_mods:
+                mod_doc_counts[(cp, m)] += 1
         if aproj:
             cj = canonical_product(aproj)
             if cj not in seen_p:
                 prod_doc_counts[cj] += 1
+                for m in doc_mods:
+                    mod_doc_counts[(cj, m)] += 1
 
     prod_nodes: dict[str, dict] = {}
 

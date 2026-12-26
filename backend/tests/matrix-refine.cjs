@@ -37,7 +37,7 @@ const refined = {
       const req=route.request(), p=new URL(req.url()).pathname;
       if(p==='/' || p.startsWith('/static/'))
         return route.fulfill({path:path.join(root,p==='/'?'index.html':p.slice(8))});
-      if(req.method()==='POST') posts.push({path:p,body:req.postDataJSON()});
+      if(req.method()==='POST' && p!=='/api/platform/runtime-logs/browser') posts.push({path:p,body:req.postDataJSON()});
       if(p==='/api/jobs/sample/matrix/refine'){
         await gate;
         const body=req.postDataJSON();
@@ -165,6 +165,7 @@ const refined = {
       for(const name of ['精简测试点','重新评估','撤销精简']) assert.equal(await button(name).count(),0);
     }
     assert.equal(await button('范围内 44').getAttribute('aria-pressed'),'true');
+    job.status='completed';
     await page.locator('.ks-qa:visible').getByText('测试点覆盖矩阵',{exact:true}).click();
     const board=page.locator('.cm-board');
     await board.getByLabel('搜索矩阵').fill('博思高');

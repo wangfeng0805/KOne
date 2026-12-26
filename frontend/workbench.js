@@ -20,10 +20,10 @@ window.TestRail={
     <strong>{{native?'AI 工作空间':'测试 Agent · 小卡'}}</strong>
     <template v-if="native"><button :class="{current:page==='analysis'}" @click="$emit('go','analysis')">AI 对话</button><p style="padding:0 16px;color:#71829a;font-size:12px">需求、用例与覆盖矩阵可从助手快捷入口打开</p></template>
     <template v-else>
-    <button v-for="(label,key) in {overview:'测试工作台',cases:'用例管理',analysis:'AI对话',matrix:'测试点覆盖矩阵'}" :key="key"
+    <button v-for="(label,key) in {overview:'测试工作台',cases:'用例管理',plans:'测试计划与执行',reviews:'用例评审与复核',analysis:'AI对话',matrix:'测试点覆盖矩阵'}" :key="key"
       :class="{current:page===key}" @click="$emit('go',key)">{{label}}</button>
     <small>规划中</small>
-    <button v-for="name in ['测试计划','测试执行','自动化测试','测试报告']" :key="name" disabled>{{name}}</button>
+    <button v-for="name in ['自动化测试']" :key="name" disabled>{{name}}</button>
     </template>
   </nav>`
 };
@@ -532,7 +532,7 @@ window.AgentHub={
           <p v-else-if="selected==='development' && !devTab">售后政策调整 · 开发流程示例</p>
           <p v-else>{{active.desc}}</p>
           <div v-if="active.id==='kasiqa'" class="kw-grid kw-qa">
-            <button class="kw-card" v-for="(label,id) in {cases:'用例管理',analysis:'AI对话',matrix:'测试点覆盖矩阵'}" :key="id" @click="$emit('workspace',id)"><b>{{label}}</b><p>{{({cases:'查找、维护和导出团队测试用例',analysis:'提问、分析需求，从文档或 Bug 生成测试用例',matrix:'查看生成前的范围审核及用例承接记录'})[id]}}</p><strong>进入 →</strong></button>
+            <button class="kw-card" v-for="(label,id) in {cases:'用例管理',plans:'测试计划与执行',reviews:'用例评审与复核',analysis:'AI对话',matrix:'测试点覆盖矩阵'}" :key="id" @click="$emit('workspace',id)"><b>{{label}}</b><p>{{({cases:'查找、维护和导出团队测试用例',plans:'管理多测试计划独立执行结果，查看版本/模块/执行人统计',reviews:'在线评审用例并跟踪修改闭环，自动提醒复核长期未执行用例',analysis:'提问、分析需求，从文档或 Bug 生成测试用例',matrix:'查看生成前的范围审核及用例承接记录'})[id]}}</p><strong>进入 →</strong></button>
           </div>
           <project-preview v-if="selected==='project'" :stage="stage" :item="projectItem"
             @choose="projectSection(stage,$event)" @select="projectSection"/>

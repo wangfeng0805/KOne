@@ -16,7 +16,7 @@ window.EnterpriseKnowledge = {
     if (extended) Object.assign(labels,{domain:'业务领域',knowledge_type:'知识类型'});
     const outcomes = {imported:'已导入', updated:'已更新', unchanged:'无变化', skipped:'已跳过',
       failed:'需重试', revoked:'已撤回', active:'有效'};
-    const names = {yuque:'语雀', feishu:'飞书'};
+    const names = {yuque:'语雀', feishu:'飞书', zentao:'禅道'};
     const directory = reactive({can_manage:false, options:{}, catalog:{}, active:0, items:[]});
     const scope = reactive({product:props.product || '', module:props.moduleName || '', project:props.project, version:''});
     const q = ref(props.query), hits = ref([]), ran = ref(false), busy = ref(false), error = ref('');
@@ -45,9 +45,13 @@ window.EnterpriseKnowledge = {
     const form = reactive({folder:'', project:'', product:'', module:'', version:'', urls:'',
       team_confirmed:false, allow_ai:false, domain:'', knowledge_type:'PRD', allow_product:false});
     const syncing = ref(false), progress = ref(''), results = ref([]), regrant = ref(null);
+    const isLocalSnapshotUrl = url => /^https:\/\/www\.yuque\.com\/(?:archive\/doc|feature-spec)\//i.test(String(url || ''));
+    const canOnlineSync = d => Boolean(d && (d.source === 'yuque' || d.source === 'feishu') && d.url && !isLocalSnapshotUrl(d.url));
+    const rowLimit = ref(60);
     const folders = computed(() => [...new Set(directory.items.map(item => item.folder))]);
     const rows = computed(() => directory.items.filter(d => !folder.value || d.folder === folder.value));
-    const eligible = computed(() => rows.value.filter(d => d.status !== 'revoked'));
+    const visibleRows = computed(() => rows.value.slice(0, rowLimit.value));
+    const eligible = computed(() => rows.value.filter(d => d.status !== 'revoked' && canOnlineSync(d)));
     const links = computed(() => form.urls.split(/\r?\n/).map(line => line.trim()).filter(Boolean));
     const canSearch = computed(() => Boolean(q.value.trim()) && !busy.value);
     const sourcePath = id => base + '/sources/' + id;
@@ -196,7 +200,7 @@ window.EnterpriseKnowledge = {
     });
     onMounted(reload);
     return {grant, extended, labels, outcomes, names, directory, scope, fieldOptions, onScopeChange, q, hits, ran, busy, error, showFilters, activeScopeCount, open, tab, folder, history,
-      selected, form, syncing, progress, results, regrant, folders, rows, eligible, links, canSearch, time,
+      selected, form, syncing, progress, results, regrant, folders, rows, visibleRows, rowLimit, eligible, isLocalSnapshotUrl, canOnlineSync, links, canSearch, time,
       describe, reload, lookup, prepare, inspect, revoke, runSync, manage};
   },
   template: `
@@ -230,8 +234,9 @@ window.EnterpriseKnowledge = {
       <p v-if="error" class="ek-warning">{{ error }}</p>
       <article v-for="hit in hits" :key="hit.id" class="ek-row">
         <div class="ek-line">
-          <el-tag size="small">{{ names[hit.source] }}</el-tag>
-          <a :href="hit.url" target="_blank" rel="noreferrer">{{ hit.title }} ↗</a>
+          <el-tag size="small">{{ isLocalSnapshotUrl(hit.url) ? '本地归档' : names[hit.source] }}</el-tag>
+          <strong v-if="isLocalSnapshotUrl(hit.url)">{{ hit.title }}</strong>
+          <a v-else :href="hit.url" target="_blank" rel="noreferrer">{{ hit.title }} ↗</a>
           <span class="ek-muted">R{{ hit.revision }} · {{ hit.location }}</span>
           <el-tag v-if="!hit.allow_ai" size="small" type="info">仅供人工查阅</el-tag>
         </div>
@@ -252,26 +257,33 @@ window.EnterpriseKnowledge = {
               </el-select>
               <el-button :disabled="syncing || !eligible.length" @click="runSync(eligible)">同步所列文档 ({{ eligible.length }})</el-button>
             </div>
-            <p class="ek-muted">按目录重读已登记的链接。同步失败后旧内容暂停引用，已撤回资料需重新授权。</p>
+            <p class="ek-muted">按目录重读带有真实在线语雀/飞书链接的文档；本地归档无外链文档已自动跳过在线重拉，避免误清空向量。</p>
             <el-empty v-if="!rows.length" description="还没有登记产品文档"/>
-            <article class="ek-row" v-for="doc in rows" :key="doc.id">
+            <article class="ek-row" v-for="doc in visibleRows" :key="doc.id">
               <div class="ek-line">
                 <el-tag :type="doc.status==='active'?'success':doc.status==='failed'?'warning':'info'" size="small">{{ outcomes[doc.status] }}</el-tag>
-                <a :href="doc.url" target="_blank" rel="noreferrer">{{ doc.title || doc.url }} ↗</a>
+                <template v-if="isLocalSnapshotUrl(doc.url)">
+                  <strong>{{ doc.title }}</strong>
+                  <el-tag size="small" type="info" effect="plain">本地归档</el-tag>
+                </template>
+                <a v-else :href="doc.url" target="_blank" rel="noreferrer">{{ doc.title || doc.url }} ↗</a>
               </div>
-              <p>{{ doc.folder }} · {{ names[doc.source] }} · {{ describe(doc) }} · {{ doc.allow_ai ? (doc.allow_product ? '小卡与产品助手' : '仅小卡') : '仅供人工查阅' }}</p>
+              <p>{{ doc.folder }} · {{ isLocalSnapshotUrl(doc.url) ? '本地归档' : names[doc.source] }} · {{ describe(doc) }} · {{ doc.allow_ai ? (doc.allow_product ? '小卡与产品助手' : '仅小卡') : '仅供人工查阅' }}</p>
               <div class="ek-muted">R{{ doc.revision }} · {{ doc.parts }} 段 · {{ doc.model ? '关键词与向量' : '关键词' }} · {{ time(doc.checked_at) }}</div>
               <p v-if="doc.reason" class="ek-warning">{{ doc.reason }}</p>
               <div class="ek-line">
                 <el-button v-if="extended && doc.allow_ai && doc.status==='active'" link :disabled="syncing" @click="grant(doc)">{{doc.allow_product?'取消产品助手授权':'授权产品助手'}}</el-button>
                 <el-button link @click="inspect(doc)">同步记录</el-button>
                 <template v-if="doc.status!=='revoked'">
-                  <el-button link type="primary" :disabled="syncing" @click="runSync([doc])">{{ doc.status==='failed'?'重试':'重新同步' }}</el-button>
+                  <el-button v-if="canOnlineSync(doc)" link type="primary" :disabled="syncing" @click="runSync([doc])">{{ doc.status==='failed'?'重试':'重新同步' }}</el-button>
                   <el-button link type="danger" :disabled="syncing" @click="revoke(doc)">撤回</el-button>
                 </template>
-                <el-button v-else link type="primary" @click="prepare(doc)">重新授权</el-button>
+                <el-button v-else-if="canOnlineSync(doc)" link type="primary" @click="prepare(doc)">重新授权</el-button>
               </div>
             </article>
+            <div v-if="rows.length > visibleRows.length" style="text-align:center;margin-top:10px">
+              <el-button size="small" @click="rowLimit += 100">加载更多（已显示 {{ visibleRows.length }} / {{ rows.length }} 份）</el-button>
+            </div>
           </template>
           <template v-else-if="tab==='add'">
             <p class="ek-muted">仅同步文档正文。语雀使用本人 Chrome 助手，飞书使用已获文档授权的应用。目录用于分批维护已选链接，不会扫描其他页面。</p>

@@ -102,7 +102,7 @@ window.ArchiveKnowledge = {
   emits: ['promoted', 'feature-bound', 'select-scope'],
   setup(props, { emit }) {
     const { ref, reactive, computed, watch, onMounted } = Vue;
-    const { ElMessage } = ElementPlus;
+    const { ElMessage, ElMessageBox } = ElementPlus;
     const base = '/api/enterprise/archive';
 
     const statusMeta = {
@@ -111,7 +111,7 @@ window.ArchiveKnowledge = {
       partial_deprecated: { label: '部分废弃', tag: 'warning' },
       deprecated: { label: '已废弃', tag: 'danger' },
     };
-    const sourceLabels = { yuque: '语雀归档', feishu: '飞书文档', manual: '人工补录' };
+    const sourceLabels = { yuque: '语雀归档', feishu: '飞书文档', zentao: '禅道需求', manual: '人工补录' };
     const sortOptions = [
       { value: 'updated_desc', label: '最新修改优先（现行置顶）' },
       { value: 'updated_asc', label: '修改时间正序（看版本演进）' },
@@ -172,6 +172,32 @@ window.ArchiveKnowledge = {
 
     const items = ref([]);
     const total = ref(0);
+    const scopeCounts = reactive({
+      ready: false,
+      total: 0,
+      unverified: 0,
+      verified: 0,
+      partial_deprecated: 0,
+      deprecated: 0,
+      suspect_deprecated: 0,
+    });
+    const viewCounts = computed(() => (
+      scopeCounts.ready
+        ? scopeCounts
+        : {
+          total: stats.total,
+          unverified: stats.by_status.unverified,
+          verified: stats.by_status.verified,
+          partial_deprecated: stats.by_status.partial_deprecated,
+          deprecated: stats.by_status.deprecated,
+          suspect_deprecated: stats.suspect_deprecated,
+        }
+    ));
+    function docModules(doc) {
+      if (!doc) return [];
+      if (Array.isArray(doc.module_names) && doc.module_names.length) return doc.module_names;
+      return doc.module_name ? [doc.module_name] : [];
+    }
     const page = ref(1);
     const size = ref(15);
     const loading = ref(false);
@@ -221,7 +247,7 @@ window.ArchiveKnowledge = {
       deprecation_note: '',
       replaced_by_id: '',
       product: '',
-      module_name: '',
+      module_names: [],
       project: '',
       doc_type: '',
     });
@@ -230,9 +256,8 @@ window.ArchiveKnowledge = {
       return statusForm.product ? (pm[statusForm.product] || []) : [];
     });
     function onStatusProductChange() {
-      if (statusForm.module_name && !statusModuleOptions.value.includes(statusForm.module_name)) {
-        statusForm.module_name = '';
-      }
+      const allowed = statusModuleOptions.value;
+      statusForm.module_names = (statusForm.module_names || []).filter(m => allowed.includes(m));
     }
     function jumpScope(product, moduleName = '') {
       if (!product) return;
@@ -272,9 +297,20 @@ window.ArchiveKnowledge = {
       team_confirmed: false,
     });
 
-    // Manual add doc dialog (for missing Feishu / Yuque docs)
+    // Unified upload / link-import / manual add doc dialog
     const createOpen = ref(false);
+    const createTab = ref('link');
     const creating = ref(false);
+    const linkForm = reactive({
+      urlsText: '',
+      product: '',
+      module_names: [],
+      project: '',
+      doc_type: 'PRD',
+      auto_promote: true,
+    });
+    const linkResults = ref([]);
+    const uploadFileObj = ref(null);
     const createForm = reactive({
       title: '',
       source_type: 'feishu',
@@ -286,10 +322,18 @@ window.ArchiveKnowledge = {
       module_name: '',
       project: '',
       doc_updated_at: '',
-      status: 'unverified',
+      status: 'verified',
       deprecation_note: '',
       body_text: '',
     });
+    const linkModuleOptions = computed(() => {
+      const pm = stats.product_modules || {};
+      return linkForm.product ? (pm[linkForm.product] || []) : [];
+    });
+    function onLinkProductChange() {
+      const allowed = linkModuleOptions.value;
+      linkForm.module_names = (linkForm.module_names || []).filter(m => allowed.includes(m));
+    }
 
     // AI analyze drawer
     const aiOpen = ref(false);
@@ -335,6 +379,9 @@ window.ArchiveKnowledge = {
         if (seq !== reqSeq) return;
         items.value = data.items || [];
         total.value = data.total || 0;
+        if (data.status_counts) {
+          Object.assign(scopeCounts, { ready: true, ...data.status_counts });
+        }
         page.value = targetPage;
       } catch (e) {
         if (seq === reqSeq) error.value = e.message || '查询历史文档失败';
@@ -393,7 +440,7 @@ window.ArchiveKnowledge = {
           deprecation_note: data.deprecation_note || '',
           replaced_by_id: data.replaced_by_id ? String(data.replaced_by_id) : '',
           product: data.product || '',
-          module_name: data.module_name || '',
+          module_names: docModules(data),
           project: data.project || '',
           doc_type: data.doc_type || 'PRD',
         });
@@ -489,16 +536,20 @@ window.ArchiveKnowledge = {
           status: statusForm.status,
           deprecation_note: statusForm.deprecation_note,
           product: statusForm.product,
-          module_name: statusForm.module_name,
+          module_names: statusForm.module_names || [],
           project: statusForm.project,
           doc_type: statusForm.doc_type,
           replaced_by_id: repId,
           clear_replaced_by: !repId,
         };
         const updated = await props.api(`${base}/${detail.value.id}/status`, { method: 'PATCH', json: body });
+        const wasPromoted = Boolean(detail.value.promoted_source_id);
         detail.value = updated;
         if (selectedMap[updated.id]) selectedMap[updated.id].status = updated.status;
-        ElMessage.success('纯化标定与产品/模块归属已保存');
+        ElMessage.success(wasPromoted && !updated.promoted_source_id
+          ? '已标记为已废弃，并自动从 AI 知识库移出'
+          : '纯化标定与产品/模块归属已保存');
+        if (wasPromoted !== Boolean(updated.promoted_source_id)) emit('promoted', null);
         emit('feature-bound', updated.id);
         await Promise.all([loadStats(), search(page.value)]);
       } catch (e) {
@@ -549,7 +600,43 @@ window.ArchiveKnowledge = {
       }
     }
 
-    function openCreate() {
+    async function demoteDoc(doc) {
+      if (!doc?.promoted_source_id) return;
+      try {
+        await ElMessageBox.confirm(
+          `确认将《${doc.title}》移出 AI 知识库？移出后小卡与产品问答将不再自动召回该文档（底层历史归档仍会保留）。`,
+          '移出 AI 知识库',
+          { type: 'warning', confirmButtonText: '确认移出', cancelButtonText: '取消' },
+        );
+      } catch {
+        return;
+      }
+      try {
+        const res = await props.api(`${base}/${doc.id}/demote`, {
+          method: 'POST',
+          json: { library_id: props.libraryId },
+        });
+        ElMessage.success('已移出 AI 知识库');
+        if (detail.value && detail.value.id === doc.id) detail.value = res.document;
+        emit('promoted', null);
+        await Promise.all([loadStats(), search(page.value)]);
+      } catch (e) {
+        ElMessage.error(e.message || '移出 AI 知识库失败');
+      }
+    }
+
+    function openCreate(initialTab = 'link') {
+      createTab.value = typeof initialTab === 'string' ? initialTab : 'link';
+      linkResults.value = [];
+      uploadFileObj.value = null;
+      Object.assign(linkForm, {
+        urlsText: '',
+        product: filters.product || '',
+        module_names: filters.module_name ? [filters.module_name] : [],
+        project: filters.project || '',
+        doc_type: 'PRD',
+        auto_promote: props.canManage,
+      });
       Object.assign(createForm, {
         title: '',
         source_type: 'feishu',
@@ -561,11 +648,89 @@ window.ArchiveKnowledge = {
         module_name: filters.module_name || '',
         project: filters.project || '',
         doc_updated_at: '',
-        status: 'unverified',
+        status: 'verified',
         deprecation_note: '',
         body_text: '',
       });
       createOpen.value = true;
+    }
+
+    function onPickUploadFile(ev) {
+      const f = ev.target?.files?.[0] || null;
+      uploadFileObj.value = f;
+    }
+
+    async function submitImportLinks() {
+      const lines = (linkForm.urlsText || '')
+        .split(/\r?\n/)
+        .map(s => s.trim())
+        .filter(Boolean);
+      if (!lines.length) {
+        ElMessage.warning('请粘贴至少一条禅道需求地址/编号、飞书文档地址或语雀文档地址');
+        return;
+      }
+      creating.value = true;
+      linkResults.value = [];
+      try {
+        const res = await props.api(`${base}/import-links`, {
+          method: 'POST',
+          json: {
+            library_id: props.libraryId,
+            urls: lines,
+            product: linkForm.product,
+            module_names: linkForm.module_names,
+            project: linkForm.project,
+            doc_type: linkForm.doc_type || 'PRD',
+            auto_promote: Boolean(props.canManage && linkForm.auto_promote),
+          },
+        });
+        linkResults.value = res.items || [];
+        if (res.ok_count > 0) {
+          ElMessage.success(
+            `成功导入 ${res.ok_count} 篇文档` + (res.kb_count ? `（其中 ${res.kb_count} 篇已自动进入 AI 知识库）` : '')
+          );
+          if (res.kb_count) emit('promoted', null);
+          emit('feature-bound', null);
+          await Promise.all([loadStats(), search(1)]);
+          if (!res.failed_count) {
+            linkForm.urlsText = '';
+          }
+        } else {
+          ElMessage.warning('未能成功拉取文档，请查看下方失败原因');
+        }
+      } catch (e) {
+        ElMessage.error(e.message || '地址导入失败');
+      } finally {
+        creating.value = false;
+      }
+    }
+
+    async function submitUploadFile() {
+      if (!uploadFileObj.value) {
+        ElMessage.warning('请先选择要上传的本地文档文件');
+        return;
+      }
+      creating.value = true;
+      try {
+        const fd = new FormData();
+        fd.append('file', uploadFileObj.value);
+        fd.append('library_id', String(props.libraryId));
+        fd.append('product', linkForm.product || '');
+        fd.append('module_names_json', JSON.stringify(linkForm.module_names || []));
+        fd.append('project', linkForm.project || '');
+        fd.append('doc_type', linkForm.doc_type || 'PRD');
+        fd.append('auto_promote', String(Boolean(props.canManage && linkForm.auto_promote)));
+        const res = await props.api(`${base}/upload-file`, { method: 'POST', body: fd });
+        ElMessage.success(`已上传《${res.title}》（${res.char_count} 字）` + (res.kb_synced ? ' 并进入 AI 知识库' : ''));
+        if (res.kb_synced) emit('promoted', null);
+        emit('feature-bound', res.doc_id);
+        createOpen.value = false;
+        await Promise.all([loadStats(), search(1)]);
+      } catch (e) {
+        ElMessage.error(e.message || '上传本地文档失败');
+      } finally {
+        creating.value = false;
+      }
     }
 
     async function submitCreate() {
@@ -575,11 +740,30 @@ window.ArchiveKnowledge = {
       }
       creating.value = true;
       try {
-        await props.api(base, {
+        const created = await props.api(base, {
           method: 'POST',
           json: { library_id: props.libraryId, ...createForm },
         });
-        ElMessage.success('已补录至历史文档归档池');
+        if (props.canManage && linkForm.auto_promote && created?.id) {
+          const folder = [created.product, created.module_name].filter(Boolean).join(' / ') || '人工补录';
+          await props.api(`${base}/${created.id}/promote`, {
+            method: 'POST',
+            json: {
+              library_id: props.libraryId,
+              folder,
+              product: created.product || '',
+              module: created.module_name || '',
+              project: created.project || '',
+              knowledge_type: created.doc_type || 'PRD',
+              allow_ai: true,
+              allow_product: true,
+              team_confirmed: true,
+            },
+          });
+          emit('promoted', null);
+        }
+        ElMessage.success('已保存至文档知识库');
+        emit('feature-bound', created?.id || null);
         createOpen.value = false;
         await Promise.all([loadStats(), search(1)]);
       } catch (e) {
@@ -665,16 +849,16 @@ window.ArchiveKnowledge = {
     });
 
     return {
-      statusMeta, sourceLabels, sortOptions, stats, filters, productGroups, moduleOptions, onProductFilterChange, items, total, page, size, loading, error,
+      statusMeta, sourceLabels, sortOptions, stats, viewCounts, docModules, filters, productGroups, moduleOptions, onProductFilterChange, items, total, page, size, loading, error,
       showFilters, activeFilterCount,
       selectedDocs, selectedIds, isSelected, toggleSelect, clearSelected,
       detailOpen, detailLoading, detail, bodyViewMode, parsingImages, existingLocalImageCount, renderedDetailBody, savingStatus, statusForm, statusModuleOptions, onStatusProductChange, jumpScope,
       bindFeatOpen, bindFeatDoc, featureChoices, chosenFeatureId, bindingFeat, openBindFeature, submitBindFeature, parseImages,
       promoteOpen, promoting, promoteTarget, promoteForm,
-      createOpen, creating, createForm,
+      createOpen, createTab, creating, linkForm, linkResults, linkModuleOptions, onLinkProductChange, uploadFileObj, onPickUploadFile, createForm,
       aiOpen, aiLoading, aiMode, aiQuestion, aiResult, aiError,
       fmtTime, loadStats, search, applyQuickFilter, resetFilters, openDetail, quickMark, saveStatus,
-      openPromote, runPromote, openCreate, submitCreate, openAiAnalyze, runAiAnalyze,
+      openPromote, runPromote, demoteDoc, openCreate, submitImportLinks, submitUploadFile, submitCreate, openAiAnalyze, runAiAnalyze,
     };
   },
   template: `
@@ -686,7 +870,7 @@ window.ArchiveKnowledge = {
           <span class="ek-muted">· 共匹配 <b>{{ total }}</b> 篇</span>
         </div>
         <div class="ak-head-actions">
-          <el-button size="small" type="primary" plain @click="openCreate">＋ 补录缺失文档</el-button>
+          <el-button size="small" type="primary" plain @click="openCreate('link')">＋ 上传文档（禅道 / 飞书 / 本地）</el-button>
           <el-button size="small" @click="search(page)" :loading="loading">刷新</el-button>
         </div>
       </header>
@@ -694,22 +878,22 @@ window.ArchiveKnowledge = {
       <div class="ak-toolbar">
         <div class="ak-stats" role="group" aria-label="纯化状态统计">
           <button type="button" :class="{active: !filters.status && !filters.only_suspect}" @click="applyQuickFilter('all')">
-            全部 <b>{{ stats.total }}</b>
+            全部 <b>{{ viewCounts.total }}</b>
           </button>
           <button type="button" :class="{active: filters.status==='unverified'}" @click="applyQuickFilter('unverified')">
-            待核验 <b>{{ stats.by_status.unverified }}</b>
+            待核验 <b>{{ viewCounts.unverified }}</b>
           </button>
           <button type="button" class="st-verified" :class="{active: filters.status==='verified'}" @click="applyQuickFilter('verified')">
-            现行有效 <b>{{ stats.by_status.verified }}</b>
+            现行有效 <b>{{ viewCounts.verified }}</b>
           </button>
           <button type="button" class="st-partial" :class="{active: filters.status==='partial_deprecated'}" @click="applyQuickFilter('partial_deprecated')">
-            部分废弃 <b>{{ stats.by_status.partial_deprecated }}</b>
+            部分废弃 <b>{{ viewCounts.partial_deprecated }}</b>
           </button>
           <button type="button" class="st-dep" :class="{active: filters.status==='deprecated'}" @click="applyQuickFilter('deprecated')">
-            已废弃 <b>{{ stats.by_status.deprecated }}</b>
+            已废弃 <b>{{ viewCounts.deprecated }}</b>
           </button>
-          <button v-if="stats.suspect_deprecated" type="button" class="st-partial" :class="{active: filters.only_suspect}" @click="applyQuickFilter('suspect')">
-            疑似废弃 <b>{{ stats.suspect_deprecated }}</b>
+          <button v-if="viewCounts.suspect_deprecated" type="button" class="st-partial" :class="{active: filters.only_suspect}" @click="applyQuickFilter('suspect')">
+            疑似废弃 <b>{{ viewCounts.suspect_deprecated }}</b>
           </button>
         </div>
         <div class="ak-toolbar-right">
@@ -791,8 +975,10 @@ window.ArchiveKnowledge = {
             <button v-if="doc.product" type="button" class="ak-scope-link" :title="'跳转到产品「' + doc.product + '」'" @click="jumpScope(doc.product)">
               产品：{{ doc.product }}
             </button>
-            <button v-if="doc.product && doc.module_name" type="button" class="ak-scope-link is-mod" :title="'跳转到模块「' + doc.product + ' / ' + doc.module_name + '」'" @click="jumpScope(doc.product, doc.module_name)">
-              模块：{{ doc.module_name }}
+            <button v-for="m in docModules(doc)" :key="m" type="button" class="ak-scope-link is-mod"
+              :class="{'is-active-mod': filters.module_name === m}"
+              :title="'跳转到模块「' + doc.product + ' / ' + m + '」'" @click="jumpScope(doc.product, m)">
+              模块：{{ m }}
             </button>
             <el-tag v-if="doc.project && doc.project !== doc.product" size="small" type="warning" effect="plain">{{ doc.project }}</el-tag>
             <span class="ek-muted">{{ doc.char_count }} 字</span>
@@ -815,6 +1001,9 @@ window.ArchiveKnowledge = {
             <el-button v-if="canManage && doc.status!=='deprecated'" link size="small" type="primary" @click="openPromote(doc)">
               {{ doc.promoted_source_id ? '更新AI知识库' : '进入AI知识库' }}
             </el-button>
+            <el-button v-if="canManage && doc.promoted_source_id" link size="small" type="danger" @click="demoteDoc(doc)">
+              移出AI知识库
+            </el-button>
           </div>
         </article>
       </div>
@@ -829,7 +1018,7 @@ window.ArchiveKnowledge = {
             <div class="ak-detail-meta">
               <el-tag :type="statusMeta[detail.status]?.tag || 'info'">{{ statusMeta[detail.status]?.label }}</el-tag>
               <button v-if="detail.product" type="button" class="ak-scope-link" @click="jumpScope(detail.product)">产品：{{ detail.product }}</button>
-              <button v-if="detail.product && detail.module_name" type="button" class="ak-scope-link is-mod" @click="jumpScope(detail.product, detail.module_name)">模块：{{ detail.module_name }}</button>
+              <button v-for="m in docModules(detail)" :key="m" type="button" class="ak-scope-link is-mod" @click="jumpScope(detail.product, m)">模块：{{ m }}</button>
               <span>{{ detail.repo }} <template v-if="detail.folder_path">/ {{ detail.folder_path }}</template></span>
               <span>真实更新：<b>{{ fmtTime(detail.doc_updated_at) }}</b></span>
               <span v-if="detail.reviewed_by">最近标定：{{ detail.reviewed_by }} · {{ fmtTime(detail.reviewed_at) }}</span>
@@ -855,7 +1044,7 @@ window.ArchiveKnowledge = {
                       <el-option v-for="p in grp.options" :key="p" :value="p" :label="p"/>
                     </el-option-group>
                   </el-select>
-                  <el-select v-model="statusForm.module_name" size="small" clearable filterable :disabled="!statusModuleOptions.length" :placeholder="statusModuleOptions.length ? '所属模块' : '该产品无子模块'">
+                  <el-select v-model="statusForm.module_names" size="small" multiple collapse-tags collapse-tags-tooltip clearable filterable :disabled="!statusModuleOptions.length" :placeholder="statusModuleOptions.length ? '所属模块（可多选）' : '该产品无子模块'">
                     <el-option v-for="m in statusModuleOptions" :key="m" :value="m" :label="m"/>
                   </el-select>
                   <el-input v-model="statusForm.project" placeholder="客户项目（如 西九，留空为标准）" size="small"/>
@@ -869,6 +1058,9 @@ window.ArchiveKnowledge = {
                   <el-button size="small" @click="toggleSelect(detail)">{{ isSelected(detail.id) ? '取消勾选喂 AI' : '勾选喂 AI' }}</el-button>
                   <el-button v-if="canManage && detail.status!=='deprecated'" size="small" type="success" plain @click="openPromote(detail)">
                     {{ detail.promoted_source_id ? '重新同步 AI 知识库' : '进入AI知识库（供小卡查证）' }}
+                  </el-button>
+                  <el-button v-if="canManage && detail.promoted_source_id" size="small" type="danger" plain @click="demoteDoc(detail)">
+                    移出AI知识库
                   </el-button>
                 </div>
               </div>
@@ -977,31 +1169,125 @@ window.ArchiveKnowledge = {
         </template>
       </el-dialog>
 
-      <!-- 人工补录缺失文档弹窗 -->
-      <el-dialog v-model="createOpen" title="补录缺失的飞书 / 语雀文档" width="min(94vw, 640px)" append-to-body>
-        <el-form label-position="top">
-          <el-form-item label="文档标题" required><el-input v-model="createForm.title" maxlength="512" placeholder="如：高级票务管理 V1.9.5 套票实名规则"/></el-form-item>
-          <div class="ek-fields ek-meta">
-            <el-form-item label="来源类型">
-              <el-select v-model="createForm.source_type" style="width:100%">
-                <el-option value="feishu" label="飞书文档"/>
-                <el-option value="yuque" label="语雀文档"/>
-                <el-option value="manual" label="其他本地/人工文档"/>
-              </el-select>
+      <!-- 上传文档至知识库弹窗（支持禅道 / 飞书 / 语雀地址自动拉取、本地文件上传与手动粘贴） -->
+      <el-dialog v-model="createOpen" title="上传文档至知识库（禅道 / 飞书 / 语雀 / 本地文件）" width="min(94vw, 680px)" append-to-body>
+        <div style="margin-bottom:14px">
+          <el-radio-group v-model="createTab" size="small">
+            <el-radio-button value="link">通过地址上传（禅道 / 飞书 / 语雀）</el-radio-button>
+            <el-radio-button value="file">上传本地文档（Word / PDF / MD）</el-radio-button>
+            <el-radio-button value="manual">手动粘贴正文</el-radio-button>
+          </el-radio-group>
+        </div>
+
+        <template v-if="createTab==='link'">
+          <p class="ek-muted" style="margin:0 0 10px">
+            支持每行粘贴一条地址（可混合输入）：<br/>
+            1. <b>禅道需求地址或需求号</b>（如 <code>https://lengliwh.chandao.net/story-view-6004.html</code> 或 <code>#6004</code>）：自动同步需求描述、验收标准、内嵌图文字，<b>并自动抓取需求内含的飞书 / 语雀 PRD 文档</b>；<br/>
+            2. <b>飞书文档地址</b>（如 <code>https://xxx.feishu.cn/wiki/...</code> 或 <code>/docx/...</code>）：服务端自动拉取全文；<br/>
+            3. <b>语雀文档地址</b>（如 <code>https://www.yuque.com/...</code>）：通过已连接的语雀助手自动拉取全文。
+          </p>
+          <el-form label-position="top">
+            <el-form-item label="禅道 / 飞书 / 语雀地址（每行一条，最多 20 条）" required>
+              <el-input v-model="linkForm.urlsText" type="textarea" :rows="5"
+                placeholder="https://lengliwh.chandao.net/story-view-6004.html&#10;https://wtvrhpmlkj.feishu.cn/wiki/xxxxxx&#10;#5644"/>
             </el-form-item>
-            <el-form-item label="文档类型"><el-input v-model="createForm.doc_type" placeholder="PRD / 操作手册 / 接口文档"/></el-form-item>
-            <el-form-item label="标准产品"><el-input v-model="createForm.product" placeholder="如：高级票务管理"/></el-form-item>
-            <el-form-item label="客户项目"><el-input v-model="createForm.project" placeholder="如：西九（留空为标准）"/></el-form-item>
-            <el-form-item label="原链接（选填）"><el-input v-model="createForm.url" placeholder="https://..."/></el-form-item>
-            <el-form-item label="文档真实更新时间（选填）"><el-input v-model="createForm.doc_updated_at" placeholder="2026-12-18 或留空使用当前时间"/></el-form-item>
+            <div class="ek-fields ek-meta">
+              <el-form-item label="所属产品（留空自动识别）">
+                <el-select v-model="linkForm.product" clearable filterable placeholder="自动识别产品" style="width:100%" @change="onLinkProductChange">
+                  <el-option-group v-for="grp in productGroups" :key="grp.label" :label="grp.label">
+                    <el-option v-for="p in grp.options" :key="p" :value="p" :label="p"/>
+                  </el-option-group>
+                </el-select>
+              </el-form-item>
+              <el-form-item label="所属模块（留空自动识别）">
+                <el-select v-model="linkForm.module_names" multiple collapse-tags clearable filterable :disabled="!linkModuleOptions.length"
+                  :placeholder="linkModuleOptions.length ? '自动识别模块（可多选）' : '选定有子模块的产品后可选'" style="width:100%">
+                  <el-option v-for="m in linkModuleOptions" :key="m" :value="m" :label="m"/>
+                </el-select>
+              </el-form-item>
+              <el-form-item label="客户项目（选填）"><el-input v-model="linkForm.project" placeholder="留空自动识别"/></el-form-item>
+              <el-form-item label="文档类型"><el-input v-model="linkForm.doc_type" placeholder="PRD / 操作手册 / 需求单"/></el-form-item>
+            </div>
+            <el-checkbox v-if="canManage" v-model="linkForm.auto_promote">
+              导入后直接标为「现行有效」并自动进入「AI知识库」（供小卡自动查证与产品知识问答使用）
+            </el-checkbox>
+          </el-form>
+          <div v-if="linkResults.length" style="margin-top:12px;max-height:180px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;background:#f8fafc">
+            <div v-for="(r, idx) in linkResults" :key="idx" style="font-size:12.5px;padding:4px 0;border-bottom:1px dashed #e2e8f0">
+              <template v-if="r.status==='ok'">
+                <el-tag size="small" type="success">{{ r.action==='updated' ? '已更新' : '已导入' }}</el-tag>
+                <b style="margin-left:6px">{{ r.title }}</b>
+                <span class="ek-muted"> · {{ r.char_count }} 字 · {{ [r.product, ...(r.module_names||[])].filter(Boolean).join('/') || '通用' }}</span>
+                <el-tag v-if="r.kb_synced" size="small" type="primary" effect="plain" style="margin-left:6px">已入AI知识库</el-tag>
+              </template>
+              <template v-else>
+                <el-tag size="small" type="danger">失败</el-tag>
+                <span style="margin-left:6px">{{ r.input }}</span>
+                <span style="color:#dc2626;margin-left:6px">{{ r.message }}</span>
+              </template>
+            </div>
           </div>
-          <el-form-item label="文档正文（Markdown 或纯文本）" required>
-            <el-input v-model="createForm.body_text" type="textarea" :rows="8" placeholder="粘贴文档正文内容"/>
-          </el-form-item>
-        </el-form>
+        </template>
+
+        <template v-else-if="createTab==='file'">
+          <p class="ek-muted" style="margin:0 0 10px">上传本地 Word（.docx/.doc）、PDF、Markdown（.md）、TXT 或 Excel/CSV 文档，自动提取全文进入文档库。</p>
+          <el-form label-position="top">
+            <el-form-item label="选择本地文件" required>
+              <input type="file" accept=".md,.txt,.docx,.doc,.pdf,.xlsx,.csv" @change="onPickUploadFile"/>
+            </el-form-item>
+            <div class="ek-fields ek-meta">
+              <el-form-item label="所属产品（留空自动识别）">
+                <el-select v-model="linkForm.product" clearable filterable placeholder="自动识别产品" style="width:100%" @change="onLinkProductChange">
+                  <el-option-group v-for="grp in productGroups" :key="grp.label" :label="grp.label">
+                    <el-option v-for="p in grp.options" :key="p" :value="p" :label="p"/>
+                  </el-option-group>
+                </el-select>
+              </el-form-item>
+              <el-form-item label="所属模块（留空自动识别）">
+                <el-select v-model="linkForm.module_names" multiple collapse-tags clearable filterable :disabled="!linkModuleOptions.length"
+                  :placeholder="linkModuleOptions.length ? '自动识别模块（可多选）' : '选定有子模块的产品后可选'" style="width:100%">
+                  <el-option v-for="m in linkModuleOptions" :key="m" :value="m" :label="m"/>
+                </el-select>
+              </el-form-item>
+              <el-form-item label="客户项目（选填）"><el-input v-model="linkForm.project" placeholder="留空自动识别"/></el-form-item>
+              <el-form-item label="文档类型"><el-input v-model="linkForm.doc_type" placeholder="PRD / 操作手册"/></el-form-item>
+            </div>
+            <el-checkbox v-if="canManage" v-model="linkForm.auto_promote">
+              上传后直接标为「现行有效」并自动进入「AI知识库」
+            </el-checkbox>
+          </el-form>
+        </template>
+
+        <template v-else>
+          <el-form label-position="top">
+            <el-form-item label="文档标题" required><el-input v-model="createForm.title" maxlength="512" placeholder="如：高级票务管理 V1.9.5 套票实名规则"/></el-form-item>
+            <div class="ek-fields ek-meta">
+              <el-form-item label="来源类型">
+                <el-select v-model="createForm.source_type" style="width:100%">
+                  <el-option value="feishu" label="飞书文档"/>
+                  <el-option value="yuque" label="语雀文档"/>
+                  <el-option value="zentao" label="禅道需求"/>
+                  <el-option value="manual" label="其他本地/人工文档"/>
+                </el-select>
+              </el-form-item>
+              <el-form-item label="文档类型"><el-input v-model="createForm.doc_type" placeholder="PRD / 操作手册 / 接口文档"/></el-form-item>
+              <el-form-item label="标准产品"><el-input v-model="createForm.product" placeholder="如：高级票务管理"/></el-form-item>
+              <el-form-item label="客户项目"><el-input v-model="createForm.project" placeholder="如：西九（留空为标准）"/></el-form-item>
+              <el-form-item label="原链接（选填）"><el-input v-model="createForm.url" placeholder="https://..."/></el-form-item>
+              <el-form-item label="文档真实更新时间（选填）"><el-input v-model="createForm.doc_updated_at" placeholder="2026-12-18 或留空使用当前时间"/></el-form-item>
+            </div>
+            <el-form-item label="文档正文（Markdown 或纯文本）" required>
+              <el-input v-model="createForm.body_text" type="textarea" :rows="7" placeholder="粘贴文档正文内容"/>
+            </el-form-item>
+            <el-checkbox v-if="canManage" v-model="linkForm.auto_promote">保存后自动进入「AI知识库」</el-checkbox>
+          </el-form>
+        </template>
+
         <template #footer>
-          <el-button @click="createOpen=false">取消</el-button>
-          <el-button type="primary" :loading="creating" @click="submitCreate">保存到归档池</el-button>
+          <el-button @click="createOpen=false">关闭</el-button>
+          <el-button v-if="createTab==='link'" type="primary" :loading="creating" @click="submitImportLinks">一键拉取并入库</el-button>
+          <el-button v-else-if="createTab==='file'" type="primary" :loading="creating" @click="submitUploadFile">上传并入库</el-button>
+          <el-button v-else type="primary" :loading="creating" @click="submitCreate">保存入库</el-button>
         </template>
       </el-dialog>
     </section>

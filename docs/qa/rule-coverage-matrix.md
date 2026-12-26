@@ -30,6 +30,10 @@
 | `R-CASE-08` 导入与客户 Excel 模板 | `test_client_excel.py`, `test_core.py` | `client-excel.cjs` | `KONE-REG-13` | 1–2 份真实客户样表人工验收待补 |
 | `R-CASE-09` 操作日志与批量回退 | `test_audit_history.py`, `test_deletions.py` | `case-activity.cjs` | `KONE-REG-14` | 无显著缺口 |
 | `R-CASE-10` 软删除与自定义列 | `test_deletions.py` | `column-visibility.cjs` | `KONE-REG-10` | 无显著缺口 |
+| `R-CASE-11` 用例在线评审与修改跟踪 | `test_plans_and_reviews.py` | `plans-and-reviews.cjs` | `KONE-REG-09` | 无显著缺口 |
+| `R-CASE-12` 多测试计划引用与独立执行 | `test_plans_and_reviews.py` | `plans-and-reviews.cjs` | `KONE-REG-10` | 无显著缺口 |
+| `R-CASE-13` 版本/模块/执行人多维统计 | `test_plans_and_reviews.py` | `plans-and-reviews.cjs` | `KONE-REG-10` | 无显著缺口 |
+| `R-CASE-14` 用例活性监测与自动提醒复核 | `test_plans_and_reviews.py` | `plans-and-reviews.cjs` | `KONE-REG-14` | 无显著缺口 |
 
 ## 03 · 需求分析、覆盖矩阵与五层精简漏斗（`R-MAT-*`）
 
@@ -75,7 +79,7 @@
 | `R-EK-06` 防幻觉降级原文 | `test_platform.py`, `test_product_eval.py` | `p0-workbench.cjs` | `KONE-REG-25` | 无显著缺口 |
 | `R-EK-07` 需求池聚合与批量入库 | `test_pool.py`, `test_archive_knowledge.py` | `p0-workbench.cjs`, `archive-knowledge.cjs` | `KONE-REG-27` | 已接入 2025/2026 真实禅道 2,793 条需求 |
 | `R-EK-08` 测试用例关联追溯 | `test_platform.py`, `test_pool.py` | `p0-workbench.cjs` | `KONE-REG-27` | 无显著缺口 |
-| `R-EK-09` 历史文档搜索纯化中心与进入AI知识库 | `test_archive_knowledge.py`, `test_feature_specs.py` | `archive-knowledge.cjs` | `KONE-REG-26` | 6,438 篇正文支持本地原图预览、产品/模块双向跳转链接与一键「进入AI知识库」 |
+| `R-EK-09` 历史文档搜索纯化中心与地址入库 | `test_archive_knowledge.py`, `test_feature_specs.py` | `archive-knowledge.cjs` | `KONE-REG-26` | 支持禅道/飞书/语雀地址自动拉取入库、多模块归属、原图预览及一键进入/移出 AI 知识库 |
 | `R-EK-10` 统一产品-模块目录树与现行 PRD 工作区 | `test_feature_specs.py` | `archive-knowledge.cjs` | `KONE-REG-26` | 统一研发大盘 105 产品 + 禅道官方模块字典（两级树），支持产品/模块现行 PRD 幂等初始化与同步 AI 知识库 |
 
 ## 06 · 模型治理、执行追踪与运维反馈（`R-GOV-*`）

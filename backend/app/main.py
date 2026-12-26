@@ -13,7 +13,7 @@ from starlette.requests import HTTPConnection
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .api import archive, deletions, features, platform, enterprise, bugs, operations, knowledge, auth, cases, catalog, chat, zentao
+from .api import archive, case_reviews, deletions, features, platform, enterprise, bugs, operations, knowledge, auth, cases, catalog, chat, test_plans, zentao
 from .api import export_templates, delegation, support, guide, traces, runtime_logs
 from .ai_platform import dispatch, model_settings, tracing, gateway
 from .api.model_settings import router as model_router
@@ -92,7 +92,7 @@ async def collect_model_calls(request: HTTPConnection):
 
 
 app = FastAPI(dependencies=[Depends(collect_model_calls)], title="KASI ONE · AI NATIVE WORKSPACE", version="1.2.0", lifespan=lifespan)
-for r in (deletions.router, platform.router, enterprise.router, archive.router, features.router, bugs.router, operations.router, auth.router, catalog.router, knowledge.router, cases.router, chat.router, zentao.router):
+for r in (deletions.router, platform.router, enterprise.router, archive.router, features.router, test_plans.router, case_reviews.router, bugs.router, operations.router, auth.router, catalog.router, knowledge.router, cases.router, chat.router, zentao.router):
     app.include_router(r)
 app.include_router(export_templates.router)
 app.include_router(delegation.router)
@@ -163,7 +163,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 def home():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     for name in ("runtime-logs.js", "model-settings.js", "model-settings.css", "model-modes.css", "operation-guide.js", "operation-guide.css", "support.js", "support.css", "workbench.js", "workbench.css", "work-report.js", "requirement-pool.js", "execution-trace.js", "execution-trace.css", "platform.js", "platform.css", "app.js", "app.css", "yuque-reader.js", "matrix.js", "matrix.css",
-                 "enterprise.js", "enterprise.css", "archive-knowledge.js", "archive-knowledge.css", "feature-specs.js", "feature-specs.css", "bugs.js", "bugs.css", "client-excel.js", "client-excel.css", "step-files.js"):
+                 "enterprise.js", "enterprise.css", "archive-knowledge.js", "archive-knowledge.css", "feature-specs.js", "feature-specs.css", "test-plans.js", "case-reviews.js", "testing-governance.css", "bugs.js", "bugs.css", "client-excel.js", "client-excel.css", "step-files.js"):
         ver = int((STATIC / name).stat().st_mtime)
         html = html.replace(f"/static/{name}\"", f"/static/{name}?v={ver}\"")
     return HTMLResponse(html, headers={"Cache-Control": "no-cache, must-revalidate"})
