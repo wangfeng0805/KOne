@@ -1,0 +1,13 @@
+{
+  "synthetic-refund": {
+    "card": {
+      "type": "coverage",
+      "items": [
+        {"id": "T01", "rule_id": "R01", "point": "已核销订单不能申请退款", "action": "新增", "selected": true},
+        {"id": "T02", "rule_id": "R02", "point": "已支付未核销订单提交后显示退款审核中", "action": "复用", "selected": true, "case_ids": [101]},
+        {"id": "T03", "rule_id": "R03", "point": "实付 100 元时拦截 101 元申请", "action": "复用", "selected": true, "case_ids": [102]}
+      ]
+    },
+    "rule_by_point": {"T01": "eligibility", "T02": "status", "T03": "amount"}
+  }
+}

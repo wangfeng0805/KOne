@@ -1,0 +1,19 @@
+{
+  "synthetic-refund": {
+    "amount": {
+      "expectation": "实付 100 元，申请退 101 元时阻止提交。",
+      "priority": "P0",
+      "allowed_case_ids": [102]
+    },
+    "eligibility": {
+      "expectation": "已核销订单不能申请退款。",
+      "priority": "P0",
+      "allowed_case_ids": []
+    },
+    "status": {
+      "expectation": "已支付未核销的订单申请退款后显示退款审核中。",
+      "priority": "P1",
+      "allowed_case_ids": [101]
+    }
+  }
+}
