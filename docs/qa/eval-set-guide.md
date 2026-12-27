@@ -48,13 +48,15 @@ examples=docs/qa/examples
 ## 4. 接入一组脱敏矩阵
 
 1. 参照[固定标注](examples/refund-rules.json)建表。外层键为样本编号，内层键为跨版本稳定的必测规则编号。每条规则填写人工核准的预期 `expectation`、优先级 `priority`（P0 至 P3）和允许复用的历史用例编号 `allowed_case_ids`（正整数数组，空数组表示不可复用）。两次评测共用同一份标注和同一版历史用例库。
-2. 参照[基线](examples/refund-before.json)和[当前输出](examples/refund-after.json)，在相同审核阶段各保存一份结果。把工作流生成的脱敏 `type: "coverage"` 覆盖矩阵放到对应样本的 `card`。每个 `items` 元素保留 `id`、`point`、`action`、`selected` 以及已有的 `exclusion`、`stale_case`、`stale_evidence`、`case_id`、`case_ids`。卡片有分批信息时保留 `cursor`、`total_parts` 及 `analysis.status`。
+2. 参照[基线](examples/refund-before.json)和[当前输出](examples/refund-after.json)，在相同审核阶段各保存一份结果。把工作流生成的脱敏 `type: "coverage"` 覆盖矩阵放到对应样本的 `card`。每个 `items` 元素保留 `id`、`point`、`action`、`selected` 以及已有的 `exclusion`、`stale_case`、`stale_evidence`、`case_id`、`case_ids`。工作流卡片保留 `cursor`、`total_parts`、`analysis.status` 和每段的 `parts[].status`。状态须为 `completed`，已处理段数、总段数和分段列表长度一致。分段允许「已分析」或「未提取测试点」。进度字段缺失、仍有「待分析」或「资料缺失」时拒绝评分。手写样例可以省略全部分批字段。
 3. 逐点对照人工预期，在该次输出的 `rule_by_point` 中把每个测试点编号映射到一条固定规则。卡片的 `R01`、`T01` 等按提取顺序生成，跨轮次不能直接对齐。允许多点对应同一规则。与评测无关的非复用点显式填 `null`。所有复用建议都要有对应规则。复合点应先拆分，无法对齐的复用建议需补齐人工标注后再评。脚本不自动判断语义。
 4. 按第 3 节运行并保存 JSON 报告。编号只用字母、数字、点、下划线和短横线，以字母或数字开头，最长 80 位。脚本会输出脱敏编号和诊断码。提交前移除客户密钥、生产订单、个人信息和未脱敏的引文与候选正文。
 
 **如何理解遗漏？** 以本轮实际选择为准。规则只要有一个有效选中点就计一次。没有匹配点时 `points` 为空。其余按点列出排除（`excluded`）、待确认（`pending`）、未勾选（`unselected`）、失效（`stale`）或错误复用（`wrong_reuse`）。首次生成的复用建议默认未勾选，须人工确认才算纳入。此口径衡量设计范围，不代表测试执行结果。
 
 **为什么同一点既误复用又漏测？** 按卡片当前 `action` 逐点审核复用建议，未勾选或已排除的建议也纳入误复用率。若未关联用例（`missing_case`）、用例已失效（`stale_case`）或 `case_id` 与 `case_ids` 中任一编号不在允许清单（`unexpected_case`），本点计一次误复用。没有其他有效点时，该规则也记为遗漏。评测不回查用例修订、引文、成本或人工审批记录。
+
+**部分修复会被判为回归吗？** 同一条复用建议中有多个错误编号时，误复用率仍按一条错误建议统计。对比时，`new` 和 `resolved` 按样本和规则逐个核对 `unexpected_case` 的错误编号。同一编号出现在多个测试点时按出现次数比较。假设规则只允许用例 11，错误关联从 `[22, 33]` 减至 `[22]` 时，只有 33 列入已修复，22 仍在 `current.issues`。如果改为 `[22, 44]`，则 44 列入新增，退出 `1`。
 
 ## 5. 历史用例变体校验
 

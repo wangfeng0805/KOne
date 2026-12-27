@@ -1,6 +1,7 @@
 """按固定人工标注离线核对 coverage 卡。仅输出指标和脱敏编号，见 docs/qa/eval-set-guide.md。"""
 import argparse
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 import json
 from pathlib import Path
 import sys
@@ -66,6 +67,16 @@ class Card(BaseModel):
     cursor: int | None = Field(default=None, strict=True, ge=0)
     total_parts: int | None = Field(default=None, strict=True, ge=0)
     analysis: dict | None = None
+    parts: list[dict] | None = None
+
+    def complete(self) -> bool:
+        if self.model_fields_set.isdisjoint({"cursor", "total_parts", "analysis", "parts"}):
+            return True  # Handwritten examples have no batch metadata.
+        return (
+            self.analysis is not None and self.analysis.get("status") == "completed"
+            and self.parts is not None and len(self.parts) == self.total_parts == self.cursor
+            and all(part.get("status") in ("已分析", "未提取测试点") for part in self.parts)
+        )
 
 
 class Snapshot(BaseModel, extra="forbid"):
@@ -110,8 +121,8 @@ def score(labels: Labels, path: Path) -> dict:
     missed = p0_missed = total = p0 = wrong = proposed = 0
     for sample_id, rules in labels.items():
         card, links = snapshots[sample_id].card, snapshots[sample_id].rule_by_point
-        if card.cursor != card.total_parts or (card.analysis is not None and card.analysis.get("status") != "completed"):
-            raise ValueError(f"{sample_id} 矩阵尚未分析完成")
+        if not card.complete():
+            raise ValueError(f"{sample_id} 矩阵进度信息不完整或资料尚未分析完成")
         if len(links) != len(card.items) or set(links) != {p.id for p in card.items}:
             raise ValueError(f"{sample_id} 测试点编号必须唯一且逐一标注")
         covered = set()
@@ -150,17 +161,24 @@ def score(labels: Labels, path: Path) -> dict:
                 wrong_reuse=ratio(wrong, proposed), issues=issues)
 
 
+def comparison_issues(report: dict) -> Iterator[tuple[tuple, dict]]:
+    """Keep proposal-level scores, but compare each unexpected case independently."""
+    for issue in report["issues"]:
+        key = (issue["sample_id"], issue["rule_id"], issue["kind"], issue.get("reason"))
+        if issue.get("reason") == "unexpected_case":
+            for case_id in issue["case_ids"]:
+                yield (*key, case_id), dict(issue, case_ids=[case_id])
+        else:
+            yield (*key, tuple(issue.get("case_ids", []))), issue
+
+
 def added(current: dict, baseline: dict) -> list[dict]:
     """Compare failures with multiplicity, ignoring run-local point numbers."""
-    def key(issue: dict) -> tuple:
-        return (issue["sample_id"], issue["rule_id"], issue["kind"],
-                issue.get("reason"), tuple(issue.get("case_ids", [])))
-
-    prior = Counter(key(i) for i in baseline["issues"])
+    prior = Counter(key for key, _ in comparison_issues(baseline))
     changes = []
-    for issue in current["issues"]:
-        if prior[key(issue)]:
-            prior[key(issue)] -= 1
+    for key, issue in comparison_issues(current):
+        if prior[key]:
+            prior[key] -= 1
         else:
             changes.append(issue)
     return changes

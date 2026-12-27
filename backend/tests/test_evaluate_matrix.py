@@ -169,3 +169,49 @@ def test_same_number_of_reuse_errors_for_different_cases_is_a_regression(tmp_pat
     report = json.loads(result.stdout)
     assert report["new"][0]["case_ids"] == [22]
     assert report["resolved"][0]["case_ids"] == [33]
+
+
+@pytest.mark.parametrize(("before", "after", "new", "resolved"), [
+    ([[22, 33]], [[22]], [], [[33]]),
+    ([[22, 33]], [[22, 44]], [[44]], [[33]]),
+    ([[22], [33]], [[22, 33], [22]], [[22]], []),
+    ([[22, 33], [22]], [[22], [33]], [], [[22]]),
+])
+def test_unexpected_cases_compare_individual_occurrences_per_rule(tmp_path, before, after, new, resolved):
+    def output(groups):
+        items = [point(f"T{i}", action="复用", case_ids=ids) for i, ids in enumerate(groups)]
+        return {"a": sample(items, {item["id"]: "R" for item in items})}
+
+    result = run(tmp_path, {"a": {"R": LABEL}}, output(after), output(before))
+    report = json.loads(result.stdout)
+    assert report["delta"] == {"missed": 0, "p0_missed": 0, "wrong_reuse": 0}
+    assert report["baseline"]["wrong_reuse"]["count"] == len(before)
+    assert report["current"]["wrong_reuse"]["count"] == len(after)
+    assert [issue["case_ids"] for issue in report["new"]] == new
+    assert [issue["case_ids"] for issue in report["resolved"]] == resolved
+    assert result.returncode == int(bool(new))
+
+
+@pytest.mark.parametrize("progress", [
+    dict(parts=[{"status": "待分析"}]),
+    dict(cursor=1, total_parts=1),
+    dict(analysis={"status": "completed"}),
+    dict(parts=None),
+    dict(cursor=1, total_parts=1, analysis={"status": "completed"}),
+    dict(cursor=1, total_parts=1, analysis={"status": "completed"}, parts=[]),
+    dict(cursor=1, total_parts=1, analysis={"status": "completed"}, parts=[{"status": "待分析"}]),
+    dict(cursor=1, total_parts=1, analysis={"status": "completed"}, parts=[{"status": "资料缺失"}]),
+    dict(cursor=1, total_parts=1, analysis={"status": "completed"}, parts=[{}]),
+])
+def test_partial_batch_metadata_never_scores_as_complete(tmp_path, progress):
+    current = {"A": sample([point("T1")], {"T1": "R"}, **progress)}
+    result = run(tmp_path, {"A": {"R": LABEL}}, current)
+    assert result.returncode == 2 and "current" in result.stderr and not result.stdout
+
+
+def test_finished_part_without_points_still_counts_as_a_miss(tmp_path):
+    current = {"A": sample([], {}, cursor=1, total_parts=1, analysis={"status": "completed"},
+                            parts=[{"status": "未提取测试点"}])}
+    result = run(tmp_path, {"A": {"R": LABEL}}, current)
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["current"]["missed"]["rate"] == 1
