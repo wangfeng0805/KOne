@@ -21,18 +21,20 @@ window.HomeDesk = (() => {
     attach:'M21 10 11 20a6 6 0 0 1-8-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9',
     skill:'m10 3 2 6 6 2-6 2-2 6-2-6-6-2 6-2z M19 2v5m-2.5-2.5h5M19 15v6m-3-3h6',
     prompt:'M6 21V4q0-1 1-1h10q1 0 1 1v17l-6-4z',
+    collaboration:'M9 5H4a1 1 0 0 0-1 1v14h18V6a1 1 0 0 0-1-1h-5M9 3h6v4H9zM7 13l3 3 6-6',
     recent:'M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v5l3 2',
     add:'M12 5v14M5 12h14',send:'M5 19 19 5M7 5h12v12'
   };
   return {
-    props:['api','state','canQa','capabilities','jobs','loadJobs','submitText','confirmWrite'],
+    components:{DeskResult:window.WorkspaceAssistant.DeskResult},
+    props:['desk','api','state','canQa','capabilities','jobs','loadJobs','submitText','confirmWrite'],
     emits:['import','resume','cases'],
     setup(p,{emit,expose}){
       const h=p.state, picker=ref(null), box=ref(null), dragging=ref(false), active=ref(null), doc=ref(null);
       const result=ref(null), sending=ref(false), selected=reactive({}), consent=ref(false);
       const panel=ref(''), search=ref(''), items=ref([]), loading=ref(false), problem=ref(''), editing=ref(null);
-      const busy=computed(()=>h.busy||sending.value||h.optionsOpen);
-      const enabled=computed(()=>p.capabilities.length>0);
+      const busy=computed(()=>p.desk.busy||sending.value||h.optionsOpen);
+      const enabled=computed(()=>p.capabilities.length>0||p.desk.actions.length>0);
       const hasChoices=computed(()=>Object.values(selected).some(v=>v.trim()));
       const accept=computed(()=>'.pdf,.docx,.md,.txt'+(p.canQa?',.xlsx,.csv':''));
       let alive=true, serial=0, request;
@@ -46,7 +48,7 @@ window.HomeDesk = (() => {
         Object.keys(selected).forEach(k=>delete selected[k]);
       }
       function clear(){
-        detach(); active.value=null;
+        detach(); active.value=null; p.desk.reset();
         h.turns=[]; h.input=''; h.error=''; h.conversation=''; focus();
       }
       const entry='/api/home/items';
@@ -70,14 +72,14 @@ window.HomeDesk = (() => {
       }
       async function attach(files){
         dragging.value=false;
-        if(!enabled.value||busy.value||!files?.length)return;
+        if(!p.capabilities.length||busy.value||!files?.length)return;
         h.error='';
         if(files.length>1){h.error='请一次选择一份文件，以便逐份确认。';return;}
         const f=files[0];
         if(/\.(xlsx|csv)$/i.test(f.name))return sheet(f);
         if(!/\.(pdf|docx|md|txt)$/i.test(f.name)){h.error='请选择 '+accept.value+' 格式的文件。';return;}
         if(f.size>10485760){h.error='这份文档超过 10 MB，请拆分后上传。';return;}
-        detach(); h.conversation='';
+        detach(); h.conversation='';p.desk.clearScope();
         doc.value={file:f,kind:active.value?.target||'auto',answers:{},intent:''};
         await analyze();
       }
@@ -123,6 +125,7 @@ window.HomeDesk = (() => {
           if(!p.canQa){h.error='导入用例需要测试权限。';return}
           h.input=''; return sheet();
         }
+        if(!p.capabilities.length)return text && p.submitText();
         if(active.value && active.value.target!=='auto')return picker.value.click();
         if(/解析|上传|梳理|提取/.test(text) && !/如何|怎么|为什么|失败|报错|https?:|禅道|#\d/.test(text)){
           const target=/\bpro?d\b|产品需求文档/i.test(text)?'prd':/设计文档|技术设计/.test(text)?'design':/测试用例|用例文档/.test(text)?'cases':'';
@@ -220,6 +223,7 @@ window.HomeDesk = (() => {
         <article v-for="(turn,i) in h.turns" :key="i" :class="['hc-turn',turn.role]">
           <strong>{{turn.role==='user'?'你':turn.label||'产品数字员工'}}</strong>
           <p>{{turn.text}}</p><small v-for="s in turn.sources" :key="s.id">{{s.title}} </small>
+          <desk-result v-if="turn.result" :desk="desk" :result="turn.result"/>
           <span v-if="turn.archived" class="muted">历史摘要 · 如需继续分析，请重新上传原文件。</span>
           <button v-if="turn.imported && canQa" class="hc-link" @click="$emit('cases')">查看用例库 →</button>
         </article>
@@ -268,17 +272,23 @@ window.HomeDesk = (() => {
         </div>
         <el-input v-model="h.input" ref="box" @keydown.enter="$enter($event,submit)" enterkeyhint="send" @input="h.error=''"
            type="textarea" :autosize="{minRows:2,maxRows:8}" :disabled="busy"
-           :placeholder="doc?'继续追问这份文档，或选择上面的选项…':active?'可补充分析要求，也可以直接上传文件':canQa?'描述任务，或拖入用例表、PRD、设计文档…':'输入产品问题，或拖入 PRD、设计文档…'"/>
+           :placeholder="doc?'继续追问这份文档，或选择上面的选项…':active?'可补充分析要求，也可以直接上传文件':'查需求进度、发版风险、我的 Bug，或描述你想完成的工作…'"/>
         <div v-if="doc" class="hc-model"><label><input type="checkbox" v-model="consent" :disabled="busy">用模型深入分析</label>
           <span>{{consent?'本次追问会提交文档节选和确认项，按平台模式可能使用云端模型。':'默认在本机分析，历史只保留摘要。'}}</span>
         </div>
         <div class="ai-start-row">
           <div class="hc-tools" v-if="enabled">
+            <template v-if="capabilities.length">
             <button type="button" :disabled="busy" :title="'上传文件 · '+accept" @click="picker.click()">
               <svg viewBox="0 0 24 24"><path :d="icons.attach"/></svg>上传文件
             </button>
             <button v-for="(name,key) in panels" type="button" :disabled="busy" @click="open(key)">
               <svg viewBox="0 0 24 24"><path :d="icons[key]"/></svg>{{name}}
+            </button>
+            </template>
+            <button v-if="desk.collab.enabled" type="button" class="wc-entry" :disabled="busy" @click="desk.collab.show()">
+              <svg viewBox="0 0 24 24"><path :d="icons.collaboration"/></svg>任务协作
+              <strong v-if="desk.collab.s.unread" :aria-label="desk.collab.s.unread+' 条未读消息'">{{desk.collab.s.unread}}</strong>
             </button>
             <button v-if="h.turns.length||doc||active" type="button" :disabled="busy" @click="clear">
               <svg viewBox="0 0 24 24"><path :d="icons.add"/></svg>新对话
@@ -289,6 +299,12 @@ window.HomeDesk = (() => {
           </el-button>
         </div>
       </form>
+      <nav class="desk-start" v-if="desk.shortcuts.length && !doc && !active && !h.turns.length" aria-label="常用工作">
+        <button v-for="action in desk.shortcuts" type="button" :disabled="busy" :key="action.intent"
+          @click="desk.ask(action.label,action.intent)">{{action.label}}</button>
+      </nav>
+      <div class="desk-home-focus" v-if="desk.s.focus && !doc"><span>继续追问 · {{desk.s.focus}}</span>
+        <button type="button" class="desk-link" @click="desk.clearScope()" :disabled="busy">清除范围</button></div>
       <el-dialog :model-value="!!panel" :title="panels[panel]" width="min(94vw, 570px)" top="11vh" append-to-body
           class="hc-panel" @close="close" destroy-on-close :show-close="false" :close-on-click-modal="!editing">
         <template #header>

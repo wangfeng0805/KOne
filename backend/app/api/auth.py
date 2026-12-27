@@ -17,7 +17,9 @@ def _user_out(u: User, db=None) -> dict:
     info = {"id": u.id, "username": u.username, "display_name": u.display_name or u.username, "role": u.role}
     if db is not None:
         from ..ai_platform.model_settings import snapshot
+        from ..services.workspace_assistant import available, choices
         info.update(default_ai_mode=snapshot().mode, jobs=registry.roles(db,u), agents=registry.visible(db,u))
+        info["workspace_actions"] = choices(available(u, info["jobs"], info["agents"]))
     return info
 
 

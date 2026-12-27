@@ -5,12 +5,20 @@ window.DeliveryPatrol = {
   setup(props){
     const {computed,ref,watch,inject}=Vue
     const {inspect,decide}=inject('deliveryPatrol')
+    const notifyScope=inject('deliveryScope',()=>{})
+    function selectVersion(id){
+      selected.value=id
+      notifyScope(id)
+    }
     const team=computed(()=>props.d.patrol?.projects.find(x=>x.id===props.d.project.id))
     const levels=['受阻','关注','就绪']
     const versions=computed(()=>[...(team.value?.versions||[])].sort((a,b)=>levels.indexOf(a.level)-levels.indexOf(b.level)||a.date.localeCompare(b.date)))
     const selected=ref(0)
     watch(()=>props.focusId,id=>{selected.value=id},{immediate:true})
-    const current=computed(()=>versions.value.find(v=>v.id===selected.value)||versions.value[0])
+    const current=computed(()=>selected.value?versions.value.find(v=>v.id===selected.value):versions.value[0])
+    watch(current,(item,previous)=>{
+      if(props.page==='发布风险评估' && !item && previous)notifyScope()
+    })
     const findings=computed(()=>[...(team.value?.findings||[])].sort((a,b)=>{
       const rank=f=>f.key===props.focusId?0:f.token?1:f.status==='待决策'?2:3
       return rank(a)-rank(b)
@@ -35,7 +43,7 @@ window.DeliveryPatrol = {
       const ok=await decide({key:item.key,token:item.token,choice:defer?'明天提醒':choice.value,note:defer?'':note.value.trim()})
       if(ok)editor.value=null
     }
-    return {team,versions,selected,current,findings,pending,review,notices,rows,name,time,tone,inspect,editor,choice,note,edit,record}
+    return {team,versions,selected,selectVersion,current,findings,pending,review,notices,rows,name,time,tone,inspect,editor,choice,note,edit,record}
   },
   template:`
   <div v-if="!team" class="rd-panel rd-empty">暂无巡检结果，请刷新后重试。</div>
@@ -48,7 +56,8 @@ window.DeliveryPatrol = {
       </div>
       <p>受阻项需先处理，关注项供排期参考。就绪后仍由发版人核对并登记发布。</p>
       <div class="rd-bar">
-        <select v-if="current" aria-label="评估版本" :value="current.id" @change="selected=Number($event.target.value)">
+        <select v-if="versions.length" aria-label="评估版本" :value="current?.id||0" @change="selectVersion(Number($event.target.value))">
+          <option v-if="!current" disabled value="0">请选择版本</option>
           <option v-for="v in versions" :key="v.id" :value="v.id">{{v.level}} · {{v.title}}　{{v.date}}</option>
         </select>
         <button class="rd-link" @click="go('迭代与版本',current?.id||0)">前往迭代与版本 →</button>
@@ -80,6 +89,7 @@ window.DeliveryPatrol = {
         </div>
       </article>
     </section>
+    <div v-else-if="selected" class="rd-panel rd-empty">所选版本不在计划中，请重新选择或前往「迭代与版本」核对。</div>
     <div v-else class="rd-panel rd-empty">暂无计划中的版本。请在「迭代与版本」中安排发布。</div>
   </div>
   <div v-else class="rd-inspect">

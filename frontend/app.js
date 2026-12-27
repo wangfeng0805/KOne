@@ -171,6 +171,8 @@ const workbenchApp = createApp({
   components: {
     ModelModePicker,
     OperationGuide: window.OperationGuide,
+    DeskPanel: window.WorkspaceAssistant.DeskPanel,
+    CollaborationCenter: window.WorkspaceCollaboration.Center,
     DeliveryHub: window.DeliveryHub,
     CaseStepFiles: window.CaseStepFiles,
     CaseFileImage: window.CaseFileImage,
@@ -480,9 +482,14 @@ const workbenchApp = createApp({
       await nextTick();
     }
     async function submitAiHome(){
-      const text=aiHome.input.trim();if(!text || aiHome.busy || aiHome.optionsOpen || !aiCapabilities.value.length)return;
+      const text=aiHome.input.trim();
+      if(!text || aiHome.busy || aiHome.optionsOpen)return;
+      if(user.value.workspace_actions)return desk.ask(text);
+      // Compatibility for older authentication responses without the workspace manifest.
       const source=parseTestSource(text);
-      const target=dispatchEmployee(text,aiCapabilities.value,source);
+      return handoffHome(text,dispatchEmployee(text,aiCapabilities.value,source),source);
+    }
+    async function handoffHome(text,target,source){
       aiHome.error='';
       if(!target){
         aiHome.error='此任务需要测试身份，当前账号尚未开放此能力。';
@@ -3309,6 +3316,43 @@ const workbenchApp = createApp({
       if (cid) openCase(Number(cid));
     }
 
+    const deskPage=computed(()=>area.value==='delivery'?'delivery':area.value==='knowledge'?'prd':
+      area.value==='work' && inHub.value?'home':area.value==='work' && workspace.value==='reviews'?'review':'');
+    async function openAssistantView(item,action){
+      if(action==='new_prd' || item?.kind==='prd'){
+        if(!canQA.value && !user.value.jobs?.includes('PM'))return false;
+        if(canQA.value) switchWorkspace('knowledge');
+        else { libraryId.value=1;area.value='knowledge'; }
+        clearFeatureSelection();
+        knowledge.kind='document';
+        if(item)featureState.id=item.id;
+        else openCreateFeature();
+        return true;
+      }
+      if(action==='new_review' || item?.kind==='review'){
+        if(!canQA.value)return false;
+        openReviewsCenter();
+        await nextTick();
+        if(!reviewsViewRef.value)return false;
+        if(item)await reviewsViewRef.value.openReview(item.id);
+        else reviewsViewRef.value.openCreateReview();
+        return true;
+      }
+      if(!item?.project_id)return false;
+      area.value='delivery';
+      await nextTick();
+      return await deliveryRef.value?.openAssistantItem(item);
+    }
+    const desk=window.WorkspaceAssistant.useAssistant({
+      user,page:deskPage,home:aiHome,api,libraryId,parse:parseTestSource,
+      handoff:handoffHome,openView:openAssistantView,goHome
+    });
+    watch(()=>reviewsViewRef.value?.activeReview?.id,id=>{
+      if(deskPage.value==='review') desk.changeScope({kind:'review',id});
+    });
+    watch(()=>featureState.id,id=>{
+      if(deskPage.value==='prd') desk.changeScope({kind:'prd',id});
+    });
     onMounted(async () => {
       window.addEventListener('keydown', e => {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -3324,7 +3368,7 @@ const workbenchApp = createApp({
     });
 
     return {
-      filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
+      desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
       employees, employeeId, employee, employeeLocked, switchEmployee, addEmployee, renameEmployee, deleteEmployee,
       matrixLoading,exampleOpen,matrixExample:window.matrixExample,matrixMode,goHome,goJob,chooseKind,area, navigate, hub, control, inHub, enterQA, canQA, workspace, switchWorkspace, currentStory, canSupplement, showFilters, treeOpen, jobs, jobId, loadJobs, resumeJob, statusLabels, activeJob, rateJob, ratingPending, ratingComment, commentChanged, saveComment,
       ratingPhotos, ratingPicker, addPhotos, removePhoto, pastePhoto, hasReview,

@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .api import archive, case_reviews, deletions, features, platform, enterprise, bugs, operations, knowledge, auth, cases, catalog, chat, test_plans, zentao
-from .api import home_documents, home_shelf, delivery, delivery_delegate, export_templates, delegation, support, guide, traces, runtime_logs, memory
+from .api import collaboration, workspace_assistant, home_documents, home_shelf, delivery, delivery_delegate, export_templates, delegation, support, guide, traces, runtime_logs, memory
 from .ai_platform import dispatch, model_settings, tracing, gateway
 from .api.model_settings import router as model_router
 from .ai_platform.model_mode import MODES, use_mode
@@ -22,7 +22,7 @@ from .config import settings
 from .db import Base, SessionLocal, engine, ensure_schema
 from .models import Library
 from .services.auth import ensure_admin
-from .services import delivery_patrol
+from .services import delivery_patrol, collaboration as team_work
 from .services.cases import rebuild_index
 from .services import field_search
 from .services.modules import backfill_case_hierarchy, seed_default_tree
@@ -72,12 +72,14 @@ async def lifespan(_: FastAPI):
     await asyncio.to_thread(runtime_logs.cleanup)
     cleanup = asyncio.create_task(_trace_cleanup())
     inspection = asyncio.create_task(delivery_patrol.schedule())
+    handoffs = asyncio.create_task(team_work.schedule())
     try:
         yield
     finally:
         cleanup.cancel()
         inspection.cancel()
-        await asyncio.gather(cleanup, inspection, return_exceptions=True)
+        handoffs.cancel()
+        await asyncio.gather(cleanup, inspection, handoffs, return_exceptions=True)
 
 
 async def collect_model_calls(request: HTTPConnection):
@@ -104,6 +106,8 @@ app.include_router(model_router)
 app.include_router(guide.router)
 app.include_router(home_documents.router)
 app.include_router(home_shelf.router)
+app.include_router(workspace_assistant.router)
+app.include_router(collaboration.router)
 app.include_router(delivery.router)
 app.include_router(delivery_delegate.router)
 app.include_router(traces.router)

@@ -312,6 +312,15 @@ def dispatch(c):
     return row
 
 
+def apply_entry(c):
+    """Apply the same transition and derived statuses for both task entry points."""
+    result = act(c)
+    if c.op not in ('comment','dispatch_mark','dispatch_lane'):
+        from .delivery_work import recalculate
+        recalculate(c)
+    return result
+
+
 def act(c):
     if c.op in ('dispatch_lane','dispatch_mark'):
         return dispatch(c)

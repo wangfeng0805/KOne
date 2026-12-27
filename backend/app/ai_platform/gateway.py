@@ -69,7 +69,10 @@ def evidence(ids):
 _evidence = ContextVar("ai_evidence", default=())
 
 
-_GUIDE = Agent("系统操作指引", (), ("answer", "image"), True)
+_INTERNAL_AGENTS = {
+    "workspace": Agent("首页意图识别", (), ("intent",), True),
+    "guide": Agent("系统操作指引", (), ("answer", "image"), True),
+}
 MANAGED = object()
 
 
@@ -162,7 +165,7 @@ class CloudFailure(RuntimeError):
 def complete(client, key, *, citations=(), **kwargs):
     from ..services import llm
     agent, task = key.split(".")
-    spec = _GUIDE if agent == "guide" else AGENTS[agent]
+    spec = _INTERNAL_AGENTS.get(agent) or AGENTS[agent]
     if task not in spec.tasks or (spec.readonly and ("tools" in kwargs or "functions" in kwargs)):
         raise ValueError("Agent capability unavailable")
     version = "guide.v1" if agent == "guide" else ("vision.v1" if task == "vision" else prompt(key)[1])

@@ -68,6 +68,13 @@ def test_manual(client):
     assert "rd_project" in guide.BY_ID["rd_iteration"]["related"]
     assert {"rd_request", "rd_story", "rd_task", "rd_qa", "rd_release"} <= set(guide.BY_ID["rd_iteration"]["related"])
     assert "rd_project" in guide.BY_ID["roles"]["related"]
+    assert "desk_assistant" in guide.BY_ID["navigation"]["related"]
+    for entry in ("desk_assistant", "rd_task", "rd_risk"):
+        assert "collaboration" in guide.BY_ID[entry]["related"]
+    assert {"desk_assistant", "rd_task", "rd_qa", "rd_release"} <= set(guide.BY_ID["collaboration"]["related"])
+    assert "确认启动" in md.text and "确认催办" in md.text
+    assert {"routing", "rd_risk", "case_reviews", "prd_editor"} <= set(guide.BY_ID["desk_assistant"]["related"])
+    assert "单独输入数字或 # 加数字会按禅道研发需求处理" not in md.text
 
 
 def test_chapter_questions(client):
@@ -88,6 +95,38 @@ def test_chapter_questions(client):
     assert guide.direct_match("现行 PRD 版本冲突怎么办？请帮我覆盖 #123 的内容") is None
     for key, prompt, expected in [
         ("navigation", "输入框里怎么换行？按回车就发出去了", "Shift"),
+        ("roles", "从首页写 PRD 和组织用例评审分别需要什么权限？", "平台「测试」角色"),
+        ("routing", "首页只输入编号为什么还要选择？", "查研发进度"),
+        ("desk_assistant", "在首页怎么查需求进展和上线时间？", "目标发布日期"),
+        ("desk_assistant", "首页怎么写 PRD？", "新建 PRD"),
+        ("desk_assistant", "首页发版风险里的近一周怎么算？", "北京时间"),
+        ("desk_assistant", "怎么从首页组织用例评审？", "发起在线评审"),
+        ("desk_assistant", "首页查与我相关的 Bug 包括哪些？", "修复人"),
+        ("desk_assistant", "首页怎么查今天的待办？", "研发管理"),
+        ("desk_assistant", "怎么在首页评估指定版本能否上线？", "发布风险评估"),
+        ("desk_assistant", "打开业务页面后如何继续追问？", "新对话"),
+        ("collaboration", "怎么从研发需求或版本启动协作？", "确认启动"),
+        ("collaboration", "谁可以启动和停止任务协作？", "项目管理员"),
+        ("collaboration", "为什么协作预览里没有确认启动按钮？", "至少有一个可交接的步骤"),
+        ("collaboration", "任务协作为什么只能登记工时，不能提交结果？", "进行中"),
+        ("collaboration", "开发完成后会自动交给谁？", "产品验收"),
+        ("collaboration", "任务协作里没有执行人怎么办？", "补齐分工"),
+        ("collaboration", "任务协作会发飞书或邮件吗？", "只发站内消息"),
+        ("collaboration", "确认提交产品验收结果会发生什么？", "验收通过"),
+        ("collaboration", "协作任务标为暂不做还会催办吗？", "恢复跟进"),
+        ("collaboration", "如何查看任务协作的操作记录？", "协作动态"),
+        ("rd_dispatch", "任务标为「暂不做」后怎么恢复跟进？", "协作"),
+        ("collaboration", "怎么在任务协作里登记工时和提交结果？", "确认登记"),
+        ("collaboration", "任务协作会自动审批或发布吗？", "进入业务页"),
+        ("collaboration", "系统什么时候自动催办？", "北京时间"),
+        ("collaboration", "为什么今天不能再次催办？", "最多一次"),
+        ("collaboration", "需求和版本同时跟踪一个任务，会重复催办吗？", "同一项目"),
+        ("collaboration", "其他成员能看到我的任务协作消息吗？", "正文只有接收人可见"),
+        ("collaboration", "协作停止后如何重新启动？", "重新预览"),
+        ("collaboration", "任务协作的未读消息在哪里？", "标为已读"),
+        ("collaboration", "停止协作会撤销工时吗？", "保留"),
+        ("routing", "首页点用模型识别会发送哪些内容？", "问题"),
+        ("scene_models", "管理员在哪里设置首页意图识别模型？", "首页意图识别"),
         ("rd_directory", "关闭「纳入统计」会影响项目总数吗？", "项目总数和原单不变"),
         ("inline_images", "验收标准为空为什么暂停？", "资料范围"),
         ("selection", "为什么新增4却只勾选了1？", "全列表本次只勾选了 1 个测试点"),
@@ -277,6 +316,9 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
 
     queries = [
         ("如何查看常见问题？", "guide"),
+        ("如何开启跨角色协作？", "collaboration"),
+        ("协作任务如何提交结果？", "collaboration"),
+        ("逾期任务怎么自动催办？", "collaboration"),
         ("研发管理里怎么新建产品？", "rd_product"),
         ("我的产品在哪里？", "rd_product"),
         ("如何进入研发管理？", "rd_product"),
@@ -492,6 +534,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("AI 调用费用怎么算？", "ai_usage"),
         ("普通用户可以提意见吗？", "admin"),
         ("首页怎么区分禅道需求和 Bug", "routing"),
+        ("如何从首页查询发版风险？", "desk_assistant"),
         ("今日工作概览的数字是什么意思？", "queue"),
         ("为什么只有3个任务却有226项待澄清？", "work_counts"),
         ("待澄清和疑似规则冲突会重复吗？", "work_counts"),
@@ -817,6 +860,7 @@ def test_no_confident_answer_for_unknown_or_task_specific_questions():
               "帮我把 Figma 改成深色主题", "禅道 #1234 里的 Figma 为什么读取失败？",
               "帮我通过研发需求 #23 的技术评审", "替我把 SR #9 委派给小卡",
               "研发需求 #205 这轮评审用的是哪一版 PRD？",
+              "需求 #123 的协作任务交给谁了？", "帮我催办版本 V3.2 的研发任务",
               "按策略预选后如何自动发布到生产环境？"):
         assert guide.direct_match(q) is None
 

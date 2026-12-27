@@ -25,7 +25,7 @@
       </select>`
   }
   window.DeliveryHub={
-    props:['api','libraryId','prdAuthor','statusLabels'],emits:['plan','asset','open-job'],components:{
+    props:['api','libraryId','prdAuthor','statusLabels'],emits:['plan','asset','open-job','assistant-scope'],components:{
       DeliveryReviewMaterials:window.DeliveryReviewMaterials,DeliveryDelegate:window.DeliveryDelegate,
       DeliveryPatrol:window.DeliveryPatrol,DeliveryExecution:window.DeliveryExecution,DeliveryTrace:window.DeliveryTrace,
       DeliveryProjectFields:window.DeliveryProjectFields,DeliveryLinkedProjects:window.DeliveryLinkedProjects,
@@ -140,7 +140,23 @@
       let serial=0,timer
       const paused=()=>busy.value||switching.value||draft.value||productForm.value||
         Array.from(document.querySelectorAll('.rd-dialog')).some(el=>el.getClientRects().length)
-      async function load(id=atHome.value?0:project.value?.id||0,auto=false){
+      // Recheck authorization and identity on a fresh workspace snapshot. A card
+      // from an earlier answer cannot direct us to an arbitrary page or action.
+      function notifyScope(id=0){
+        const project_id=atHome.value?0:project.value?.id||0
+        const item=project_id && id && byId.value.get(id)
+        emit('assistant-scope',{project_id,kind:item?.kind||'',id:item?.id||0})
+      }
+      const assistantRecord=ref(0)
+      Vue.provide('deliveryScope',notifyScope)
+      Vue.provide('deliveryAssistantRecord',assistantRecord)
+      async function openAssistantItem(item){
+        const {project_id,id,kind}=item||{}
+        if(typeof kind!=='string'||!Object.hasOwn(routes,kind)||![project_id,id].every(n=>Number.isSafeInteger(n)&&n>0))return false
+        if(paused()||detail.value||todo.value)return false
+        return selectProject(project_id,routes[kind],id,'',kind)
+      }
+      async function load(id=atHome.value?0:project.value?.id||0,auto=false,expected=null){
         if(auto&&(document.hidden||paused()))return false
         const n=++serial
         try {
@@ -148,12 +164,15 @@
           const data=await props.api('/api/delivery?'+query,{quiet:true})
           if(n!==serial||(auto&&paused()))return false
           if(id&&Number(id)!==data.project?.id)throw Error('该工作区暂不可用，请刷新后重试')
+          if(expected && !data[expected.kind]?.some(r=>r.id===expected.id)){
+            throw Error('这条记录已变更或不在当前工作区，请重新查询')
+          }
           if(data.project?.id!==project.value?.id){detail.value=0;todo.value=false}
           d.value=data;error.value='';updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})
           return true
         } catch(e){
           if(n!==serial)return false
-          if(e.status===403){d.value=null;draft.value=null;productForm.value=null;detail.value=0;todo.value=false;atHome.value=true}
+          if(e.status===403){d.value=null;draft.value=null;productForm.value=null;detail.value=0;todo.value=false;atHome.value=true;notifyScope()}
           error.value=e.message
           return false
         }
@@ -204,18 +223,20 @@
       }
       const inspect=()=>patrolAction()
       Vue.provide('deliveryPatrol',{inspect,decide:patrolAction})
-      function go(target,id=0){
+      function go(target,id=0,fromAssistant=false){
         if(target==='测试计划'){emit('plan',id,d.value.plans.find(x=>x.id===id)?.library_id);return}
         if(target==='产品知识库'||target==='测试用例库'){emit('asset',target,project.value);return}
         if(isProduct.value&&target==='项目设置')target='产品团队'
         if(isProduct.value&&target==='研发健康度')target='产品概览'
         page.value=target;focusId.value=target==='产品路线图'?-1:id
         detail.value=0;todo.value=false;draft.value=null;productForm.value=null
+        assistantRecord.value=fromAssistant?id:0
+        if(!fromAssistant)notifyScope(id)
         nextTick(()=>pane.value?.scrollTo(0,0))
       }
       function open(id){
         if(typeof id==='string'&&id.includes(':'))return go('数字员工巡检',id)
-        comment.value='';todo.value=false;detail.value=id}
+        comment.value='';todo.value=false;detail.value=id;notifyScope(id)}
       async function reply(){
         if(comment.value.trim()&&await act({op:'comment',id:detail.value,note:comment.value.trim()}))comment.value=''
       }
@@ -270,19 +291,30 @@
         await nextTick()
         work.value?.begin(action)
       }
-      async function selectProject(id,target='',focus=0,action=''){
-        if(busy.value||switching.value)return
+      async function selectProject(id,target='',focus=0,action='',kind=''){
+        if(busy.value||switching.value)return false
         switching.value=true
         try{
-          if(!await load(id))return
+          if(!await load(id,false,kind?{kind,id:focus}:null))return false
           // Follow the selected workspace when switching between the two card lists.
           // Preserve the source tab when returning to a board, release or team list.
           if (tab.value==='我的产品'||tab.value==='项目交付') {
             tab.value=isProduct.value?'我的产品':'项目交付'
           }
           atHome.value=false
-          if(action)await shortcut(action)
+          if(kind){
+            // Only planned versions have a risk view. Released versions stay
+            // addressable in the version list, never default to another release.
+            if(kind==='versions'&&d.value.patrol?.projects.find(p=>p.id===id)?.versions.some(v=>v.id===focus)){
+              target='发布风险评估'
+            }
+            reset.value++
+            go(target,focus,true)
+            await nextTick()
+            if(target==='迭代与版本')pane.value?.querySelector('.rdw-target')?.scrollIntoView({block:'nearest'})
+          }else if(action)await shortcut(action)
           else go(target||(isProduct.value?'产品概览':'研发健康度'),focus)
+          return true
         }finally{switching.value=false}
       }
       function refreshVisible(){if(!document.hidden)load(undefined,true)}
@@ -295,7 +327,7 @@
         clearInterval(timer);serial++
       })
       return {reset,inspect,d,error,busy,updated,page,focusId,pane,groups,project,manager,screen,go,open,act,load,
-        configure,selectProject,draft,editing,person,config,directory,candidates,mods,saveProject,
+        configure,selectProject,openAssistantItem,draft,editing,person,config,directory,candidates,mods,saveProject,
         routes,labels,personName,stamp,detail,chosen,reviewed,links,fields,history,todos,todo,comment,reply,
         stateOf,options,others,atHome,tab,work,home,switching,productForm,catalog,newProduct,saveProduct,shortcut,
         isProduct,summary,linked,productId,menus,

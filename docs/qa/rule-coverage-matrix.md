@@ -19,6 +19,16 @@
 | `R-WS-10` 文档模型分析 | `test_home_documents.py` | — | `KONE-REG-106` | 仅在获准环境用脱敏文档实测模型、费用与引用质量 |
 | `R-WS-11` 常用提问与个人技能 | `test_home_shelf.py`、`test_home_documents.py` | `home-files.cjs` | `KONE-REG-108` | 切换浏览器后核对同一账号的收藏与技能 |
 | `R-WS-12` 历史与权限 | `test_home_shelf.py`、`test_workbench_roles.py` | `home-files.cjs` | `KONE-REG-109` | 实际岗位变更后复核测试任务和知识权限 |
+| `R-WS-13` 首页分流、消歧和模型建议 | `test_workspace_assistant.py` | `workspace-assistant.cjs` | `KONE-REG-116`、`KONE-REG-117` | 真实模型建议的准确性及费用需按当前模式另测 |
+| `R-WS-14` 进度、发版、缺陷和待办 | `test_desk_delivery.py`、`test_workspace_assistant.py` | `desk-delivery.cjs`、`workspace-assistant.cjs` | `KONE-REG-118`、`KONE-REG-119`、`KONE-REG-120`、`KONE-REG-121`、`KONE-REG-122` | 对照同一批隔离数据核实日期边界和跳转对象 |
+| `R-WS-15` 新建 PRD 与组织用例评审 | `test_workspace_assistant.py` | `workspace-assistant.cjs` | `KONE-REG-123` | 分别用产品和测试账号核对目标表单和取消行为 |
+| `R-WS-16` 追问与权限 | `test_workspace_assistant.py`、`test_desk_delivery.py` | `workspace-assistant.cjs`、`desk-delivery.cjs`、`desk-context.cjs` | `KONE-REG-124` | 复核多窗口撤权后的后续查询 |
+| `R-WS-17` 预览与启动 | `test_collaboration.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-125`、`KONE-REG-126` | 核对自然语言入口、取消、两窗口同时发起和停止后旧预览失效 |
+| `R-WS-18` 权限与接续 | `test_collaboration.py` | `workspace-collaboration.cjs` | `KONE-REG-127` | 切换成员权限、撤出团队，复核原发起人权限 |
+| `R-WS-19` 跨角色交接 | `test_collaboration_rules.py`、`test_collaboration.py` | `collaboration-live.cjs` | `KONE-REG-128`、`KONE-REG-129`、`KONE-REG-136` | 设计确认、迭代 Bug、测试计划和发布条件 |
+| `R-WS-20` 任务执行 | `test_collaboration.py`、`test_collaboration_rules.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-130`、`KONE-REG-131` | 真实业务页回读，核对越权、旧版本和重复提交 |
+| `R-WS-21` 站内消息和催办 | `test_collaboration.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-132`、`KONE-REG-133`、`KONE-REG-134` | 团队动态摘要与个人消息权限，同项目跨协作手动和定时催办去重、跨日和重启 |
+| `R-WS-22` 协作结束 | `test_collaboration.py`、`test_collaboration_rules.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-135` | 停止与自动完成均不回滚业务、不再催办 |
 
 ## 02 · 用例资产管理、检索与交付（`R-CASE-*`）
 
@@ -104,7 +114,7 @@
 | PRD 规则 | 后端自动化（`backend/tests/`） | 浏览器自动化（`backend/tests/`） | L2 回归用例 | 真实联调 / 覆盖缺口 |
 |---|---|---|---|---|
 | `R-GOV-01` 三模推理与本地强制锁 | `test_model_modes.py`, `test_mode_dispatch.py`, `test_mode_embedding.py` | `model-modes.cjs` | `KONE-REG-28` | 真实本机 Ollama `qwen3.8:27b` 队列并发等待与超时实测 |
-| `R-GOV-02` 11 场景路由与降级 | `test_model_settings.py`, `test_cloud_retry.py` | `model-settings.cjs` | `KONE-REG-28` | 独立云端视觉模型（`VISION_API_KEY`）真实联调未测 |
+| `R-GOV-02` 场景路由与降级 | `test_model_settings.py`, `test_cloud_retry.py`, `test_workspace_assistant.py` | `model-settings.cjs` | `KONE-REG-28`、`KONE-REG-117` | 独立云端视觉模型（`VISION_API_KEY`）真实联调未测 |
 | `R-GOV-03` Fernet 密钥加密与 HTTPS | `test_model_settings.py` | `model-settings.cjs` | `KONE-REG-29` | 反向代理 HTTPS 环境下密钥修改与备份恢复演练 |
 | `R-GOV-04` 调用计量与计费日历 | `test_model_billing.py`, `test_platform.py`, `test_runtime_logs.py` | `model-metrics.cjs` | `KONE-REG-29` | 真实 DeepSeek 账单与估算费用抽样核对 |
 | `R-GOV-05` AI 执行追踪（仅管理员） | `test_execution_trace.py`, `test_trace_feedback.py` | `execution-trace.cjs`, `trace-feedback.cjs` | `KONE-REG-30` | 无显著缺口 |
@@ -149,7 +159,7 @@
 | `R-RD-19` 名单比对 | `test_delivery_directory.py` | `delivery-guide.cjs`, `delivery.cjs` | `KONE-REG-53` | 名单建议、隔离和账号权限 |
 | `R-RD-20` 共享需求 | `test_delivery_intake.py` | `delivery-work.cjs`, `delivery-guide.cjs` | `KONE-REG-54` | 多条用户需求复用研发需求及发布进度 |
 | `R-RD-21` 岗位拆分 | `test_delivery_directory.py` | `delivery-dispatch.cjs`, `delivery-reports.cjs` | `KONE-REG-55` | 缺岗、自动识别与普通成员去重 |
-| `R-RD-22` 分流标记 | `test_delivery_directory.py` | `delivery-dispatch.cjs` | `KONE-REG-56` | 可逆标记与历史状态保护 |
+| `R-RD-22` 分流标记 | `test_delivery_directory.py`、`test_collaboration_rules.py` | `delivery-dispatch.cjs` | `KONE-REG-56`、`KONE-REG-136` | 分流标记可恢复，协作暂停跟进时仍保留验收条件 |
 | `R-RD-23` 迭代澄清 | `test_delivery_bugs.py` | `delivery-bugs.cjs` | `KONE-REG-57` | 产品确认、原修复人和独立回归 |
 | `R-RD-24` 质量分析 | `test_delivery_bugs.py` | `delivery-bugs.cjs` | `KONE-REG-58` | 首次修复耗时、数据核对和导出范围 |
 | `R-RD-25` 容量与月度贡献 | `test_delivery_directory.py` | `delivery-reports.cjs` | `KONE-REG-59` | 容量阈值、按月去重和导出 |

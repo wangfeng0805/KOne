@@ -27,6 +27,29 @@ CHROMIUM_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrom
 node backend/tests/p0-workbench.cjs
 ```
 
+## 多角色首页与侧栏追问
+
+`KONE-REG-116` 至 `KONE-REG-124` 对应 `R-WS-13` 至 `R-WS-16`。准备两个隔离团队、一个跨团队成员和不同岗位账号，按回归库的前置条件核对意图选择、七类业务入口、追问范围与撤权。测试时使用模拟模型响应，不发送真实业务资料。
+
+从仓库根目录执行。已安装 Playwright 的 Chromium 时可直接运行，使用本机 Chrome 时按上例设置 `CHROMIUM_EXECUTABLE`。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_workspace_assistant.py tests/test_desk_delivery.py)
+node backend/tests/desk-context.cjs
+node backend/tests/desk-delivery.cjs
+env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/workspace-assistant.cjs
+```
+
+## 跨角色任务协作
+
+`KONE-REG-125` 至 `KONE-REG-136` 对应 `R-WS-17` 至 `R-WS-22` 和 `R-RD-22`。隔离库内准备两支团队、开发与 UI 并行任务、独立的产品和测试账号、待复测的迭代 Bug、已排期和未排期事项。同时跟踪同一项目的需求和版本，核对相同步骤与执行人的每日催办上限、团队动态摘要和个人消息权限。对照研发管理记录确认成功提交只生效一次，协作停止后旧预览不能再次启动。使用测试时钟覆盖北京时间 9 点前后、跨日和重复检查，不改系统时间，不向真实同事发消息。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_collaboration.py tests/test_collaboration_rules.py)
+node backend/tests/workspace-collaboration.cjs
+env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/collaboration-live.cjs
+```
+
 ## Figma 读取与快照回归
 
 先在独立测试库执行 `test_figma.py`、`test_figma_archive.py` 和操作指引专项。浏览器回归从仓库根目录运行 `node backend/tests/prd-figma.cjs` 和 `node backend/tests/figma-archive.cjs`。这些检查使用模拟数据。

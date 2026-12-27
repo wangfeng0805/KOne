@@ -81,7 +81,7 @@
           <label><input type="checkbox" v-model="later">显示暂不做</label>
           <label><input type="checkbox" v-model="hidden">显示不再跟</label>
         </div>
-        <p class="rd-muted">{{overview?'集中查看未拆用户需求、未结工单、待排期或漏拆的研发需求、负责人持有的任务和待分流问题。':'按后端、前端B、前端C和测试检查拆分，UI 和产品验收单独展示。任务仍在负责人名下时计入待指派。'}} 分流标记只影响这两页，原单和工时保持不变。</p>
+        <p class="rd-muted">{{overview?'集中查看未拆用户需求、未结工单、待排期或漏拆的研发需求、负责人持有的任务和待分流问题。':'按后端、前端B、前端C和测试检查拆分，UI 和产品验收单独展示。任务仍在负责人名下时计入待指派。'}} 标记「暂不做」或「不再跟」也会暂停该项的协作交接和催办，原单和工时保持不变。</p>
         <div class="rd-bar">
           <button v-if="overview" class="rd-btn" :class="{primary:!bucket}" @click="bucket=''">全部 {{rows.length}}</button>
           <button v-for="[k,n] in counts" :key="k" class="rd-btn" :class="{primary:bucket===k}" @click="bucket=k">{{labels[k]}} {{n}}</button>

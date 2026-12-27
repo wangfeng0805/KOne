@@ -9,7 +9,7 @@ from ..db import get_db
 from ..models import User
 from ..services.auth import current_user
 from ..services import delivery as rd, delivery_patrol as patrol
-from ..services import delivery_review
+from ..services import delivery_review, collaboration
 from ..services.audit import record
 from ..services.delivery_products import case_module, create_product, portfolio
 
@@ -114,10 +114,7 @@ def command(body:dict,db:Session=Depends(get_db),user:User=Depends(current_user)
         elif c.op == 'member_update':
             result = rd.update_member(c, project)
         else:
-            result = rd.act(c)
-            if c.op not in ('comment','dispatch_mark','dispatch_lane'):
-                from ..services.delivery_work import recalculate
-                recalculate(c)
+            result = rd.apply_entry(c)
         record(db,user.username,'研发管理',f"{project.id}/{result['id']}", c.op)
         revision, project_id = project.revision, project.id
         if result.get("tracking_plan_id"):
@@ -127,6 +124,8 @@ def command(body:dict,db:Session=Depends(get_db),user:User=Depends(current_user)
             delivery_review.show_materials(db, user, c.p, [result])
         if c.op not in ('comment','dispatch_mark','dispatch_lane'):
             patrol.refresh_decided(db, project)
+        if c.op != 'comment':
+            collaboration.sync_project(db, project)
         db.commit()
         return dict(record=result,revision=revision,project_id=project_id)
     except (StaleDataError,IntegrityError) as exc:

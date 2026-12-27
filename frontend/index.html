@@ -34,7 +34,7 @@
     </el-card>
   </div>
 
-  <el-container v-else class="layout">
+  <el-container v-else class="layout" :class="{'desk-docked':desk.s.visible && !desk.s.collapsed}">
     <case-file-viewer ref="fileViewer" :token="token"></case-file-viewer>
     <el-header class="topbar">
       <div class="brand"><span class="brand-badge">K</span><span>KASI ONE<span class="brand-subtitle"> · <strong>AI NATIVE</strong> WORKSPACE</span></span></div>
@@ -73,7 +73,9 @@
         </el-dropdown-menu></template>
       </el-dropdown>
     </el-header>
-    <delivery-hub v-if="area==='delivery'" :key="'rd'+user.id" ref="deliveryRef" :status-labels="statusLabels" @open-job="openDeliveryJob" :api="api" :library-id="libraryId" :prd-author="user.jobs?.includes('PM')" @asset="jumpToProductAsset" @plan="jumpToPlan"></delivery-hub>
+    <collaboration-center v-if="desk.collab.enabled" :ctrl="desk.collab"></collaboration-center>
+    <desk-panel v-if="desk.s.visible" :desk="desk"></desk-panel>
+    <delivery-hub @assistant-scope="desk.changeScope" v-if="area==='delivery'" :key="'rd'+user.id" ref="deliveryRef" :status-labels="statusLabels" @open-job="openDeliveryJob" :api="api" :library-id="libraryId" :prd-author="user.jobs?.includes('PM')" @asset="jumpToProductAsset" @plan="jumpToPlan"></delivery-hub>
     <operation-guide v-if="guideOpen" :job-id="canQA && !inHub && area==='work' && workspace==='analysis' ? jobId : ''" :api="api" :mode="modelMode" :show-mode="user.role==='admin'" @close="guideOpen=false"></operation-guide>
     <support-center v-if="supportSection" :key="user.id" :api="api" :initial="supportSection"
         :jobs="supportJobs" :current-job-id="area==='work' && !inHub && workspace==='analysis' ? jobId : null"
@@ -81,7 +83,7 @@
     <user-memory-drawer v-if="memoryOpen" :key="'mem'+user.id" :api="api" @close="memoryOpen=false"></user-memory-drawer>
 
     <xiaoka-launcher v-if="canQA" :key="user.id ?? user.username" :account="user.id ?? user.username"
-        v-show="area!=='work' || inHub || workspace!=='analysis' || matrixMode"
+        v-show="!desk.s.visible && (area!=='work' || inHub || workspace!=='analysis' || matrixMode)"
         :class="{'above-pager':area==='work' && !inHub && workspace==='cases',
                  'above-composer':area==='work' && !inHub && matrixMode}"
         @open="enterQA('analysis')"></xiaoka-launcher>
@@ -93,11 +95,11 @@
         <h1>今天，你想完成什么？</h1>
         <p class="muted">直接描述目标，我会在你的权限范围内协助处理。</p>
       </div>
-      <home-desk ref="homeDesk" :key="user.id" :api="api" :state="aiHome" :can-qa="canQA" :capabilities="aiCapabilities"
+      <home-desk ref="homeDesk" :desk="desk" :key="user.id" :api="api" :state="aiHome" :can-qa="canQA" :capabilities="aiCapabilities"
         :jobs="jobs" :load-jobs="loadJobs" :submit-text="submitAiHome" :confirm-write="confirmWrite"
         @import="openImport" @resume="openReportTask" @cases="enterQA('cases')"></home-desk>
       <el-alert v-if="aiHome.error && !aiHome.optionsOpen" :title="aiHome.error" type="error"/>
-      <p v-if="!aiCapabilities.length">当前角色尚无已开放的对话能力，请联系管理员。</p>
+      <p v-if="!aiCapabilities.length && !desk.actions.length">当前角色尚无已开放的对话能力，请联系管理员。</p>
       <div class="ai-native-shortcuts"><el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button><el-button @click="navigate('links')">需求池</el-button><el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button><el-button v-if="canQA" @click="enterQA('plans')">测试计划</el-button><el-button v-if="canQA" @click="enterQA('reviews')">用例评审</el-button><el-button v-if="canQA" @click="enterQA('matrix')">测试点覆盖矩阵</el-button><el-button @click="navigate('knowledge')">知识库</el-button></div>
       <work-report @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" :patrol-only="!aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </main>
@@ -1892,6 +1894,10 @@
 <script src="/static/delivery.js"></script>
 <link rel="stylesheet" href="/static/smart-import.css">
 <link rel="stylesheet" href="/static/home-desk.css">
+<link rel="stylesheet" href="/static/workspace-assistant.css">
+<link rel="stylesheet" href="/static/workspace-collaboration.css">
+<script src="/static/workspace-collaboration.js"></script>
+<script src="/static/workspace-assistant.js"></script>
 <script src="/static/home-desk.js"></script>
 <script src="/static/smart-import.js"></script>
 <script src="/static/app.js"></script>

@@ -450,7 +450,7 @@
         loadStaleCases(1);
       });
 
-      expose({ reloadActive, openReview, openCreateReview, switchTab, loadStaleCases });
+      expose({ activeReview, reloadActive, openReview, openCreateReview, switchTab, loadStaleCases });
 
       return {
         tab,

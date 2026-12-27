@@ -4,6 +4,8 @@ window.DeliveryBugs = {
   props: ['d','act','open','go','page','busy','focusId'],
   setup(p) {
     const {computed, ref, reactive, watch} = Vue
+    const notifyScope = Vue.inject('deliveryScope',()=>{})
+    const assistantRecord = Vue.inject('deliveryAssistantRecord',null)
     const categories = ['线上生产','非生产','迭代']
     const kinds = ['其他','代码错误','设计缺陷','界面优化','性能问题','配置问题','兼容性问题']
     const developer = ['前端B','前端C','后端']
@@ -333,6 +335,7 @@ window.DeliveryBugs = {
       visible.value = true
     }
     function inspect(b, ask = false) {
+      notifyScope(b.id)
       selected.value = b.id
       current.value = {...b}
       conflict.value = ''
@@ -349,10 +352,14 @@ window.DeliveryBugs = {
       if (id < 0) create(-id)
       if (id > 0) {
         const b = p.d.bugs.find(b => b.id === id)
-        if (b) inspect(b)
+        // A desk lookup should keep chat available, without opening an edit dialog.
+        if (b && assistantRecord?.value !== id) inspect(b)
         else filters.focus = id
       }
     }, {immediate:true})
+    watch(()=>filters.focus, (id,previous)=>{
+      if(!id && previous && p.focusId===previous) notifyScope()
+    })
     const stale = computed(() => !!selected.value &&
       JSON.stringify(current.value) !== JSON.stringify(p.d.bugs.find(b => b.id === selected.value)))
     async function submit() {

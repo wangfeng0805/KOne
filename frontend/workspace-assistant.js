@@ -1,0 +1,199 @@
+// Conversation state is bound to one signed-in page. Never execute a route or HTML from a reply.
+window.WorkspaceAssistant = (() => {
+  const {reactive, watch, nextTick, computed} = Vue;
+  const byKind = {bugs:'bugs', stories:'progress', requests:'progress', tasks:'today',
+    tickets:'today', iterations:'today', versions:'readiness', prd:'prd', review:'review'};
+  const names = {bugs:'缺陷', stories:'研发需求', requests:'用户需求', tasks:'任务',
+    tickets:'工单', iterations:'迭代', versions:'版本', prd:'PRD', review:'评审单'};
+  function scopeFor(item) {
+    const {kind,id,project_id} = item || {};
+    if (!id && (kind==='review' || kind==='prd')) return {intent:byKind[kind]};
+    if (!Object.hasOwn(byKind,kind) || !id) return project_id ? {project_id} : {};
+    return {intent:byKind[kind], kind, id, ...(project_id ? {project_id} : {})};
+  }
+
+  function useAssistant({user, page, home, api, libraryId, parse, handoff, openView, goHome}) {
+    let generation = 0;
+    const s = reactive({visible:false, collapsed:false, input:'', context:{}, focus:'', navigating:false});
+    const actions = computed(()=>user.value?.workspace_actions || []);
+    const shortcuts = computed(()=>actions.value.filter(a=>!['product','test','collaboration'].includes(a.intent)));
+    const collab=window.WorkspaceCollaboration.useCollaboration({user,api,openItem:item=>open({},item)});
+    function reset(){
+      generation++;
+      Object.assign(s,{visible:false,collapsed:false,context:{},input:'',focus:'',navigating:false});
+      home.busy=false;
+    }
+    watch(user,reset,{flush:'sync'});
+    watch(libraryId,()=>{s.context={};s.focus='';s.visible=false;});
+    watch(page,where=>{
+      if (s.navigating || !s.visible) return;
+      if (where==='home') s.visible=false;
+      else reset();
+    });
+    function changeScope(item){
+      if (!s.visible || s.navigating) return;
+      s.context=scopeFor(item);
+      s.focus=item.id ? names[item.kind]+' #'+item.id : item.project_id?'当前项目':'';
+      if (!item.project_id && !item.id && page.value==='delivery') s.visible=false;
+    }
+    function showPanel() {
+      s.collapsed=false;
+      s.visible=true;
+    }
+    function scroll(){
+      nextTick(()=>{
+        const body=document.querySelector('.desk-scroll');
+        if(body) body.scrollTop=body.scrollHeight;
+        else document.querySelector('.ai-native-home .hc-turn:last-child')?.scrollIntoView({block:'nearest'});
+      });
+    }
+    async function open(result,item=null,action=''){
+      if (s.navigating || home.busy) return;
+      if (result.library!==libraryId.value && (item?.kind==='prd'||item?.kind==='review'||action)) {
+        home.error='资料库已切换，请在当前库重新提问。';return;
+      }
+      const version=generation;
+      home.error='';s.navigating=true;
+      try {
+        const ok=await openView(item,action);
+        if (version!==generation) return;
+        if (!ok) {
+          home.error='暂时无法定位该记录，请检查页面上未完成的操作、访问权限或重新查询。';
+          if(page.value!=='home')showPanel();
+          return;
+        }
+        s.context=item ? scopeFor(item) : {intent:result.intent};
+        s.focus=item ? names[item.kind]+' #'+item.id+' · '+item.title : action==='new_prd'?'新建 PRD':'发起在线评审';
+        showPanel();scroll();
+      } catch(e) {
+        if (version===generation) {
+          home.error=e.message;
+          if(page.value!=='home')showPanel();
+        }
+      } finally {if (version===generation) s.navigating=false;}
+    }
+    async function ask(text,choice='',model=false){
+      text=text.trim();
+      if (!text || home.busy || s.navigating || home.optionsOpen) return;
+      if (text.length>4000) { home.error='问题请控制在 4000 字以内。';return; }
+      const seq=generation, origin=page.value, scope=s.context, library=libraryId.value;
+      const source=parse(text);
+      home.busy=true;home.error='';
+      try {
+        const data=await api('/api/home/assistant',{method:'POST',quiet:true,json:{
+          question:text, library_id:library, choice, context:choice?{}:scope,
+          source_kind:source?.kind||'', use_model:model
+        }});
+        if (generation!==seq || page.value!==origin || library!==libraryId.value || scope!==s.context) return;
+        if (data.mode==='handoff') {
+          if (s.visible) goHome();
+          s.context={};s.focus='';s.input='';s.visible=false;
+          home.busy=false;
+          if(choice==='product' && /^#?\s*\d+$/.test(text)) {
+            text='查询与需求 '+text+' 相关的产品规则，并列出文档依据。';
+          }
+          home.input=text;
+          if(data.intent==='test' || choice) home.conversation='';
+          await handoff(text,data.intent==='test'?'kasiqa':'product',source);
+          scroll();return;
+        }
+        home.conversation='';
+        if (s.visible) s.input=''; else home.input='';
+        const result={...data,question:text,library};
+        home.turns.push({role:'user',text},{role:'assistant',label:data.label,text:data.answer,result});
+        if (data.context) {
+          s.context=data.context;
+          const selected=data.items?.find(i=>i.id===data.context.id && i.kind===data.context.kind);
+          s.focus=selected ? names[selected.kind]+' #'+selected.id+' · '+selected.title : '';
+        }
+        home.busy=false;
+        scroll();
+        if (data.action==='collaboration') await collab.show();
+        else if (data.action) await open(result,null,data.action);
+      } catch(e) {
+        if(generation===seq) home.error=e.message || '未能读取工作数据，请重试。';
+      } finally {
+        if(generation===seq) home.busy=false;
+      }
+    }
+    return reactive({s,home,actions,shortcuts,collab,ask,open,reset,changeScope,goHome,
+      clearScope(){s.context={};s.focus='';home.error='';},
+      clear(){reset();home.turns=[];home.conversation='';home.input='';home.error='';goHome();},
+      get busy(){return home.busy || s.navigating;}});
+  }
+
+  const DeskResult = {
+    props:['result','desk'],
+    setup(props){
+      const limit=Vue.ref(4);
+      const canPreview=item=>props.desk.collab.enabled && item.project_id && ['stories','versions'].includes(item.kind);
+      return {names,limit,canPreview};
+    },
+    template:`
+      <div class="desk-result" :data-intent="result.intent">
+        <small class="desk-badge">{{result.mode==='model'?'模型建议 · 请确认':result.mode==='rule'?'请选择用途':'业务数据直答 · 未调用模型'}}</small>
+        <div v-if="result.action==='collaboration' && desk.collab.enabled" class="desk-links">
+          <button type="button" :disabled="desk.busy" @click="desk.collab.show()">打开任务协作</button>
+        </div>
+        <div v-if="result.choices" class="desk-links">
+          <button type="button" class="desk-choice" v-for="c in result.choices" :key="c.intent" :disabled="desk.busy"
+            @click="desk.ask(result.question,c.intent)">{{c.label}}</button>
+        </div>
+        <div v-if="result.can_classify" class="desk-suggest">
+          <button type="button" class="desk-link" :disabled="desk.busy" @click="desk.ask(result.question,'',true)">用模型识别</button>
+          仅提交本条问题，按当前模式可能发送到云端。
+        </div>
+        <div v-if="result.items?.length" class="desk-rows">
+          <div v-for="item in result.items.slice(0,limit)" :key="item.kind+':'+item.id"
+            :class="canPreview(item)?'wc-target':'desk-row'">
+            <button type="button" class="desk-item" :disabled="desk.busy" @click="desk.open(result,item)">
+              <span><small>{{item.project ? item.project+' · ' : ''}}{{names[item.kind]}} #{{item.id}}</small>
+                <b>{{item.title}}</b><span>{{item.detail}}</span></span><i aria-hidden="true">→</i>
+            </button>
+            <button v-if="canPreview(item)" type="button" class="wc-trigger" :disabled="desk.busy"
+              @click="desk.collab.show(item)">{{desk.collab.active(item)?'查看协作':'启动协作'}}</button>
+          </div>
+          <button type="button" class="desk-link" v-if="result.items.length>limit" @click="limit=result.items.length">展开其余 {{result.items.length-limit}} 项</button>
+          <small v-if="result.total>result.items.length">显示前 {{result.items.length}} 项，可补充名称或编号缩小范围。</small>
+        </div>
+        <div class="desk-links" v-if="result.hints?.length">
+          <button v-if="result.intent==='prd'||result.intent==='review'" type="button" class="desk-primary" :disabled="desk.busy"
+            @click="desk.open(result,null,result.intent==='prd'?'new_prd':'new_review')">{{result.intent==='prd'?'新建 PRD':'发起在线评审'}}</button>
+          <template v-if="result===desk.home.turns.at(-1)?.result">
+            <button type="button" v-for="hint in result.hints" :key="hint" :disabled="desk.busy" @click="desk.ask(hint)">{{hint}}</button>
+          </template>
+        </div>
+      </div>`
+  };
+  const DeskPanel = {
+    props:['desk'], components:{DeskResult},
+    setup(props) {
+      const s=props.desk.s;
+      const turns=computed(()=>props.desk.home.turns.filter(t=>t.result));
+      return {s,turns,send:()=>props.desk.ask(s.input)};
+    },
+    template:`
+      <button type="button" v-if="s.collapsed" class="desk-reopen" @click="s.collapsed=false">继续追问</button>
+      <aside v-else class="desk-panel" aria-label="小卡角色助手">
+        <header><b>✦ 小卡</b><button class="desk-link" @click="desk.goHome()">回到首页</button>
+          <button class="desk-link" @click="s.collapsed=true">收起助手</button></header>
+        <div class="desk-scroll" aria-live="polite">
+          <section v-for="(turn,i) in turns" :key="i">
+            <div class="desk-question">{{turn.result.question}}</div>
+            <strong>{{turn.label}}</strong>
+            <p>{{turn.text}}</p>
+            <desk-result :result="turn.result" :desk="desk"/>
+          </section>
+        </div>
+        <footer>
+          <p v-if="desk.home.error" role="alert">{{desk.home.error}}</p>
+          <div v-if="s.focus" class="desk-focus"><span :title="s.focus">{{s.focus}}</span><button class="desk-link" @click="desk.clearScope()" :disabled="desk.busy">清除范围</button></div>
+          <textarea v-model="s.input" aria-label="继续追问" placeholder="继续追问，Shift + Enter 换行" rows="2" maxlength="4000"
+            :disabled="desk.busy" @keydown.enter="$enter($event,send)"></textarea>
+          <div><button class="desk-link" @click="desk.clear()" :disabled="desk.busy">新对话</button>
+            <button class="desk-primary" :disabled="desk.busy||!s.input.trim()" @click="send">{{desk.busy?'处理中…':'发送'}}</button></div>
+        </footer>
+      </aside>`
+  };
+  return {scopeFor,DeskPanel,DeskResult,useAssistant};
+})();

@@ -67,8 +67,12 @@ window.DeliveryWork = {
       if (status.startsWith('待')) return 'warn'
       return ''
     }
+    const notifyScope=Vue.inject('deliveryScope',()=>{})
     const defaults = {scope:'', text:'', stage:'', iteration:0, story:0, person:0, reporter:0, order:'', focus:0}
     const nav = reactive({...defaults})
+    watch(()=>nav.focus,(id,previous)=>{
+      if(!id && previous && p.focusId===previous) notifyScope()
+    })
     const tabs = computed(() => ({
       '需求与工单': ['全部','用户需求','技术支持工单','待我处理','评审超期','工单超期'],
       '研发需求': ['全部','待评审','未排期','开发与测试','已验收','已发布'],
