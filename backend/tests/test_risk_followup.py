@@ -181,3 +181,14 @@ def test_role_transfer_blocks_replay_and_shows_new_owner(team, engine):
     call('release','/patrol/link',dict(req,token=preview['token']),409)
     assert not call('pm','/api/home/collaboration')['flows']
     assert any(d['key']=='versions:1' for d in row(call,'pm')['decisions'])
+
+
+def test_unchanged_background_scan_never_invalidates_consent(team, engine):
+    call, ids = team
+    answer = decide(call, 'release', row(call, 'release')['decisions'][0], choice='暂缓发布')
+    req = dict(project_id=1, decision_id=answer['id'])
+    pre = call('release', '/patrol/preview', req)
+    patrol.run_automatic(engine)
+    patrol.run_automatic(engine)
+    call('release', '/patrol/link', dict(req, token=pre['token']))
+    assert risk(call, 'versions:1')['flow_id']

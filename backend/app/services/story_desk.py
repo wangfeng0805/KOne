@@ -3,6 +3,7 @@ import re
 import unicodedata
 
 from fastapi import HTTPException
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..models import User
@@ -31,12 +32,17 @@ def _item(pid: int, name: str, row: rd.Entry) -> dict:
                 detail=' · '.join(filter(None, [f.get('module'), f.get('status'), (f.get('updated') or '')[:10]])))
 
 
-def catalog(db: Session, user: User, project_id: int = 0, q: str = '', offset: int = 0) -> dict:
+def _scope(db: Session, user: User, project_id: int):
     teams = {p['id']:desk._team_name(p) for p in desk.projects(db, user)}
     if project_id and project_id not in teams:
         raise HTTPException(403, '团队不可见，请重新选择。')
     query = db.query(rd.Entry).filter(rd.Entry.kind == 'stories',
                                        rd.Entry.project_id.in_([project_id] if project_id else list(teams)))
+    return teams, query
+
+
+def catalog(db: Session, user: User, project_id: int = 0, q: str = '', offset: int = 0) -> dict:
+    teams, query = _scope(db, user, project_id)
     text = unicodedata.normalize('NFKC', q).strip()
     if text:
         ref = re.fullmatch(r'(?:SR[- ]?|#\s*)?(\d+)', text, re.I)
@@ -60,7 +66,7 @@ def overview(db: Session, user: User, project_id: int, story_id: int) -> dict:
     if not row:
         raise HTTPException(404, '该研发需求不在当前团队中。')
     story = row.fields
-    records, plans = desk._load(db, [p], 'today')
+    records, plans = desk._load(db, [p], 'panorama')
     data = records[project_id]
     members = [int(uid) for uid in p['roles'] if str(uid).isdecimal()]
     names = {u.id:u.display_name or u.username for u in db.query(
@@ -138,30 +144,47 @@ def answer(db: Session, user: User, q: str, context: dict) -> dict:
         return dict(result,answer='查看分配给你的变更复核事项。')
     if re.search(r'禅道|zentao|chandao|story-?view-|bug-view-', q, re.I):
         return dict(result,action='',answer='需求全景仅使用研发管理的本地需求编号，请核对后查询。')
+    if re.search(r'用户需求\s*(?:编号|#|\d)|\bUR[- ]?\d+|(?:bug|任务|缺陷)\s*#', q, re.I):
+        return dict(result,action='',answer='请用本地研发需求编号查询，来源需求、Bug 和任务各自编号。')
     pid = context.get('project_id',0)
-    ref = re.search(r'(?:#|\bSR[- ]?|需求(?:编号)?\s*)\s*(\d+)', q, re.I)
-    if ref:
-        match = '#'+ref[1]
-    elif context.get('kind')=='stories' and context.get('id') and not re.search('全部|所有|列表|哪些需求',q):
-        match = '#'+str(context['id'])
-    else:
-        match = ''
     try:
-        rows = catalog(db,user,pid,match)
+        teams, query = _scope(db, user, pid)
     except HTTPException as exc:
         if exc.status_code!=403:
             raise
         return dict(result,action='',answer='当前团队不可见，请清除范围再选择。')
-    if match and not rows['items']:
+
+    def choose():
+        return dict(result,context={'project_id':pid} if pid else {},
+                    answer=f"可查看 {query.count()} 条研发需求，请按团队、标题或本地编号选择。")
+
+    refs = set(re.findall(r'(?:#|SR[- ]?|需求(?:编号)?\s*)\s*(\d+)', q, re.I))
+    if len(refs)>1 or (not refs and re.search('全部|所有|列表|哪些需求',q)):
+        return choose()
+    if refs:
+        number = int(refs.pop())
+        row = query.filter(rd.Entry.id == (number if 0 < number < 2**31 else -1)).first()
+    else:
+        # Match literal titles across all visible pages. Never let a previous selection
+        # win over an explicit title or resolve a multi-match by display order.
+        title = func.lower(rd.Entry.fields['title'].as_string())
+        quoted = re.findall(r'[「“《"]([^」”》"]+)[」”》"]', q)
+        if quoted:
+            matches = query.filter(title.in_([t.strip().lower() for t in quoted])).limit(2).all()
+        else:
+            text = q.lower()
+            matches = query.filter(func.length(title)>=2,func.replace(text,title,'')!=text).limit(2).all()
+        if len(matches)>1:
+            return choose()
+        if matches or quoted:
+            row = matches[0] if matches else None
+        elif context.get('kind')=='stories' and context.get('id'):
+            row = query.filter(rd.Entry.id==context['id']).first()
+        else:
+            return choose()
+    if not row:
         return dict(result,action='',answer='当前范围未找到该研发需求，请核对团队、本地编号和权限。')
-    if not match:
-        named = [i for i in rows['items'] if len(i['title'])>=2 and i['title'] in q]
-        if len(named)==1 and rows['total']<=30:
-            match = named[0]
-            rows['items'] = named
-    if match:
-        item = rows['items'][0]
-        scope = dict(project_id=item['project_id'],kind='stories',id=item['id'])
-        return dict(result,items=[item],total=1,context=scope,answer=f"已定位研发需求 #{item['id']} {item['title']} · {item['status']}。")
-    return dict(result,context={'project_id':pid} if pid else {},
-                answer=f"可查看 {rows['total']} 条研发需求，请按团队、标题或本地编号选择。")
+    item = _item(row.project_id, teams[row.project_id], row)
+    scope = dict(project_id=row.project_id,kind='stories',id=row.id)
+    return dict(result,items=[item],total=1,context=scope,
+                answer=f"已定位研发需求 #{item['id']} {item['title']} · {item['status']}。")

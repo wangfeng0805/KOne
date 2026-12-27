@@ -126,8 +126,14 @@ def begin(db: Session, project: dict, data: dict, result: dict, item: dict, aid:
         db.add(row)
     row.decision_id = aid
     row.fingerprint = item['fingerprint']
-    row.baseline = Evidence(project,data,result,at.date()).facts(key)
-    _append(row,'已决策',item['reason'],at)
+    # Persist exactly the same evidence a scheduler would compute. A first scan
+    # between preview and confirmation must not change revision for wording alone.
+    snapshot = Evidence(project,data,result,at.date())
+    row.baseline = snapshot.facts(key)
+    stage, evidence = snapshot.assess(row)
+    if stage != '已决策':
+        _append(row,'已决策',item['reason'],at)
+    _append(row,stage,evidence,at)
 
 
 def reconcile(db: Session, project: dict, data: dict, result: dict, at: datetime,

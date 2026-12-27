@@ -13,6 +13,7 @@ from .delivery_risk import assess
 
 _KINDS = {
     "progress": (*patrol.KINDS, "requests"),
+    "panorama": (*patrol.KINDS, "requests"),
     "release": patrol.KINDS,
     "readiness": patrol.KINDS,
     "bugs": ("bugs",),
@@ -73,7 +74,7 @@ def _load(db, teams, intent):
         row["title"] = fields.get("title") or f"未命名{_LABELS.get(kind, '事项')} #{eid}"
         row["status"] = fields.get("status") or "状态待核对"
         rows[pid][kind].append(row)
-        if kind in ("stories", "tasks") and intent in ("readiness", "release", "today"):
+        if kind in ("stories", "tasks") and intent in ("readiness", "release", "today", "panorama"):
             key = "plan_id" if kind == "stories" else "tracking_plan_id"
             if fields.get(key):
                 plan_ids.add(fields[key])

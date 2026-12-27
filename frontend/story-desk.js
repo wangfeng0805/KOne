@@ -19,14 +19,14 @@ window.StoryDesk = (() => {
     watch([user,libraryId],reset,{flush:'sync'})
     onBeforeUnmount(reset)
     function close(){
-      if(!s.writing)reset()
+      if(!s.writing&&!s.pending)reset()
     }
     function select(tab){
       s.tab=tab
       nextTick(()=>document.querySelector('.sp-dialog .sp-scroll')?.scrollTo(0,0))
     }
     async function load(item,tab){
-      if(s.writing)return
+      if(s.writing||s.pending)return
       const n=++sequence
       Object.assign(s,{target:item,info:null,impact:null,ai:null,busy:true,notice:'',error:'',pending:null,
         list:null,keys:[],note:'',replies:{}})
@@ -55,7 +55,7 @@ window.StoryDesk = (() => {
       }finally{if(n===sequence)s.busy=false}
     }
     function show(item=null,tab='overview',role='',project=0){
-      if(!enabled.value||s.writing)return
+      if(!enabled.value||s.writing||s.pending)return
       reset()
       Object.assign(s,{visible:true,role:views[role]||role,fromInbox:tab==='inbox',project})
       return load(item,Object.hasOwn(tabs,tab)?tab:'checks')
@@ -138,10 +138,10 @@ window.StoryDesk = (() => {
           <h2>需求全景</h2>
           <span v-if="info" class="sp-dim">{{info.story.project}} · #{{info.story.id}}</span>
           <i></i>
-          <button v-if="s.target" :disabled="s.writing" @click="ctrl.load(null,s.tab)">返回列表</button>
+          <button v-if="s.target" :disabled="s.writing||!!s.pending" @click="ctrl.load(null,s.tab)">返回列表</button>
           <button v-else :disabled="s.busy" @click="toggle">{{s.fromInbox?'全部需求':'我的复核待办'}}</button>
-          <button :disabled="s.busy||s.writing" @click="ctrl.load(s.target,s.tab)">刷新</button>
-          <button aria-label="关闭需求全景" class="sp-x" :disabled="s.writing" @click="ctrl.close()">×</button>
+          <button :disabled="s.busy||s.writing||!!s.pending" @click="ctrl.load(s.target,s.tab)">刷新</button>
+          <button aria-label="关闭需求全景" class="sp-x" :disabled="s.writing||!!s.pending" @click="ctrl.close()">×</button>
         </header>
       </template>
       <div class="sp-body" :aria-busy="s.busy||s.writing">
@@ -173,12 +173,12 @@ window.StoryDesk = (() => {
         <template v-else-if="info && data">
           <header class="sp-flex sp-title">
             <h3>{{info.story.title}}</h3><span class="sp-tag">{{info.story.status}}</span><i></i>
-            <button @click="ctrl.jump(info.story)" :disabled="s.writing">查看研发需求</button>
-            <button @click="ctrl.flow()" :disabled="s.writing">任务协作</button>
+            <button @click="ctrl.jump(info.story)" :disabled="s.writing||!!s.pending">查看研发需求</button>
+            <button @click="ctrl.flow()" :disabled="s.writing||!!s.pending">任务协作</button>
           </header>
           <nav class="sp-flex sp-tabs" aria-label="需求资料">
             <button v-for="(name,tab) in tabs" :key="tab" :aria-pressed="s.tab===tab"
-              :disabled="s.writing" @click="s.pending=null;s.notice='';ctrl.select(tab)">{{name}}</button>
+              :disabled="s.writing||!!s.pending" @click="s.notice='';ctrl.select(tab)">{{name}}</button>
           </nav>
           <p v-if="s.notice" class="sp-tip" role="status">{{s.notice}}</p>
           <section class="sp-confirm" v-if="s.pending">

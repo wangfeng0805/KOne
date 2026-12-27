@@ -145,7 +145,12 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     const preview=page.getByRole('dialog',{name:'核对巡检协作'})
     await preview.getByText(/安排研发需求/).first().waitFor()
     assert.equal((await req('home/collaboration')).flows.length,0)
+    // A real background inspection can land between reading a preview and confirming it.
+    await req('delivery/patrol/run',{project_id:project.id})
+    const linking=page.waitForResponse(r=>r.url().endsWith('/patrol/link'))
     await button(preview,'确认启动').click()
+    const linkedResponse=await linking
+    assert.ok(linkedResponse.ok(),await linkedResponse.text())
     await preview.waitFor({state:'hidden'})
     await button(follow,'查看协作').click()
     const center=page.getByRole('dialog',{name:'任务协作'})

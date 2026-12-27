@@ -73,3 +73,27 @@ def test_story_context_never_silently_retargets(actor):
     res=c.post('/api/home/assistant',json={'question':'继续看验收依据','context':{
             'intent':'panorama','kind':'stories','id':22,'project_id':2}}).json()
     assert not res['action'] and '私有' not in str(res)
+
+
+def test_title_overrides_followup_even_beyond_first_page(actor):
+    from app.services.delivery import Entry
+    c, db = actor
+    for i in range(30):
+        db.add(Entry(id=100+i, project_id=1, kind='stories',
+                     fields=dict(title=f'其他需求{i}',status='开发中')))
+    db.commit()
+
+    def ask(q):
+        r=c.post('/api/home/assistant',json={'question':q,'context':{
+            'intent':'panorama','kind':'stories','id':20,'project_id':1}})
+        assert r.is_success,r.text
+        return r.json()
+
+    assert ask('退款入账能验收了吗？')['context']['id']==21
+    assert ask('这条需求的验收依据')['context']['id']==20
+    for question in ['对比 #20 和 #21 的验收依据','查「不存在的需求」的验收依据',
+                     '改签审批和退款入账的验收依据','用户需求 #20 的需求全景']:
+        assert 'id' not in ask(question)['context']
+    db.add(Entry(id=130, project_id=1, kind='stories',fields=dict(title='退款入账',status='开发中')))
+    db.commit()
+    assert 'id' not in ask('退款入账能验收了吗？')['context']
