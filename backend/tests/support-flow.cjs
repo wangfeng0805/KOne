@@ -108,7 +108,7 @@ async function checkImage(dialog) {
         localStorage.setItem('kasi.uiStyle', 'ai');
       }, token);
       await page.goto(origin);
-      await page.locator('.ai-native-home .wr-grid').waitFor();
+      await button(page.locator('.ai-native-home'), '展开工作概览').waitFor();
       return {page,token};
     }
 

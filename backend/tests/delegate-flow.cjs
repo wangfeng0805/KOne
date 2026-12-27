@@ -70,6 +70,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
     const button=name=>page.getByRole('button',{name,exact:true});
     await page.goto(origin);
     const home=page.locator('.ai-native-home'), report=home.locator('.work-report');
+    await button('展开工作概览').click();
     await home.locator('textarea').fill('禅道需求 #4482 创建用例');
     await home.locator('button[type=submit]').click();
     await button('交给数字员工').click();
@@ -123,6 +124,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
     await page.locator('.draft-head a').waitFor();
     assert.equal((await job()).status,'completed');
     await page.reload();
+    await button('展开工作概览').click();
     await button('数字人管理').click();
     await button('查看小卡 02').click();
     await report.getByText(/今日已完成（1）/).waitFor();

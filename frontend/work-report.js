@@ -114,7 +114,7 @@ const WorkerRoster = {
 
 window.WorkReport = {
   components:{WorkerRoster, PlatformPanel:window.PlatformPanel, PatrolInbox:window.PatrolInbox},
-  props: {api: Function, user: Object, busy: Boolean, patrolOnly: Boolean, version: Number, productVersion: Number},
+  props: {api: Function, user: Object, busy: Boolean, patrolOnly: Boolean, simple:Boolean, activeJobId:[String,Number], version: Number, productVersion: Number},
   emits: ['resume', 'retry-read', 'roster', 'worker-changed', 'patrol-update', 'patrol'],
   setup(props,{emit}) {
     const {ref, computed, watch, onMounted, onUnmounted} = Vue;
@@ -232,6 +232,34 @@ window.WorkReport = {
       else parts.push(phases[item.status] || '处理中');
       return parts.join(' · ');
     }
+    const expanded = ref(false), allOpen = ref(false);
+    // Only resolve the remembered id against jobs that are visible in the current report.
+    const nextWork = computed(() => {
+      const data = report.value || {};
+      const last = props.activeJobId || window.AssistMemory?.get('lastWorkJob','');
+      const mine = data.kasiqa, team = data.delegated;
+      const jobs = [mine,team].flatMap(group =>
+        [group?.tasks, group?.running, group?.queued, group?.completed].flatMap(items => items || []));
+      const previous = last && jobs.find(item => String(item.id) === String(last));
+      const pending = [], seen = new Set(previous ? [String(previous.id)] : []);
+      const addJob = (item,owner) => {
+        if (!item || seen.has(String(item.id))) return;
+        seen.add(String(item.id));
+        pending.push({key:'job-'+item.id,item,owner,summary:item.retry_read ? '读取失败' : taskSummary(item)});
+      };
+      // Interleave queues so a large personal backlog cannot bury a delivery decision.
+      const patrol = data.patrol || [], personal = mine?.tasks || [], delegated = team?.tasks || [];
+      for (let i=0; i<Math.max(patrol.length,personal.length,delegated.length); i++) {
+        const item = patrol[i];
+        if (item) pending.push({key:'patrol-'+item.key,item,owner:item.project_name || '巡检',patrol:true,summary:item.reason});
+        addJob(personal[i],'本人');
+        addJob(delegated[i],delegated[i]?.worker_name || '小卡');
+      }
+      return {previous,pending,progress:(team?.running?.length || 0)+(team?.queued?.length || 0)};
+    });
+    function openJob(item) {
+      emit(item.retry_read?'retry-read':'resume',item.id,item.worker_id || '');
+    }
     let request = 0, timer, disposed = false;
     async function refresh(poll=false) {
       if (disposed) return;
@@ -282,16 +310,47 @@ window.WorkReport = {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
     });
-    return {report, sections, section, current, selectedRole, active, digitalProduct, productOpen, selectedId, rosterChanged, qa, groups, loading, error, refresh, taskOwner, taskSummary, progressText, phases,
+    return {report, expanded, allOpen, nextWork, openJob, sections, section, current, selectedRole, active, digitalProduct, productOpen, selectedId, rosterChanged, qa, groups, loading, error, refresh, taskOwner, taskSummary, progressText, phases,
       handoff, candidates, workerStatus, chooseOwner, saveOwner};
   },
   template: `
-  <patrol-inbox v-if="patrolOnly" :items="report?.patrol" :busy="busy" @patrol="$emit('patrol',$event)"/>
+  <template v-if="patrolOnly">
+    <patrol-inbox :items="simple && !allOpen ? report?.patrol?.slice(0,3) : report?.patrol" :busy="busy" @patrol="$emit('patrol',$event)"/>
+    <button type="button" v-if="simple && report?.patrol?.length>3" class="nw-link" :aria-expanded="allOpen"
+            @click="allOpen=!allOpen">{{allOpen?'收起':'查看全部巡检待办（'+report.patrol.length+'）'}}</button>
+  </template>
   <section v-else-if="sections.length || report?.patrol?.length || loading || error" class="work-report" aria-label="今日工作概览" :aria-busy="loading">
     <header class="wr-heading">
-      <strong>今日工作概览</strong>
+      <strong>{{simple && !expanded ? '今天需要你处理' : '今日工作概览'}}</strong>
       <el-button link type="primary" :loading="loading" @click="refresh()">刷新</el-button>
+      <button v-if="simple && report" class="nw-link" type="button" :aria-expanded="expanded"
+              @click="expanded=!expanded">{{expanded?'收起工作概览':'展开工作概览'}}</button>
     </header>
+    <template v-if="simple && !expanded && report">
+      <button v-if="nextWork.previous" class="nw-continue" type="button" :disabled="busy || handoff.saving"
+              @click="openJob(nextWork.previous)">
+        <b>继续上次</b><strong :title="nextWork.previous.title">{{nextWork.previous.title}}</strong><span aria-hidden="true">→</span>
+      </button>
+      <ul v-if="nextWork.pending.length" class="nw-list" aria-label="优先待办">
+        <li v-for="row in (allOpen ? nextWork.pending : nextWork.pending.slice(0,3))" :key="row.key">
+          <button type="button" :disabled="busy || handoff.saving"
+                  @click="row.patrol ? $emit('patrol',row.item) : openJob(row.item)">
+            <span><strong :title="row.item.title">{{row.item.title}}</strong><small :title="row.summary">{{row.owner}} · {{row.summary}}</small></span>
+            <b>{{row.patrol?'去决策':row.item.retry_read?'重新读取':'去处理'}} →</b>
+          </button>
+        </li>
+      </ul>
+      <div v-else-if="!nextWork.previous && !nextWork.progress" class="wr-note">暂无待处理事项</div>
+      <div v-if="nextWork.pending.length>3 || nextWork.progress" class="nw-foot">
+        <button v-if="nextWork.pending.length>3" class="nw-link" type="button" :aria-expanded="allOpen"
+                @click="allOpen=!allOpen">{{allOpen?'收起待办':'查看全部待办（'+nextWork.pending.length+'）'}}</button>
+        <button v-if="nextWork.progress" class="nw-link" type="button"
+                @click="section='delegated';selectedRole.delegated='delegated';selectedId='';expanded=true">
+          查看进行中和排队任务（{{nextWork.progress}}）
+        </button>
+      </div>
+    </template>
+    <template v-else>
     <patrol-inbox :items="report?.patrol" :busy="busy || handoff.saving" @patrol="$emit('patrol',$event)"/>
     <div v-if="error" class="wr-note" role="alert">暂时无法获取工作概览，请刷新重试。</div>
     <div v-else-if="!report" class="wr-note">正在获取工作概览…</div>
@@ -365,6 +424,7 @@ window.WorkReport = {
           </button>
         </details>
       </template>
+    </template>
     </template>
     <el-dialog v-if="report?.product" v-model="productOpen" append-to-body align-center class="wr-product-dialog"
                title="产品知识问答" width="min(94vw,720px)" @closed="refresh(true)">

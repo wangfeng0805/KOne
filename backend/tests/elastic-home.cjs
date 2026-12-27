@@ -67,6 +67,7 @@ const root = path.resolve(__dirname, '../../frontend');
     const shoot=async (el,label)=> {
       if(process.env.KASI_SHOTS) await el.screenshot({path:path.join(process.env.KASI_SHOTS,'elastic-home-'+label+'.png')});
     };
+    await button('展开工作概览').click();
     await button('数字人管理').click();
     await worker('小卡 01').waitFor();
     const summary=report.locator('.wr-capacity');
@@ -149,6 +150,7 @@ const root = path.resolve(__dirname, '../../frontend');
     jobs[1].status='decision';
     Object.assign(capacity,{global_limit:10});
     await page.reload();
+    await button('展开工作概览').click();
     await button('数字人管理').click();
     await report.getByText(/账号并发 0 \/ 10/).waitFor();
     assert.equal(await report.locator('.wr-elastic').count(),0);

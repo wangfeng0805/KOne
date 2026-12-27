@@ -1,4 +1,4 @@
-// The home composer keeps File objects in memory. No browser storage, tool execution or implicit writes to the case library.
+// Attachments stay in memory only. The browser preference store never receives their contents.
 window.HomeDesk = (() => {
   const {ref, computed, reactive, nextTick, onBeforeUnmount} = Vue;
   const kinds = {auto:'自动识别',prd:'需求文档（PRD）',design:'设计文档',cases:'测试用例'};
@@ -30,6 +30,7 @@ window.HomeDesk = (() => {
     props:['desk','api','state','canQa','capabilities','jobs','loadJobs','submitText','confirmWrite'],
     emits:['import','resume','cases'],
     setup(p,{emit,expose}){
+      const expanded=ref(false);
       const h=p.state, picker=ref(null), box=ref(null), dragging=ref(false), active=ref(null), doc=ref(null);
       const result=ref(null), sending=ref(false), selected=reactive({}), consent=ref(false);
       const panel=ref(''), search=ref(''), items=ref([]), loading=ref(false), problem=ref(''), editing=ref(null);
@@ -212,7 +213,7 @@ window.HomeDesk = (() => {
           showLatest();
         }catch(e){problem.value=e.message}
       }
-      return {icons,kinds,presets,labels,panels,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
+      return {expanded,icons,kinds,presets,labels,panels,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
         busy,enabled,consent,hasChoices,attach,detach,submit,clear,analyze,open,close,panel,search,problem,visible,
         loading,editing,pick,pin,remove,save,edit,sheet,title,
         stamp:s=>s?new Date(s).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'',
@@ -270,7 +271,8 @@ window.HomeDesk = (() => {
           <button v-if="doc" type="button" :disabled="busy" @click="detach" title="移除附件">{{doc.file.name}} ×</button>
           <span v-else>请上传文档，或直接拖入这里</span>
         </div>
-        <el-input v-model="h.input" ref="box" @keydown.enter="$enter($event,submit)" enterkeyhint="send" @input="h.error=''"
+        <el-input v-model="h.input" ref="box"
+          v-ghost="{channel:'home',hint:desk.hint,context:desk.s.focus||h.turns.length||h.conversation,disabled:!!doc||!!active||busy||!!h.error}" @keydown.enter="$enter($event,submit)" enterkeyhint="send" @input="h.error=''"
            type="textarea" :autosize="{minRows:2,maxRows:8}" :disabled="busy"
            :placeholder="doc?'继续追问这份文档，或选择上面的选项…':active?'可补充分析要求，也可以直接上传文件':'查需求进度、发版风险、我的 Bug，或描述你想完成的工作…'"/>
         <div v-if="doc" class="hc-model"><label><input type="checkbox" v-model="consent" :disabled="busy">用模型深入分析</label>
@@ -300,8 +302,11 @@ window.HomeDesk = (() => {
         </div>
       </form>
       <nav class="desk-start" v-if="desk.shortcuts.length && !doc && !active && !h.turns.length" aria-label="常用工作">
-        <button v-for="action in desk.shortcuts" type="button" :disabled="busy" :key="action.intent"
-          @click="desk.ask(action.label,action.intent)">{{action.label}}</button>
+        <button v-for="action in expanded ? desk.shortcuts : desk.shortcuts.slice(0,2)" type="button" :disabled="busy" :key="action.intent"
+          @click="expanded=false;desk.ask(action.label,action.intent)">{{action.label}}</button>
+        <button type="button" class="desk-more" v-if="desk.shortcuts.length>2" :aria-expanded="expanded" @click="expanded=!expanded">
+          {{expanded?'收起提问':'更多提问'}}
+        </button>
       </nav>
       <div class="desk-home-focus" v-if="desk.s.focus && !doc"><span>继续追问 · {{desk.s.focus}}</span>
         <button type="button" class="desk-link" @click="desk.clearScope()" :disabled="busy">清除范围</button></div>

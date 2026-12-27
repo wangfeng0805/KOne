@@ -76,6 +76,7 @@ const detail=(item,cards)=>({...item,delegation:{employee:'kasiqa',sources:[]},l
     await page.goto('http://fixture.test/');
     const report=page.locator('.ai-native-home .work-report');
     const btn=(name,within=page)=>within.getByRole('button',{name,exact:true});
+    await btn('展开工作概览').click();
     await report.getByText(/自检中/).waitFor();
     assert.match(await report.locator('button').filter({hasText:'退票规则'}).innerText(),/自检/);
     await report.getByText('转赠渠道').click();
@@ -97,6 +98,7 @@ const detail=(item,cards)=>({...item,delegation:{employee:'kasiqa',sources:[]},l
     assert.deepEqual(actions[0].answers.map(a=>a.answer),['允许','不可以']);
     assert.deepEqual(actions[0].ignored_question_ids,['channels']);
     await page.reload();
+    await btn('展开工作概览').click();
     await report.getByText('退票规则').click();
     await page.locator('.cr-review .auto-decisions summary').click();
     await page.getByText('未匹配到历史用例').waitFor();
@@ -143,6 +145,7 @@ const detail=(item,cards)=>({...item,delegation:{employee:'kasiqa',sources:[]},l
     assert.ok(await btn('反选').isDisabled());
     Object.assign(review,{status:'unavailable',issues:[],acknowledged:false});
     await page.reload();
+    await btn('展开工作概览').click();
     await report.getByText('退票规则').click();
     await summary.getByText(/人工复核/).waitFor();
     assert.ok(await btn('采纳',draft).isEnabled());
@@ -150,6 +153,7 @@ const detail=(item,cards)=>({...item,delegation:{employee:'kasiqa',sources:[]},l
     delete drafts.self_review;
     drafts.recovery={missing:['T02'],total:2};
     await page.reload();
+    await btn('展开工作概览').click();
     await report.getByText('退票规则').click();
     const inline=page.locator('.generation-recovery');
     await btn('继续生成剩余 1 个测试点',inline).waitFor();

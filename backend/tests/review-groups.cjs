@@ -42,7 +42,7 @@ const job={id:'drafts',title:'基础设置',status:'drafts',reviews:3,reason:'�
     });
     await page.addInitScript(()=>{localStorage.setItem('tc_token','fixture');localStorage.setItem('kasi.uiStyle','ai');});
     await page.goto('http://fixture.test/');
-    const pending=page.locator('.ai-native-home .work-report .wr-tasks button').first();
+    const pending=page.locator('.ai-native-home .work-report .nw-list button').first();
     assert.match(await pending.innerText(),/2 组.*3 条提示/);
     await pending.click();
     const summary=page.locator('.draft-review').first();

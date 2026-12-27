@@ -99,7 +99,7 @@ window.ArchiveKnowledge = {
     query: { type: String, default: '' },
     searching: { type: Boolean, default: false },
   },
-  emits: ['promoted', 'feature-bound', 'select-scope', 'edit-prd'],
+  emits: ['promoted', 'feature-bound', 'select-scope', 'scope-change', 'edit-prd'],
   setup(props, { emit }) {
     const { ref, reactive, computed, watch, onMounted } = Vue;
     const { ElMessage, ElMessageBox } = ElementPlus;
@@ -165,9 +165,22 @@ window.ArchiveKnowledge = {
     function onProductFilterChange() {
       if (filters.product && filters.module_name) {
         const allowed = (stats.product_modules || {})[filters.product] || [];
-        if (allowed.length && !allowed.includes(filters.module_name)) filters.module_name = '';
+        if (!allowed.includes(filters.module_name)) filters.module_name = '';
       }
+      scopeChanged();
+    }
+
+    function scopeChanged() {
+      filters.product ||= '';
+      filters.module_name ||= '';
+      emit('scope-change', {product:filters.product,module:filters.module_name});
       search(1);
+    }
+
+    function widenScope() {
+      filters.product = '';
+      filters.module_name = '';
+      scopeChanged();
     }
 
     const items = ref([]);
@@ -356,11 +369,13 @@ window.ArchiveKnowledge = {
       }
     }
 
-    let reqSeq = 0;
+    let reqSeq = 0, statsSeq = 0;
+    const retryPage = ref(1);
     async function loadStats() {
+      const seq = ++statsSeq;
       try {
         const data = await props.api(`${base}/stats?library_id=${props.libraryId}`, { quiet: true });
-        Object.assign(stats, data);
+        if (seq === statsSeq) Object.assign(stats, data);
       } catch (_) {}
     }
 
@@ -384,7 +399,12 @@ window.ArchiveKnowledge = {
         }
         page.value = targetPage;
       } catch (e) {
-        if (seq === reqSeq) error.value = e.message || '查询历史文档失败';
+        if (seq !== reqSeq) return;
+        error.value = e.message || '查询历史文档失败';
+        retryPage.value = targetPage;
+        items.value = [];
+        total.value = 0;
+        scopeCounts.ready = false;
       } finally {
         if (seq === reqSeq) loading.value = false;
       }
@@ -409,7 +429,6 @@ window.ArchiveKnowledge = {
 
     function resetFilters() {
       Object.assign(filters, {
-        q: '',
         repo: '',
         doc_type: '',
         product: '',
@@ -423,7 +442,7 @@ window.ArchiveKnowledge = {
         sort: 'updated_desc',
         boost_verified: true,
       });
-      search(1);
+      scopeChanged();
     }
 
     async function openDetail(doc) {
@@ -625,6 +644,43 @@ window.ArchiveKnowledge = {
       }
     }
 
+    // Reuse only destinations, never URLs, file names, or document contents. Current selections take priority.
+    let destinationEpoch = 0;
+    Vue.onBeforeUnmount(() => { destinationEpoch++; });
+    const lastUpload = computed(() => {
+      if (!createOpen.value || !window.AssistMemory?.enabled.value) return null;
+      const manual = createTab.value === 'manual';
+      if (manual ? (createForm.product || createForm.module_name) : (linkForm.product || linkForm.module_names?.length)) return null;
+      const previous = window.AssistMemory.get('archiveUpload');
+      if (!previous || !productGroups.value.some(group => group.options.includes(previous.product))) return null;
+      const modules = previous.modules;
+      if (!Array.isArray(modules) || (manual && modules.length > 1)) return null;
+      if (!modules.every(name => (stats.product_modules[previous.product] || []).includes(name))) return null;
+      return previous;
+    });
+    function useLastUpload() {
+      const previous = lastUpload.value;
+      if (!previous || creating.value) return;
+      if (createTab.value === 'manual') {
+        createForm.product = previous.product;
+        createForm.module_name = previous.modules[0] || '';
+      } else {
+        linkForm.product = previous.product;
+        linkForm.module_names = [...previous.modules];
+      }
+    }
+    function captureDestination(form) {
+      const epoch = destinationEpoch;
+      const enabled = window.AssistMemory?.enabled.value;
+      const product = form.product;
+      const modules = [...docModules(form)];
+      return (success = true) => {
+        if (epoch !== destinationEpoch) return false;
+        if (success && enabled && product) window.AssistMemory.set('archiveUpload', {product,modules});
+        return true;
+      };
+    }
+
     function openCreate(initialTab = 'link') {
       createTab.value = typeof initialTab === 'string' ? initialTab : 'link';
       linkResults.value = [];
@@ -669,6 +725,7 @@ window.ArchiveKnowledge = {
         ElMessage.warning('请填写禅道需求号或粘贴禅道、飞书、语雀、Figma 地址');
         return;
       }
+      const saveDestination = captureDestination(linkForm);
       creating.value = true;
       linkResults.value = [];
       try {
@@ -684,6 +741,7 @@ window.ArchiveKnowledge = {
             auto_promote: Boolean(props.canManage && linkForm.auto_promote),
           },
         });
+        if (!saveDestination(res.ok_count > 0)) return;
         linkResults.value = res.items || [];
         if (res.ok_count > 0) {
           const result = `成功导入 ${res.ok_count} 篇文档` + (res.kb_count ? `（其中 ${res.kb_count} 篇已自动进入 AI 知识库）` : '');
@@ -710,6 +768,7 @@ window.ArchiveKnowledge = {
         ElMessage.warning('请先选择要上传的本地文档文件');
         return;
       }
+      const saveDestination = captureDestination(linkForm);
       creating.value = true;
       try {
         const fd = new FormData();
@@ -721,6 +780,7 @@ window.ArchiveKnowledge = {
         fd.append('doc_type', linkForm.doc_type || 'PRD');
         fd.append('auto_promote', String(Boolean(props.canManage && linkForm.auto_promote)));
         const res = await props.api(`${base}/upload-file`, { method: 'POST', body: fd });
+        if (!saveDestination()) return;
         ElMessage.success(`已上传《${res.title}》（${res.char_count} 字）` + (res.kb_synced ? ' 并进入 AI 知识库' : ''));
         if (res.kb_synced) emit('promoted', null);
         emit('feature-bound', res.doc_id);
@@ -738,12 +798,14 @@ window.ArchiveKnowledge = {
         ElMessage.warning('请填写文档标题和正文内容');
         return;
       }
+      const saveDestination = captureDestination(createForm);
       creating.value = true;
       try {
         const created = await props.api(base, {
           method: 'POST',
           json: { library_id: props.libraryId, ...createForm },
         });
+        if (!saveDestination()) return;
         if (props.canManage && linkForm.auto_promote && created?.id) {
           const folder = [created.product, created.module_name].filter(Boolean).join(' / ') || '人工补录';
           await props.api(`${base}/${created.id}/promote`, {
@@ -812,6 +874,12 @@ window.ArchiveKnowledge = {
     }
 
     watch(() => props.libraryId, () => {
+      destinationEpoch++;
+      createOpen.value = false;
+      items.value = [];
+      total.value = 0;
+      scopeCounts.ready = false;
+      Object.assign(stats, {products:[],product_groups:{},product_modules:{}});
       clearSelected();
       loadStats();
       search(1);
@@ -849,6 +917,7 @@ window.ArchiveKnowledge = {
     });
 
     return {
+      lastUpload, useLastUpload, scopeChanged, widenScope, retryPage,
       statusMeta, sourceLabels, sortOptions, stats, viewCounts, docModules, filters, productGroups, moduleOptions, onProductFilterChange, items, total, page, size, loading, error,
       showFilters, activeFilterCount,
       selectedDocs, selectedIds, isSelected, toggleSelect, clearSelected,
@@ -920,7 +989,7 @@ window.ArchiveKnowledge = {
               <el-option v-for="p in grp.options" :key="p" :value="p" :label="p"/>
             </el-option-group>
           </el-select>
-          <el-select v-model="filters.module_name" size="small" clearable filterable placeholder="模块" aria-label="筛选模块" @change="search(1)">
+          <el-select v-model="filters.module_name" size="small" clearable filterable placeholder="模块" aria-label="筛选模块" @change="scopeChanged">
             <el-option v-for="m in moduleOptions" :key="m" :value="m" :label="m"/>
           </el-select>
           <el-select v-model="filters.project" size="small" clearable filterable placeholder="客户项目" aria-label="筛选项目" @change="search(1)">
@@ -955,9 +1024,15 @@ window.ArchiveKnowledge = {
         </div>
       </div>
 
-      <p v-if="error" class="ek-warning" role="alert">{{ error }}</p>
+      <p v-if="error" class="ek-warning" role="alert">{{ error }}
+        <el-button link type="primary" @click="search(retryPage)">重试</el-button>
+      </p>
       <div v-loading="loading" class="ak-list">
-        <el-empty v-if="!loading && !items.length" description="暂无匹配的历史文档（可调整筛选或勾选“含发版日志 / 显示已废弃”）"/>
+        <el-empty v-if="!error && !loading && !items.length" description="暂无匹配的历史文档">
+          <el-button v-if="filters.product || filters.module_name" type="primary" plain @click="widenScope">扩大到所有产品</el-button>
+          <el-button v-else-if="activeFilterCount || filters.status || filters.only_suspect" @click="resetFilters">清除筛选</el-button>
+          <el-button v-else-if="page>1" @click="search(1)">回到第一页</el-button>
+        </el-empty>
         <article v-for="doc in items" :key="doc.id" class="ak-card" :class="{'is-selected': isSelected(doc.id), 'is-dep': doc.status==='deprecated'}">
           <div class="ak-card-top">
             <el-checkbox :model-value="isSelected(doc.id)" @change="toggleSelect(doc)" :aria-label="'勾选 ' + doc.title"/>
@@ -994,17 +1069,22 @@ window.ArchiveKnowledge = {
             </a>
           </div>
           <div class="ak-card-ops">
-            <el-button link size="small" type="primary" @click="openDetail(doc)">查看全文 / 纯化</el-button>
-            <el-button link size="small" type="primary" @click="$emit('edit-prd',doc)" title="打开可编辑的 PRD 副本，保留归档原文">编辑为 PRD</el-button>
-            <el-button v-if="doc.status!=='verified'" link size="small" type="success" @click="quickMark(doc, 'verified')">标为现行</el-button>
-            <el-button link size="small" type="warning" @click="quickMark(doc, 'partial_deprecated')">部分废弃批注</el-button>
-            <el-button v-if="doc.status!=='deprecated'" link size="small" type="danger" @click="quickMark(doc, 'deprecated')">标为已废弃</el-button>
-            <el-button v-if="canManage && doc.status!=='deprecated'" link size="small" type="primary" @click="openPromote(doc)">
-              {{ doc.promoted_source_id ? '更新AI知识库' : '进入AI知识库' }}
-            </el-button>
-            <el-button v-if="canManage && doc.promoted_source_id" link size="small" type="danger" @click="demoteDoc(doc)">
-              移出AI知识库
-            </el-button>
+            <el-button link size="small" type="primary" @click="openDetail(doc)">{{doc.status==='unverified'?'去核验':'查看全文'}}</el-button>
+            <el-dropdown trigger="click">
+              <el-button link size="small">更多</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item @click="$emit('edit-prd',doc)" title="打开可编辑的 PRD 副本，保留归档原文">编辑为 PRD</el-dropdown-item>
+                  <el-dropdown-item v-if="doc.status!=='verified'" @click="quickMark(doc, 'verified')">标为现行</el-dropdown-item>
+                  <el-dropdown-item @click="quickMark(doc, 'partial_deprecated')">部分废弃批注</el-dropdown-item>
+                  <el-dropdown-item v-if="doc.status!=='deprecated'" @click="quickMark(doc, 'deprecated')">标为已废弃</el-dropdown-item>
+                  <el-dropdown-item v-if="canManage && doc.status!=='deprecated'" divided @click="openPromote(doc)">
+                    {{ doc.promoted_source_id ? '更新AI知识库' : '进入AI知识库' }}
+                  </el-dropdown-item>
+                  <el-dropdown-item v-if="canManage && doc.promoted_source_id" @click="demoteDoc(doc)">移出AI知识库</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
         </article>
       </div>
@@ -1181,6 +1261,9 @@ window.ArchiveKnowledge = {
           </el-radio-group>
         </div>
 
+        <button v-if="lastUpload" type="button" class="nw-link ak-last-upload" :disabled="creating" @click="useLastUpload">
+          使用上次归属 · {{ [lastUpload.product, ...lastUpload.modules].join(' / ') }}
+        </button>
         <template v-if="createTab==='link'">
           <p class="ek-muted" style="margin:0 0 10px">
             <b>禅道需求</b>可填地址或需求号（如 #6004）。系统会读取描述、验收标准、内嵌图文字，并从前 8 条链接中读取飞书、语雀和 Figma 文档。<br/>

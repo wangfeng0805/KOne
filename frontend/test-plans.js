@@ -49,6 +49,7 @@
       libraryId: { type: Number, default: 1 },
       tree: { type: Array, default: () => [] },
       user: { type: Object, default: () => ({}) },
+      suggestedScope: { type: Object, default: () => ({}) },
     },
     emits: ['open-case', 'changed'],
     setup(props, { emit, expose }) {
@@ -72,8 +73,11 @@
 
       // 新建/编辑计划弹窗
       const scopeOptions = ref({});
+      let scopeRequest = 0, libraryEpoch = 0;
       async function loadScope() {
-        scopeOptions.value = await props.api('/api/libraries/' + props.libraryId + '/scope', {quiet:true}).catch(() => ({}));
+        const ticket = ++scopeRequest;
+        const options = await props.api('/api/libraries/' + props.libraryId + '/scope', { quiet:true }).catch(() => ({}));
+        if (ticket === scopeRequest) scopeOptions.value = options || {};
       }
 
       function suggestScope(field, text, reply) {
@@ -87,6 +91,10 @@
 
       const planModal = reactive({
         scopeLocked: false,
+        preparing: false,
+        advanced: false,
+        defaults: null,
+        directory: null,
         open: false,
         saving: false,
         editingId: null,
@@ -158,6 +166,7 @@
       }
 
       async function loadPlans() {
+        const epoch = libraryEpoch;
         loading.value = true;
         try {
           const qs = new URLSearchParams({ library_id: String(props.libraryId || 1) });
@@ -166,16 +175,18 @@
           if (listFilters.status) qs.set('status', listFilters.status);
           if (listFilters.q.trim()) qs.set('q', listFilters.q.trim());
           const res = await props.api('/api/test-plans?' + qs.toString());
+          if (epoch !== libraryEpoch) return;
           plans.value = res.items || [];
           planVersions.value = res.versions || [];
           planProducts.value = res.products || [];
           if (res.statuses) planStatuses.value = res.statuses;
         } finally {
-          loading.value = false;
+          if (epoch === libraryEpoch) loading.value = false;
         }
       }
 
       async function openPlan(planId, resetFilter = true) {
+        const epoch = libraryEpoch;
         if (resetFilter) {
           Object.assign(detailFilters, { exec_status: '', assignee: '', module_id: null, q: '', page: 1 });
         }
@@ -189,11 +200,13 @@
           if (detailFilters.assignee) qs.set('assignee', detailFilters.assignee);
           if (detailFilters.module_id) qs.set('module_id', String(detailFilters.module_id));
           if (detailFilters.q.trim()) qs.set('q', detailFilters.q.trim());
-          activePlan.value = await props.api(`/api/test-plans/${planId}?` + qs.toString());
+          const plan = await props.api(`/api/test-plans/${planId}?` + qs.toString());
+          if (epoch !== libraryEpoch) return;
+          activePlan.value = plan;
           selectedRows.value = [];
           mode.value = 'plans';
         } finally {
-          detailLoading.value = false;
+          if (epoch === libraryEpoch) detailLoading.value = false;
         }
       }
 
@@ -202,8 +215,66 @@
         loadPlans();
       }
 
-      function openCreatePlan() {
-        loadScope();
+      const filtered = computed(() => Object.values(listFilters).some(Boolean));
+      function clearFilters() {
+        Object.assign(listFilters, { q: '', status: '', product: '', version: '' });
+        loadPlans();
+      }
+      const nextCase = computed(() => activePlan.value?.status === 'active' &&
+        activePlan.value.items?.find(r => r.applicable && r.exec_status === 'unexecuted'));
+
+      // Never infer a directory from a leaf label alone or bulk-add cases without confirmation.
+      function suggestedDirectory(scope) {
+        if (scope?.library_id !== props.libraryId || !scope.product) return null;
+        const candidates = flatModules.value.filter(node => {
+          const names = node.path.split(' / ');
+          return names[0] === scope.product && (names[1] || '') === (scope.module_name || '') &&
+            (!scope.module_id || node.id === scope.module_id) &&
+            (!scope.path || '/' + names.join('/') === scope.path);
+        });
+        return candidates.length === 1 ? candidates[0] : null;
+      }
+
+      function clearDefaults(keepProduct = false) {
+        const f = planModal.form;
+        for (const [key, value] of Object.entries(planModal.defaults || {})) {
+          if (f[key] === value && !(keepProduct && key === 'product')) f[key] = '';
+        }
+        if (planModal.directory?.id === f.module_id) f.module_id = null;
+        planModal.defaults = planModal.directory = null;
+      }
+
+      function proposedName(directory, version) {
+        const name = [...directory.path.split(' / ').slice(0, 2), version.trim(), '测试计划'].filter(Boolean).join(' ');
+        return name.length <= 256 && !plans.value.some(plan => plan.name === name) ? name : '';
+      }
+      function reviseName(version) {
+        const { form, directory, defaults } = planModal;
+        if (directory && defaults.name && form.name === defaults.name) {
+          defaults.name = form.name = proposedName(directory, version);
+        }
+      }
+
+      async function openCreatePlan() {
+        if (planModal.preparing) return;
+        const scope = props.suggestedScope;
+        const directory = suggestedDirectory(scope);
+        planModal.preparing = true;
+        const options = loadScope();
+        const ticket = scopeRequest;
+        // Version filters are free text. Validate against an actual case in this directory.
+        let version = '';
+        if (directory && scope.version && scope.version.length <= 64) {
+          const qs = new URLSearchParams({ library_id: props.libraryId, module_id: directory.id,
+            version: scope.version, size: 1 });
+          const cases = await props.api('/api/cases?' + qs, { quiet:true }).catch(() => null);
+          if (cases?.items?.[0]?.version === scope.version) version = scope.version;
+        }
+        await options;
+        if (ticket !== scopeRequest) return;
+        planModal.preparing = false;
+        planModal.defaults = planModal.directory = null;
+        planModal.advanced = false;
         planModal.scopeLocked = false;
         planModal.editingId = null;
         Object.assign(planModal.form, {
@@ -221,11 +292,25 @@
           module_id: null,
           default_assignee: props.user?.username || '',
         });
+        if (directory && scope === props.suggestedScope && suggestedDirectory(scope)?.id === directory.id) {
+          const { projects = [], environments = [] } = scopeOptions.value;
+          planModal.defaults = {
+            product: scope.product, version,
+            name: proposedName(directory, version),
+            project: projects.includes(scope.project) ? scope.project : '',
+            environment: environments.includes(scope.environment) ? scope.environment : '',
+          };
+          Object.assign(planModal.form, planModal.defaults);
+          planModal.directory = directory;
+        }
         planModal.open = true;
       }
 
       function openEditPlan(p) {
         loadScope();
+        planModal.preparing = false;
+        planModal.defaults = planModal.directory = null;
+        planModal.advanced = true;
         planModal.scopeLocked = p.metrics.executed > 0;
         planModal.editingId = p.id;
         Object.assign(planModal.form, {
@@ -247,6 +332,8 @@
       }
 
       async function savePlan() {
+        if (planModal.saving) return;
+        const epoch = libraryEpoch;
         const f = planModal.form;
         if (!f.name.trim()) return ElMessage.warning('请输入测试计划名称');
         planModal.saving = true;
@@ -268,6 +355,7 @@
                 end_date: f.end_date || '',
               },
             });
+            if (epoch !== libraryEpoch) return;
             ElMessage.success('测试计划已更新');
             planModal.open = false;
             if (activePlan.value?.id === updated.id) await openPlan(updated.id, false);
@@ -292,15 +380,17 @@
                 default_assignee: f.default_assignee || '',
               },
             });
+            if (epoch !== libraryEpoch) return;
             if (created.inapplicable) ElMessage.warning('计划已创建，已跳过不适用的 ' + created.inapplicable + ' 条用例');
             else ElMessage.success('测试计划已创建');
             planModal.open = false;
             await loadPlans();
+            if (epoch !== libraryEpoch) return;
             await openPlan(created.id);
           }
           emit('changed');
         } finally {
-          planModal.saving = false;
+          if (epoch === libraryEpoch) planModal.saving = false;
         }
       }
 
@@ -517,6 +607,7 @@
 
       // 多维统计
       async function loadStats() {
+        const epoch = libraryEpoch;
         statsLoading.value = true;
         try {
           const qs = new URLSearchParams({ library_id: String(props.libraryId || 1) });
@@ -524,6 +615,7 @@
           if (statsFilters.version) qs.set('version', statsFilters.version);
           if (statsFilters.product) qs.set('product', statsFilters.product);
           const res = await props.api('/api/test-plans/stats?' + qs.toString());
+          if (epoch !== libraryEpoch) return;
           Object.assign(statsData.summary, res.summary || {});
           statsData.by_version = res.by_version || [];
           statsData.by_module = res.by_module || [];
@@ -531,7 +623,7 @@
           statsData.plans = res.plans || [];
           statsData.versions = res.versions || [];
         } finally {
-          statsLoading.value = false;
+          if (epoch === libraryEpoch) statsLoading.value = false;
         }
       }
 
@@ -552,8 +644,15 @@
       }
 
       watch(() => props.libraryId, () => {
+        libraryEpoch++;
+        scopeRequest++;
+        planModal.saving = detailLoading.value = statsLoading.value = false;
+        plans.value = planProducts.value = planVersions.value = [];
+        Object.assign(statsFilters, { plan_id: null, version: '', product: '' });
+        scopeOptions.value = {};
+        planModal.open = planModal.preparing = addModal.open = execDrawer.open = false;
         activePlan.value = null;
-        loadPlans();
+        clearFilters();
         if (mode.value === 'stats') loadStats();
       });
 
@@ -572,7 +671,8 @@
         planVersions,
         planProducts,
         planStatuses,
-        listFilters,
+        listFilters, filtered, clearFilters,
+        clearDefaults, reviseName, nextCase,
         activePlan,
         detailLoading,
         detailFilters,
@@ -636,7 +736,7 @@
             <button type="button" :class="{active: mode==='plans'}" @click="switchMode('plans')">测试计划与执行</button>
             <button type="button" :class="{active: mode==='stats'}" @click="switchMode('stats')">多维统计报告（版本 / 模块 / 执行人）</button>
           </div>
-          <el-button v-if="mode==='plans' && !activePlan" type="primary" @click="openCreatePlan">＋ 新建测试计划</el-button>
+          <el-button v-if="mode==='plans' && !activePlan" type="primary" :loading="planModal.preparing" @click="openCreatePlan">＋ 新建测试计划</el-button>
         </header>
 
         <!-- ==================== 视图 1A：测试计划列表 ==================== -->
@@ -699,7 +799,10 @@
               </div>
             </article>
           </div>
-          <el-empty v-else description="暂无测试计划，点击右上角「＋ 新建测试计划」或从用例管理勾选加入计划" />
+          <el-empty v-else-if="!loading" :description="filtered ? '没有匹配的测试计划' : '暂无测试计划，可先创建计划，再从用例库选取用例。'">
+            <el-button v-if="filtered" @click="clearFilters">清空筛选</el-button>
+            <el-button v-else type="primary" :loading="planModal.preparing" @click="openCreatePlan">创建首个计划</el-button>
+          </el-empty>
         </template>
 
         <!-- ==================== 视图 1B：单个测试计划独立执行工作台 ==================== -->
@@ -712,7 +815,11 @@
             </el-select>
             <el-button size="small" @click="openEditPlan(activePlan)">编辑计划信息</el-button>
             <el-button size="small" @click="jumpToPlanStats(activePlan.id)">查看本计划多维统计</el-button>
-            <el-button size="small" type="primary" @click="openAddCasesModal">＋ 添加引用用例</el-button>
+            <el-button size="small" :type="nextCase ? 'default' : 'primary'" @click="openAddCasesModal">
+              {{ activePlan.metrics.total ? '＋ 添加引用用例' : '下一步：添加引用用例' }}
+            </el-button>
+            <el-button v-if="nextCase" size="small" type="primary" :title="nextCase.title"
+              @click="openExecDrawer(nextCase)">下一步：开始执行</el-button>
           </div>
 
           <div class="tg-kpis">
@@ -783,7 +890,7 @@
               <el-button size="small" type="danger" link @click="runBatchRemove">移出本计划</el-button>
             </div>
 
-            <el-table border :data="activePlan.items" v-loading="detailLoading" @selection-change="s => selectedRows = s" empty-text="当前计划暂无用例，点击右上角「＋ 添加引用用例」引入">
+            <el-table border :data="activePlan.items" v-loading="detailLoading" @selection-change="s => selectedRows = s" :empty-text="activePlan.metrics.total ? '未找到匹配用例，可调整上方筛选条件' : '请先添加引用用例。'">
               <el-table-column type="selection" width="42" />
               <el-table-column prop="case_id" label="ID" width="72">
                 <template #default="{row}"><b>#{{ row.case_id }}</b></template>
@@ -947,90 +1054,108 @@
         <!-- ==================== 新建 / 编辑测试计划弹窗 ==================== -->
         <el-dialog v-model="planModal.open" :title="planModal.editingId ? '编辑测试计划' : '新建测试计划'" width="min(94vw, 580px)" append-to-body>
           <el-form label-width="106px" @submit.prevent="savePlan">
+            <div v-if="planModal.defaults" class="tg-toolbar" style="margin-bottom:12px">
+              <span class="tg-sub">根据当前用例目录及筛选预填，可修改</span>
+              <el-button link type="primary" @click="clearDefaults()">清除预填</el-button>
+            </div>
             <el-form-item label="计划名称" required>
               <el-input v-model="planModal.form.name" maxlength="256" placeholder="如：V3.2 营销与会员全量回归计划" />
             </el-form-item>
             <el-row :gutter="12">
-              <el-col :span="12">
-                <el-form-item label="目标版本">
-                  <el-input v-model="planModal.form.version" maxlength="64" placeholder="如：V3.2" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="12">
-                <el-form-item label="计划状态">
-                  <el-select v-model="planModal.form.status" style="width:100%">
-                    <el-option v-for="(label, k) in planStatuses" :key="k" :value="k" :label="label" />
-                  </el-select>
-                </el-form-item>
-              </el-col>
-            </el-row>
-            <el-row :gutter="12">
-              <el-col :span="12">
+              <el-col :xs="24" :sm="12">
                 <el-form-item label="所属产品">
-                  <el-select v-model="planModal.form.product" filterable allow-create default-first-option clearable placeholder="选择或输入产品" style="width:100%">
+                  <el-select v-model="planModal.form.product" @change="clearDefaults(true)" filterable allow-create default-first-option clearable placeholder="选择或输入产品" style="width:100%">
                     <el-option v-for="p in topProducts" :key="p" :value="p" :label="p" />
                   </el-select>
                 </el-form-item>
               </el-col>
-              <el-col :span="12">
-                <el-form-item label="关联项目">
-                  <el-autocomplete v-model="planModal.form.project" clearable :disabled="planModal.scopeLocked"
-                    :fetch-suggestions="(text, reply) => suggestScope('projects', text, reply)"
-                    placeholder="客户/项目" style="width:100%" />
+              <el-col :xs="24" :sm="12">
+                <el-form-item label="目标版本">
+                  <el-input v-model="planModal.form.version" @input="reviseName" maxlength="64" placeholder="如：V3.2" />
                 </el-form-item>
               </el-col>
             </el-row>
-            <el-row :gutter="12">
-              <el-col :span="12">
-                <el-form-item label="适用客户">
-                  <el-autocomplete v-model="planModal.form.customer" clearable :disabled="planModal.scopeLocked"
-                    :fetch-suggestions="(text, reply) => suggestScope('customers', text, reply)"
-                    placeholder="可从项目推导" style="width:100%" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="12">
-                <el-form-item label="测试环境">
-                  <el-autocomplete v-model="planModal.form.environment" clearable :disabled="planModal.scopeLocked"
-                    :fetch-suggestions="(text, reply) => suggestScope('environments', text, reply)"
-                    placeholder="如 UAT" style="width:100%" />
-                </el-form-item>
-              </el-col>
-            </el-row>
-            <p style="margin:-6px 0 16px 106px;font-size:12px;color:#536987">{{ planModal.scopeLocked
-              ? '已有执行结果。切换客户、项目或环境请新建计划，或先重置为未执行。'
-              : '留空表示不限。分步执行按所填范围匹配定制预期，未匹配时沿用标准预期。' }}</p>
-            <el-row :gutter="12">
-              <el-col :span="12">
-                <el-form-item label="负责人">
-                  <el-select v-model="planModal.form.owner" filterable allow-create default-first-option clearable style="width:100%">
-                    <el-option v-for="u in users" :key="u.username" :value="u.username" :label="(u.display_name || u.username) + ' (' + u.username + ')'" />
-                  </el-select>
-                </el-form-item>
-              </el-col>
-              <el-col :span="12">
-                <el-form-item label="起止日期">
-                  <div style="display:flex;gap:6px;width:100%">
-                    <el-input v-model="planModal.form.start_date" placeholder="开始 YYYY-MM-DD" />
-                    <el-input v-model="planModal.form.end_date" placeholder="结束 YYYY-MM-DD" />
-                  </div>
-                </el-form-item>
-              </el-col>
-            </el-row>
+            <div v-if="planModal.directory && !planModal.form.module_id" class="tg-toolbar" style="margin-bottom:12px">
+              <span class="tg-sub">{{ planModal.directory.path }}</span>
+              <el-button type="primary" link @click="planModal.form.module_id=planModal.directory.id">选用此目录</el-button>
+            </div>
             <template v-if="!planModal.editingId">
               <el-form-item label="初始引入目录">
                 <el-select v-model="planModal.form.module_id" clearable filterable placeholder="可选：直接将该目录及子目录用例加入计划" style="width:100%">
                   <el-option v-for="m in flatModules" :key="m.id" :value="m.id" :label="m.path + ' (' + m.count + '条)'" />
                 </el-select>
               </el-form-item>
+              <p v-if="planModal.form.module_id" class="tg-sub" style="margin:-8px 0 12px">创建时会引入该目录及子目录下的适用用例，不限版本和需求号。</p>
               <el-form-item v-if="planModal.form.module_id" label="默认执行人">
                 <el-select v-model="planModal.form.default_assignee" filterable allow-create default-first-option clearable style="width:100%">
                   <el-option v-for="u in users" :key="u.username" :value="u.username" :label="u.display_name || u.username" />
                 </el-select>
               </el-form-item>
             </template>
-            <el-form-item label="计划说明">
-              <el-input v-model="planModal.form.description" type="textarea" :rows="2" maxlength="4000" placeholder="测试范围、准出标准或注意事项" />
-            </el-form-item>
+            <el-button v-if="!planModal.editingId" link type="primary" style="margin-bottom:14px"
+              :aria-expanded="planModal.advanced" @click="planModal.advanced=!planModal.advanced">
+              {{ planModal.advanced ? '收起高级设置' : '高级设置' }}
+            </el-button>
+            <span v-if="!planModal.advanced" class="tg-sub" style="margin-left:10px">
+              {{ rangeLabel(planModal.form) }} · {{ planStatuses[planModal.form.status] }} · {{ planModal.form.owner || user.username }}
+            </span>
+            <div v-show="planModal.advanced">
+              <el-row :gutter="12">
+                <el-col :xs="24" :sm="12">
+                  <el-form-item label="关联项目">
+                    <el-autocomplete v-model="planModal.form.project" clearable :disabled="planModal.scopeLocked"
+                      :fetch-suggestions="(text, reply) => suggestScope('projects', text, reply)"
+                      placeholder="客户/项目" style="width:100%" />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :sm="12">
+                  <el-form-item label="适用客户">
+                    <el-autocomplete v-model="planModal.form.customer" clearable :disabled="planModal.scopeLocked"
+                      :fetch-suggestions="(text, reply) => suggestScope('customers', text, reply)"
+                      placeholder="可从项目推导" style="width:100%" />
+                  </el-form-item>
+                </el-col>
+              </el-row>
+              <el-row :gutter="12">
+                <el-col :xs="24" :sm="12">
+                  <el-form-item label="测试环境">
+                    <el-autocomplete v-model="planModal.form.environment" clearable :disabled="planModal.scopeLocked"
+                      :fetch-suggestions="(text, reply) => suggestScope('environments', text, reply)"
+                      placeholder="如 UAT" style="width:100%" />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :sm="12">
+                  <el-form-item label="计划状态">
+                    <el-select v-model="planModal.form.status" style="width:100%">
+                      <el-option v-for="(label, k) in planStatuses" :key="k" :value="k" :label="label" />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+              </el-row>
+              <p style="margin:-6px 0 16px 106px;font-size:12px;color:#536987">{{ planModal.scopeLocked
+                ? '已有执行结果。切换客户、项目或环境请新建计划，或先重置为未执行。'
+                : '留空表示不限。分步执行按所填范围匹配定制预期，未匹配时沿用标准预期。' }}</p>
+              <el-row :gutter="12">
+                <el-col :xs="24" :sm="12">
+                  <el-form-item label="负责人">
+                    <el-select v-model="planModal.form.owner" filterable allow-create default-first-option clearable style="width:100%">
+                      <el-option v-for="u in users" :key="u.username" :value="u.username" :label="(u.display_name || u.username) + ' (' + u.username + ')'" />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :sm="12">
+                  <el-form-item label="起止日期">
+                    <div style="display:flex;gap:6px;width:100%">
+                      <el-input v-model="planModal.form.start_date" placeholder="开始 YYYY-MM-DD" />
+                      <el-input v-model="planModal.form.end_date" placeholder="结束 YYYY-MM-DD" />
+                    </div>
+                  </el-form-item>
+                </el-col>
+              </el-row>
+              <el-form-item label="计划说明">
+                <el-input v-model="planModal.form.description" type="textarea" :rows="2" maxlength="4000" placeholder="测试范围、准出标准或注意事项" />
+              </el-form-item>
+            </div>
           </el-form>
           <template #footer>
             <el-button @click="planModal.open=false">取消</el-button>

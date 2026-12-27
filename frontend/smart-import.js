@@ -5,7 +5,7 @@ window.SmartImport = {
     confirmWrite: { type: Function, required: true },
     file: File, libraryId: Number, moduleId: Number,
   },
-  emits: ['close', 'done'],
+  emits: ['close', 'done', 'directory'],
   setup(props, {emit}) {
     const {ref, reactive, computed, watch, onBeforeUnmount} = Vue;
     const picker = ref(null), file = ref(null), dragging = ref(false);
@@ -19,6 +19,12 @@ window.SmartImport = {
     const locked = computed(() => ['confirm','write'].includes(pending.value));
     const selected = computed(() => libraries.value.find(l => l.id === destination.value));
     const current = computed(() => props.libraryId === destination.value && modules.value.find(m=>m.id===props.moduleId));
+    const last = computed(()=>{
+      const saved=window.AssistMemory?.get('importFolder');
+      if(!saved || saved.library!==destination.value || props.libraryId!==destination.value)return null;
+      return modules.value.find(m=>m.id===saved.id && m.label===saved.label);
+    });
+    const target = computed(()=>analysis.value?.missing_module===result.value?.total && choices.module_id>0 ? choices.module_id : null);
     const folder = computed(() => choices.module_id === 0 ? '暂不分模块' : modules.value.find(m => m.id === choices.module_id)?.label);
     const questions = computed(() => {
       const items = result.value?.analysis?.questions || [];
@@ -172,6 +178,10 @@ window.SmartImport = {
         result.value = response;
         analysis.value = response.analysis;
         done.value = true;
+        if (!disposed && destination.value===props.libraryId && choices.module_id>0 && folder.value &&
+            preview.analysis.missing_module && response.created+response.updated>0) {
+          window.AssistMemory?.set('importFolder',{library:destination.value,id:choices.module_id,label:folder.value});
+        }
         settings.value = false;
         emit('done',{libraryId:destination.value,file:file.value,result:response});
       } catch(e) {
@@ -192,7 +202,7 @@ window.SmartImport = {
     }
     watch(()=>props.file, value=>{ if(value) chooseFiles([value]); }, {immediate:true});
     loadLibraries();
-    return {picker,file,dragging,choices,settings,selected,libraries,destination,modules,folder,current,
+    return {picker,file,dragging,choices,settings,selected,libraries,destination,modules,folder,current,last,target,
       libraryError,moduleError,loadLibraries,loadModules,pending,result,analysis,error,locked,done,canImport,
       row,rowIndex,errorsShown,warningsShown,sourceOptions,questions,statusLabel,chooseFiles,chooseLibrary,choose,chooseColumn,columnLabel,drop,analyze,submit,close};
   },
@@ -269,6 +279,7 @@ window.SmartImport = {
               </template>
             </select>
             <div v-if="q.key==='module_id'" class="si-shortcuts">
+              <button v-if="last && last.id!==current?.id" type="button" class="si-link" @click="choose('module_id',last.id)">上次导入 · {{last.label}}</button>
               <button v-if="current" type="button" class="si-link" @click="choose('module_id',current.id)">使用当前模块 · {{current.label}}</button>
               <button type="button" class="si-link" @click="choose('module_id',0)">暂不分模块</button>
               <small>仅影响无法判断归属的用例，其他用例沿用表中模块。</small>
@@ -366,6 +377,7 @@ window.SmartImport = {
 
       <template #footer>
         <span v-if="!done" class="si-footer-text">{{questions.length?'请先确认以上信息':file && !error?'确认前不会写入用例库':''}}</span>
+        <el-button v-if="done && destination===libraryId" type="primary" @click="$emit('directory',target)">{{target?'查看导入目录':'查看用例库'}}</el-button>
         <el-button :disabled="locked" @click="close">{{ done?'完成':'取消' }}</el-button>
         <el-button v-if="file && !done" type="primary" :disabled="!canImport"
           :loading="pending==='write'" @click="submit">确认导入</el-button>

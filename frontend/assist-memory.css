@@ -1,0 +1,14 @@
+/* The visual suggestion never changes the input value before acceptance. */
+[data-assist]::placeholder{color:transparent!important;opacity:0!important}
+.assist-overlay{position:absolute;z-index:3;display:flex;align-items:center;overflow:hidden;pointer-events:none;white-space:pre;text-align:left}
+.assist-prefix{flex:none;visibility:hidden;font:inherit;letter-spacing:inherit;white-space:pre}
+.assist-overlay .assist-ghost{display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:100%;font:inherit;letter-spacing:inherit;line-height:inherit;color:#75859e;background:none;border:0;padding:0;margin:0;cursor:pointer;pointer-events:auto;white-space:pre}
+.assist-ghost span{overflow:hidden;text-overflow:ellipsis;white-space:pre;min-width:0}
+.assist-ghost small{font-size:11px;color:#72849d;flex:none}
+.assist-ghost kbd{flex:none;font:500 11px/16px system-ui;border-radius:4px;padding:0 5px;color:#536b8a;background:#f2f6fc;border:1px solid #d9e3ef}
+.assist-ghost:hover span{color:#2858ae}
+.assist-overlay .assist-ghost kbd[hidden]{display:none}
+@media(pointer:coarse){.assist-ghost kbd{font-size:0}.assist-ghost kbd::after{content:'补齐';font-size:11px}}
+.desk-start .desk-more{display:inline-flex;align-items:center;gap:6px;border-color:transparent;background:transparent;color:#566d8b}
+.desk-start .desk-more::after{content:'';width:5px;height:5px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+.desk-start .desk-more[aria-expanded=true]::after{transform:translateY(1px) rotate(225deg)}

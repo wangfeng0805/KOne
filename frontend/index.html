@@ -44,6 +44,10 @@
       </nav>
       <el-button v-if="uiStyle==='ai' && canQA && !(area==='work' && (inHub || (workspace==='analysis' && !matrixMode)))" link type="primary" @click="enterQA('analysis')">返回 AI 对话</el-button>
       <div class="spacer"></div>
+      <button class="sc-trigger" type="button" aria-label="全部功能" :title="'搜索功能 '+simple.keyLabel" aria-haspopup="dialog" @click="simple.show">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <span>全部功能</span><kbd>{{simple.keyLabel}}</kbd>
+      </button>
       <el-radio-group :model-value="uiStyle" @change="setUiStyle" size="small" aria-label="界面风格"><el-radio-button value="traditional">传统风格</el-radio-button><el-radio-button value="ai" class="ai-native-style-toggle"><span class="ai-native-style-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 20.2 7v10L12 21.5 3.8 17V7Z" fill="none" stroke="currentColor" stroke-width="1.4"/><ellipse cx="12" cy="12" rx="9.5" ry="3.6" transform="rotate(-35 12 12)" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".75"/><path d="m12 6 1.7 4.3L18 12l-4.3 1.7L12 18l-1.7-4.3L6 12l4.3-1.7Z" fill="currentColor"/><circle cx="19.6" cy="6.7" r="1.6" fill="currentColor"/></svg>AI Native 风格</span></el-radio-button></el-radio-group>
       <div class="topbar-help" role="group" aria-label="帮助与反馈">
         <button type="button" class="operation-guide-trigger" @click="guideOpen=true" aria-haspopup="dialog" aria-label="系统操作指引" title="系统操作指引">
@@ -66,6 +70,7 @@
           <el-dropdown-item v-if="user.role==='admin'" command="newUser">新建用户</el-dropdown-item>
           <el-dropdown-item v-if="user.role==='admin'" command="staff">角色管理</el-dropdown-item>
           <el-dropdown-item v-if="user.role==='admin'" command="support">意见管理</el-dropdown-item>
+          <el-dropdown-item command="localMemory">本地记忆</el-dropdown-item>
           <el-dropdown-item command="memories">我的记忆</el-dropdown-item>
           <el-dropdown-item command="metrics">AI 调用与反馈</el-dropdown-item>
           <el-dropdown-item v-if="canQA" command="logs">操作日志</el-dropdown-item>
@@ -100,8 +105,8 @@
         @import="openImport" @resume="openReportTask" @cases="enterQA('cases')"></home-desk>
       <el-alert v-if="aiHome.error && !aiHome.optionsOpen" :title="aiHome.error" type="error"/>
       <p v-if="!aiCapabilities.length && !desk.actions.length">当前角色尚无已开放的对话能力，请联系管理员。</p>
-      <div class="ai-native-shortcuts"><el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button><el-button @click="navigate('links')">需求池</el-button><el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button><el-button v-if="canQA" @click="enterQA('plans')">测试计划</el-button><el-button v-if="canQA" @click="enterQA('reviews')">用例评审</el-button><el-button v-if="canQA" @click="enterQA('matrix')">测试点覆盖矩阵</el-button><el-button @click="navigate('knowledge')">知识库</el-button></div>
-      <work-report @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" :patrol-only="!aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
+      <div class="ai-native-shortcuts"><el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button><el-button @click="navigate('links')">需求池</el-button><el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button><el-button @click="navigate('knowledge')">知识库</el-button></div>
+      <work-report :simple="true" :active-job-id="jobId" @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" :patrol-only="!aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </main>
     <el-dialog v-model="aiHome.optionsOpen" class="assign-story" width="min(94vw,580px)" append-to-body
       :title="aiHome.step==='assign'?'确认委派给小卡':aiHome.step==='bug'?'确认缺陷来源':'这次测试由谁来做？'"
@@ -492,6 +497,12 @@
         <!-- 列表（浏览与搜索结果共用） -->
         <el-table border @header-dragend="(width,old,column)=>saveColumnWidth('cases',width,column)" :data="pagedCases" v-loading="loading" height="100%" class="case-grid"
                   @selection-change="s => selected = s" @row-dblclick="r => openCase(r.id)">
+          <template #empty>
+            <div class="sc-empty" v-if="!loading">
+              <template v-if="totalAll">未找到匹配用例 <el-button link type="primary" @click="showCases(null)">重置并查看全部</el-button></template>
+              <template v-else>这个库还没有用例 <el-button link type="primary" @click="openImport()">从表格导入</el-button></template>
+            </div>
+          </template>
           <el-table-column type="selection" width="40" :fixed="caseColumns.some(c=>c.fixed==='left') ? 'left' : false" />
           <template v-for="column in visibleCaseColumns" :key="column.key">
 <el-table-column v-if="column.key==='id'" :key="column.key" sortable :sort-method="(a,b)=>compareCaseColumn(a,b,'id')" prop="id" label="ID" :fixed="column.fixed || false" :width="column.width || 70" :column-key="column.key" :resizable="true"><template #header><case-column-header :column="column" @drag="dragCaseColumn=$event" @move="moveCaseColumn" @hide="setCaseColumnVisible(column,false)"/></template></el-table-column>
@@ -560,7 +571,7 @@
       </el-main>
 
       <el-main v-if="workspace==='plans'" class="main" style="padding:0">
-        <test-plans-view :token="token" ref="plansViewRef" :api="api" :library-id="libraryId" :tree="tree" :user="user"
+        <test-plans-view :suggested-scope="planScope" :token="token" ref="plansViewRef" :api="api" :library-id="libraryId" :tree="tree" :user="user"
                          @open-case="openCase" @changed="onGovernanceChanged"></test-plans-view>
       </el-main>
 
@@ -578,7 +589,7 @@
           </div>
           <div class="knowledge-form" v-if="!featureState.id">
             <div class="zt-row">
-              <el-input ref="knowledgeInput" v-model="knowledge.q" clearable :disabled="knowledge.busy"
+              <el-input ref="knowledgeInput" v-ghost="{channel:'knowledge',hint:simple.knowledgeHint,context:[knowledge.product,knowledge.module].filter(Boolean).join('/'),disabled:!!knowledge.file}" v-model="knowledge.q" clearable :disabled="knowledge.busy"
                         placeholder="输入关键词搜历史文档、产品规则、用例或附件（空格分隔多词），或粘贴截图"
                         @keydown.enter="$enter($event, searchKnowledge)" @clear="clearKnowledge" />
               <el-button type="primary" :loading="knowledge.busy" @click="searchKnowledge">检索</el-button>
@@ -595,6 +606,8 @@
               <el-select size="small" v-model="knowledge.module" clearable filterable :placeholder="knowledge.product ? '模块 · 全部' : '模块（先选产品联动）'" aria-label="按模块筛选知识" style="width:168px" @change="onKnowledgeModuleChange">
                 <el-option v-for="m in knowledgeModules" :key="m" :value="m" :label="m"/>
               </el-select>
+              <el-button v-if="knowledge.product||knowledge.module" size="small" link :disabled="knowledge.busy" @click="widenKnowledge">清除范围</el-button>
+              <el-button v-if="knowledgeDirectory && canQA" size="small" link type="primary" @click="showCases(knowledgeDirectory)">同目录用例</el-button>
               <input ref="filePicker" type="file" hidden accept=".docx,.pdf,.xlsx,.csv,.md,.txt,.png,.jpg,.jpeg,.webp,.bmp"
                 @change="pickKnowledge($event.target.files[0]);$event.target.value=''" />
               <el-button size="small" :disabled="knowledge.busy" @click="filePicker.click()" title="上传截图或文档检索相似用例与资料">上传图片或文档</el-button>
@@ -619,15 +632,16 @@
                 :product="knowledge.product" :module-name="knowledge.module"
                 :searching="knowledge.busy" :kind="knowledge.kind" :project="filters.project || ''"></enterprise-knowledge>
           </div>
-          <archive-knowledge ref="archiveRef" v-show="!featureState.id && ['all','document'].includes(knowledge.kind)" :api="api" :library-id="libraryId" :can-manage="user.role==='admin'"
+          <archive-knowledge :key="user.id+':'+libraryId" @scope-change="onArchiveScopeChange" ref="archiveRef" v-show="!featureState.id && ['all','document'].includes(knowledge.kind)" :api="api" :library-id="libraryId" :can-manage="user.role==='admin'"
               :token="token" :product="knowledge.product" :module-name="knowledge.module" :query="knowledge.q" :searching="knowledge.busy"
               @promoted="$refs.enterpriseRef?.reload?.()"
               @feature-bound="$refs.featureTreeRef?.reload?.()"
               @edit-prd="editArchivePrd" @select-scope="onSelectFeatureScope"></archive-knowledge>
           <el-alert v-for="warning in knowledge.warnings" :key="warning" type="warning" :title="warning" :closable="false"/>
+          <el-button v-if="knowledge.warnings.length && !knowledge.searched && !knowledge.busy && (knowledge.file || knowledge.q.trim())" type="primary" link @click="searchKnowledge">重试检索</el-button>
           <section v-if="knowledge.busy" aria-live="polite" class="quiet">正在比对用例与附件…</section>
           <section v-else-if="knowledge.searched" class="search-results">
-            <h2>{{ knowledge.items.length ? '找到 ' + knowledge.items.length + ' 条相关结果' : '未找到匹配内容，请更换关键词或文件' }}</h2>
+            <h2>当前用例库 · {{ knowledge.items.length ? '找到 ' + knowledge.items.length + ' 条相关结果' : '未找到匹配内容，请更换关键词或文件' }}</h2>
             <article v-for="(item,index) in knowledge.items" :key="index" class="knowledge-hit">
               <a v-if="item.kind==='image' && item.attachment_id" :href="'/api/attachments/'+item.attachment_id+'/file?token='+token" target="_blank" rel="noreferrer">
                 <img :src="'/api/attachments/'+item.attachment_id+'/file?token='+token" :alt="item.title" />
@@ -1231,7 +1245,7 @@
                accept=".docx,.pdf,.md,.txt,.xlsx,.csv,.png,.jpg,.jpeg,.webp" @change="onChatFilesSelected" />
         <div class="ai-footer" v-if="activeJob?.status!=='tasks'">
           <div class="ai-input">
-            <el-input v-model="chatInput" :disabled="ztLoading" type="textarea" :autosize="{minRows:2,maxRows:6}"
+            <el-input v-model="chatInput" v-ghost="{channel:'qa',context:jobId,hint:simple.qaHint,disabled:!!pendingFiles.length||!!chatSource}" :disabled="ztLoading" type="textarea" :autosize="{minRows:2,maxRows:6}"
                       :placeholder="jobId ? '针对当前任务提问，或输入新的禅道需求链接或指令' : '输入禅道需求链接、测试指令，或提问和查询已有用例'"
                       enterkeyhint="send" @keydown.enter="$enter($event, sendChat)" />
             <el-button type="primary" :disabled="busy || !!ztUrl.trim() || !chatInput.trim()" :loading="chatting" @click="sendChat">{{ chatSource?.kind==='story' ? '读取需求' : chatSource?.kind==='bug' ? '核对缺陷' : '提问' }}</el-button>
@@ -1384,7 +1398,7 @@
         <el-button v-if="readyItems.length" type="primary" :loading="batchView.busy" @click="undoBatch()">{{ conflictItems.length ? '跳过冲突，回退 '+readyItems.length+' 条' : readyItems.length===batchView.items.length ? '回退本次操作' : '回退剩余 '+readyItems.length+' 条' }}</el-button>
       </template>
     </el-dialog>
-    <el-drawer v-model="editorOpen" :title="editing.id ? ('编辑用例 #' + editing.id) : (pendingDraft ? '编辑草稿' : '创建用例')" size="min(100%, 1024px)" destroy-on-close>
+    <el-drawer class="case-editor" v-model="editorOpen" :title="editing.id ? ('编辑用例 #' + editing.id) : (pendingDraft ? '编辑草稿' : '创建用例')" size="min(100%, 1024px)" destroy-on-close>
       <div @paste="onEditorPaste">
       <draft-review v-if="pendingDraft && draftCard?.self_review" :editing="true" :card="draftCard" :busy="busy" @ack="acknowledgeReview"></draft-review>
       <el-tabs v-model="editorTab">
@@ -1421,6 +1435,11 @@
               <div class="muted" style="margin-top:2px">可直接从下拉选择已有节点，也可直接输入新模块/菜单名称保存时自动建树</div>
             </el-form-item>
 
+            <div v-if="!editing.id && !pendingDraft" class="sc-defaults">
+              <span>{{ [editing.case_type, 'P'+editing.priority, editing.version, ...(editing.projects||[]).map(projectLabel)].filter(Boolean).join(' · ') }}</span>
+              <el-button type="primary" link :aria-expanded="simple.advanced" aria-label="高级设置" @click="simple.advanced=!simple.advanced">高级设置 {{simple.advanced?'⌃':'⌄'}}</el-button>
+            </div>
+            <div v-show="editing.id || pendingDraft || simple.advanced">
             <el-row :gutter="14">
               <el-col :xs="24" :md="12"><el-form-item label="适用项目">
                 <el-select v-model="editing.projects" multiple filterable allow-create default-first-option clearable
@@ -1467,6 +1486,7 @@
               </el-form-item></el-col>
             </el-row>
 
+            </div>
             <el-form-item label="用例名称" required>
               <el-input v-model="editing.title" @keydown.enter="$enter($event, saveCase)" placeholder="功能点-场景，如：次卡核销-剩余次数为0时核销" @input="checkSimilar" />
             </el-form-item>
@@ -1599,6 +1619,7 @@
 
             <el-form-item v-if="editing.id" label="修改说明"><el-input v-model="editing.note" @keydown.enter="$enter($event, saveCase)" placeholder="可选，记录到修改历史" /></el-form-item>
             <el-form-item>
+              <el-button v-if="editing.id && simple.savedCase===editing.id && !pendingDraft" @click="openQuickPlanModal([editing])">加入测试计划</el-button>
               <el-button type="primary" :loading="accepting || uploadingCase" :disabled="!!pendingDraft && (busy || reviewRequired(draftCard))" @click="saveCase">{{ pendingDraft ? '保存并入库' : '保存' }}</el-button>
               <el-button @click="editorOpen=false">返回</el-button>
               <el-tooltip v-if="editing.id" :content="meta.automation?.reason || '当前不会操作业务系统'">
@@ -1741,8 +1762,26 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="simple.open" class="sc-dialog" title="全部功能" width="min(580px,94vw)" append-to-body destroy-on-close @opened="simple.focus">
+      <input id="sc-query" v-model="simple.query" autocomplete="off" role="combobox" aria-label="搜索功能" aria-controls="sc-list" aria-expanded="true"
+        :aria-activedescendant="simple.options.length?'sc-item-'+simple.cursor:undefined" placeholder="搜索功能或输入问题"
+        @keydown.down.prevent="simple.move(1)" @keydown.up.prevent="simple.move(-1)" @keydown.enter="$enter($event,()=>simple.run())" />
+      <div id="sc-list" role="listbox" aria-label="可用功能">
+        <div v-for="(opt,i) in simple.options" :id="'sc-item-'+i" :key="i" role="option" :aria-selected="i===simple.cursor" @click="simple.run(i)">
+          <small>{{opt.section}}</small><span>{{opt.name}}</span><b v-if="i===simple.cursor" aria-hidden="true">↵</b>
+        </div>
+        <div v-if="!simple.options.length" class="sc-empty">暂未找到可用功能，请换个关键词</div>
+      </div>
+      <div class="sc-help">↑ ↓ 选择　 Enter 打开　 Esc 关闭</div>
+    </el-dialog>
+    <el-dialog v-model="simple.settings" class="local-options" title="本地记忆" width="min(440px,94vw)" append-to-body destroy-on-close>
+      <label><input type="checkbox" :checked="simple.enabled" @change="simple.toggle($event.target.checked)"> 记住常用问题和选择</label>
+      <p>仅用于当前浏览器、账号和用例库。保存近期短问题（最多 30 天）、知识筛选、最近任务和导入目录。关闭会清空这些记录，不影响云端对话。</p>
+      <p>灰字提示出现时按 Tab 补齐，Esc 忽略。补齐后仍需自己发送。</p>
+      <el-button @click="simple.clear">清空本地记忆</el-button>
+    </el-dialog>
     <smart-import v-if="canQA && importOpen" :api="api" :confirm-write="confirmWrite" :file="importFile"
-        :library-id="libraryId" :module-id="moduleId" @close="closeImport" @done="finishImport">
+        :library-id="libraryId" :module-id="caseScope.module_id" @directory="viewDirectory" @close="closeImport" @done="finishImport">
       <template #preview="{ importPreview }">
         <el-popover trigger="click" placement="bottom-end" :width="480"><template #reference><el-button size="small" style="margin-bottom:8px">自定义列</el-button></template><p>勾选显示字段，左右拖动调整顺序</p><div style="display:flex;flex-wrap:wrap;gap:8px"><div v-for="col in listLayouts.list3" :key="col.key" draggable="true" @dragstart="listDrag=col.key" @dragover.prevent @drop.prevent="listMove('list3',col.key)" style="border:1px solid #ddd;padding:6px;cursor:grab"><el-checkbox v-model="col.visible" @change="listSave">{{col.label}}</el-checkbox><el-button size="small" @click="freezeListColumns('list3',col.key,!isFreezeBoundary(listLayouts.list3,col.key))">{{ isFreezeBoundary(listLayouts.list3,col.key) ? '解冻' : '冻结至此列' }}</el-button><el-button size="small" @click="freezeListColumns('list3','',false)">取消冻结</el-button></div></div><el-button link @click="listReset('list3')">恢复默认</el-button></el-popover><el-table border @header-dragend="(width,old,column)=>saveColumnWidth('list3',width,column)" :data="importPreview.preview" size="small" max-height="300" style="margin-top:8px">
           <el-table-column label="处理" width="78"><template #default="{row}">{{ ({created:'新增',updated:'更新',skipped:'跳过'})[row.action] || '—' }}</template></el-table-column>
@@ -1898,6 +1937,11 @@
 <link rel="stylesheet" href="/static/workspace-collaboration.css">
 <script src="/static/workspace-collaboration.js"></script>
 <script src="/static/workspace-assistant.js"></script>
+<link rel="stylesheet" href="/static/assist-memory.css">
+<link rel="stylesheet" href="/static/next-work.css">
+<link rel="stylesheet" href="/static/simple-workspace.css">
+<script src="/static/assist-memory.js"></script>
+<script src="/static/simple-workspace.js"></script>
 <script src="/static/home-desk.js"></script>
 <script src="/static/smart-import.js"></script>
 <script src="/static/app.js"></script>

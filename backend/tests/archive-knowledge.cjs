@@ -208,7 +208,9 @@ const root = path.resolve(__dirname, '../../frontend');
     await page.keyboard.press('Escape');
 
     // Quick mark V2 as verified
-    await panel.locator('.ak-card').nth(0).getByRole('button', { name: '标为现行' }).click();
+    const more = panel.locator('.ak-card').first().getByRole('button', { name: '更多', exact:true });
+    await more.click();
+    await page.getByRole('menuitem', { name: '标为现行' }).click();
     await page.waitForTimeout(200);
     assert.equal(statusPatch?.status, 'verified');
 
@@ -224,7 +226,9 @@ const root = path.resolve(__dirname, '../../frontend');
     await page.keyboard.press('Escape');
 
     // Verify "进入AI知识库" button and bidirectional Product link on document card
-    await panel.getByRole('button', { name: '进入AI知识库' }).first().waitFor();
+    await more.click();
+    await page.getByRole('menuitem', { name: '进入AI知识库' }).waitFor();
+    await page.keyboard.press('Escape');
     await panel.getByRole('button', { name: '产品：会员卡' }).first().click();
 
     // Expand/click left Product -> Module node "次卡", verify scope bar + docs underneath, then open 4-tab Module PRD workspace

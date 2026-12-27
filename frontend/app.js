@@ -486,6 +486,7 @@ const workbenchApp = createApp({
       if(!text || aiHome.busy || aiHome.optionsOpen)return;
       if(user.value.workspace_actions)return desk.ask(text);
       // Compatibility for older authentication responses without the workspace manifest.
+      window.AssistMemory.remember('home',text);
       const source=parseTestSource(text);
       return handoffHome(text,dispatchEmployee(text,aiCapabilities.value,source),source);
     }
@@ -732,13 +733,20 @@ const workbenchApp = createApp({
       openCreateFeature({
         archive_id: doc.id, name: doc.title, project: doc.project,
         product: doc.product || knowledge.product,
-        module_name: knowledge.module || doc.module_name || doc.module_names?.[0],
+        module_name: doc.module_name || doc.module_names?.[0] || (!doc.product || doc.product===knowledge.product ? knowledge.module : ''),
       });
     }
     function openCreateFeature(preset = {}) {
+      if(area.value!=='knowledge'){
+        const useCase=area.value==='work' && !inHub.value && workspace.value==='cases';
+        if(useCase && caseScope.value.product && !preset?.product){
+          preset={...preset,product:caseScope.value.product,module_name:caseScope.value.module_name};
+        }
+        navigate('knowledge');
+      }
       Object.assign(featureState.form, {
-        product: preset?.product || '',
-        module_name: preset?.module_name || '',
+        product: preset?.product || knowledge.product || '',
+        module_name: preset?.module_name || (preset?.product ? '' : knowledge.module) || '',
         archive_id: preset?.archive_id || null,
         template_id: null,
         name: (preset?.name || '').slice(0, 256),
@@ -798,17 +806,46 @@ const workbenchApp = createApp({
       for (const n of tree.value || []) for (const c of n.children || []) if (c.name) all.add(c.name);
       return [...all].sort();
     });
+    // Persist explicit choices only. A remembered selection is offered again
+    // only after checking it against the current library's live directory.
+    function rememberKnowledgeScope(){
+      restoreScope=false;
+      window.AssistMemory.set('knowledgeScope',knowledge.product
+        ? {product:knowledge.product,module:knowledge.module || ''} : null);
+    }
+    function onArchiveScopeChange({product,module}){
+      knowledge.product=product || '';
+      knowledge.module=module || '';
+      onKnowledgeProductChange();
+    }
+    function widenKnowledge(){
+      featureState.scope=null;
+      knowledge.product=knowledge.module='';
+      rememberKnowledgeScope();
+    }
+    async function findKnowledge(text){
+      if(knowledge.busy)return ElMessage.info('正在检索，请稍后再试');
+      featureState.id=featureState.scope=null;
+      switchWorkspace('knowledge');
+      knowledge.file=null;
+      knowledge.kind='all';
+      knowledge.q=text;
+      await nextTick();
+      return searchKnowledge();
+    }
     function onSelectFeatureScope(sc) {
       featureState.id = null;
       featureState.scope = sc;
       knowledge.product = sc?.product || '';
       knowledge.module = sc?.module_name || '';
+      rememberKnowledgeScope();
     }
     function clearFeatureSelection() {
       featureState.id = null;
       featureState.scope = null;
       knowledge.product = '';
       knowledge.module = '';
+      rememberKnowledgeScope();
     }
     function onKnowledgeProductChange() {
       if (knowledge.product && knowledge.module && !knowledgeModules.value.includes(knowledge.module)) {
@@ -817,18 +854,19 @@ const workbenchApp = createApp({
       if (featureState.scope) {
         featureState.scope = knowledge.product ? { product: knowledge.product, module_name: knowledge.module, module_id: null } : null;
       }
-      if (knowledge.searched) searchKnowledge();
+      rememberKnowledgeScope();
     }
     function onKnowledgeModuleChange() {
       if (!knowledge.product && knowledge.module) {
         const pm = archiveRef.value?.stats?.product_modules || {};
-        const hitProd = Object.keys(pm).find(p => (pm[p] || []).includes(knowledge.module));
-        if (hitProd) knowledge.product = hitProd;
+        const matches=knowledgeProducts.value.filter(p=>(pm[p]||[]).includes(knowledge.module) ||
+          tree.value.some(t=>t.name===p && t.children?.some(n=>n.name===knowledge.module)));
+        if (matches.length===1) knowledge.product=matches[0];
       }
       if (featureState.scope && knowledge.product) {
         featureState.scope = { product: knowledge.product, module_name: knowledge.module, module_id: null };
       }
-      if (knowledge.searched) searchKnowledge();
+      rememberKnowledgeScope();
     }
     const filePicker = ref(null);
     const knowledgeInput = ref(null);
@@ -1145,6 +1183,7 @@ const workbenchApp = createApp({
     }
     function switchWorkspace(view) {
       if (!canQA.value) return;
+      planOrigin.value=view==='plans' && area.value==='knowledge' ? caseScope.value : null;
       inHub.value = false;
       area.value=view==='knowledge'?'knowledge':'work';
       matrixMode.value=false; workspace.value = view;
@@ -1179,18 +1218,22 @@ const workbenchApp = createApp({
       data.append('q', knowledge.q.trim());
       data.append('limit', '30');
       if (knowledge.file) data.append('file', knowledge.file);
+      const ticket=++knowledgeRequest;
+      const term=knowledge.file?'':knowledge.q.trim();
       knowledge.busy = true;
       knowledge.searched = false;
       knowledge.items = [];
       knowledge.warnings = [];
       try {
         const result = await api('/api/knowledge/search', { method: 'POST', body: data });
+        if(ticket!==knowledgeRequest)return;
+        if(term)memory.remember('knowledge',term);
         knowledge.items = result.items || [];
         knowledge.warnings = result.warnings || [];
         knowledge.searched = true;
       } catch (error) {
-        knowledge.warnings = [error.message];
-      } finally { knowledge.busy = false; }
+        if(ticket===knowledgeRequest)knowledge.warnings = [error.message];
+      } finally { if(ticket===knowledgeRequest)knowledge.busy = false; }
     }
 
     let jobsRequest = 0, ratingRevision = 0;
@@ -1463,6 +1506,33 @@ const workbenchApp = createApp({
     });
     const activeScope = computed(() => scopePaths.value.get(moduleId.value) || []);
     const currentModulePath = computed(() => activeScope.value.map(n => '/' + n.name).join(''));
+    // A leaf label is not a unique ID. Require the complete selected path.
+    const knowledgeDirectory=computed(()=>{
+      if(!knowledge.product)return null;
+      const names=[knowledge.product,knowledge.module].filter(Boolean);
+      const matches=Array.from(scopePaths.value).filter(([,path])=>path.length===names.length &&
+        path.every((node,i)=>node.name===names[i]));
+      return matches.length===1?matches[0][0]:null;
+    });
+    const caseScope=computed(()=>{
+      const useKnowledge=area.value==='knowledge';
+      const id=useKnowledge ? knowledgeDirectory.value : moduleId.value;
+      const path=scopePaths.value.get(id) || [];
+      return {library_id:libraryId.value,module_id:id || null,product:path[0]?.name || '',
+        module_name:path[1]?.name || '',path:path.map(n=>'/'+n.name).join(''),
+        version:useKnowledge?'':String(filters.version || '').trim(),requirement_ids:useKnowledge?'':String(filters.requirement_ids || '').trim(),
+        project:!useKnowledge && filters.project!=='?'?filters.project || '':'',
+        environment:useKnowledge?'':filters.environment || ''};
+    });
+    const planOrigin=ref(null);
+    const planScope=computed(()=>planOrigin.value || caseScope.value);
+    function showCases(id){
+      switchWorkspace('cases');
+      Object.assign(filters,defaultFilters,{project:'',customer:'',tags:[]});
+      searchHits.value=[];appliedSearch.value=null;searchQ.value=activeQuery.value=treeFilter.value='';
+      selectModule(scopePaths.value.has(id)?id:null);
+    }
+    function viewDirectory(id){ closeImport(); showCases(id); }
     const scopeOptions = computed(() => {
       const levels = scopeLabels.map(() => []);
       for (const trail of scopePaths.value.values()) {
@@ -1521,12 +1591,16 @@ const workbenchApp = createApp({
     }
 
     async function refreshTotalAll() {
-      const r = await api(`/api/cases?library_id=${libraryId.value}&size=1`);
-      totalAll.value = r.total;
+      const owner=user.value, library=libraryId.value;
+      const r = await api(`/api/cases?library_id=${library}&size=1`);
+      if(owner===user.value && library===libraryId.value)totalAll.value = r.total;
     }
+    let treeRequest=0;
     async function loadTree() {
+      const ticket=++treeRequest;
       const base = '/api/libraries/' + libraryId.value;
       const [nodes, catalog] = await Promise.all([api(base+'/modules'), api(base+'/scope')]);
+      if(ticket!==treeRequest)return;
       tree.value = nodes;
       Object.assign(scopeCatalog, catalog);
     }
@@ -1841,8 +1915,13 @@ const workbenchApp = createApp({
 
     function newCase(prefill) {
       pendingDraft.value = null;
-      const projects = filters.project && filters.project !== '?' ? [filters.project] : [];
-      editing.value = { ...emptyCase(libraryId.value, currentModulePath.value), projects, ...(prefill || {}) };
+      const scope=caseScope.value;
+      const projects=scope.project && (scope.project==='*' || scopeCatalog.projects.includes(scope.project)) ? [scope.project] : [];
+      simple.advanced=false;
+      simple.savedCase=null;
+      editing.value = { ...emptyCase(libraryId.value, scope.path), projects, version:scope.version,
+        requirement_ids:/^#?\d+$/.test(scope.requirement_ids)?scope.requirement_ids.replace(/^#/,''):'',
+        ...(prefill || {}) };
       editing.value.steps = editing.value.steps.map(editorStep);
       if (!editing.value.attachment_ids) editing.value.attachment_ids = [];
       if (!editing.value.attachments) editing.value.attachments = [];
@@ -2029,6 +2108,7 @@ const workbenchApp = createApp({
       const root = nodes.find(r => r.id === scope.case_module_id || r.name === scope.product);
       if (target === '测试用例库' && !root) return ElMessage.warning('当前用例库还没有此产品的目录，请先核对产品名称和用例库。');
       libraryId.value = lid;
+      treeRequest++;
       tree.value = nodes;
       Object.assign(scopeCatalog, catalog);
       Object.assign(filters, defaultFilters, {project:'', customer:'', tags:[]});
@@ -2167,6 +2247,7 @@ const workbenchApp = createApp({
     }
 
     async function openCase(id) {
+      simple.savedCase=null;
       pendingDraft.value = null;
       const c = await api(`/api/cases/${id}`);
       c.steps = c.steps.length ? c.steps.map(editorStep) : [editorStep()];
@@ -2340,6 +2421,7 @@ const workbenchApp = createApp({
       }
       const fresh = await api(`/api/cases/${editing.value.id}`);
       editing.value = { ...fresh, steps:fresh.steps.map(editorStep), attachment_ids: [], note: '' };
+      simple.savedCase=fresh.id;
       await Promise.all([loadHistory(fresh.id), loadCaseGov(fresh.id)]);
       reloadList(); loadTree(); refreshTotalAll();
       onGovernanceChanged(false);
@@ -3055,6 +3137,7 @@ const workbenchApp = createApp({
         ztInput.value?.focus();
         return ElMessage.warning(storyRequired);
       }
+      if(!pendingFiles.value.length) window.AssistMemory.remember('qa',text);
       chatInput.value = '';
       await streamChatRequest({
         message: text, job_id: jobId.value, card_action: {type:'question'},
@@ -3238,6 +3321,7 @@ const workbenchApp = createApp({
       finally { systemParameters.saving = false; }
     }
     async function onUserCmd(cmd) {
+      if (cmd==='localMemory'){ simple.settings=true;return; }
       if (cmd === 'memories') {
         memoryOpen.value = true;
         return;
@@ -3353,22 +3437,58 @@ const workbenchApp = createApp({
     watch(()=>featureState.id,id=>{
       if(deskPage.value==='prd') desk.changeScope({kind:'prd',id});
     });
-    onMounted(async () => {
-      window.addEventListener('keydown', e => {
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-          e.preventDefault();
-          if (user.value && canQA.value && !inHub.value && ['work','knowledge'].includes(area.value)) {
-            if (workspace.value === 'knowledge') knowledgeInput.value?.focus();
-            else if (workspace.value === 'analysis') ztInput.value?.focus();
-            else searchInput.value?.focus();
+    // Preserve a useful product/module pair without carrying filters into another account.
+    const memory=window.AssistMemory;
+    let restoreScope=false, knowledgeRequest=0;
+    const simple=window.SimpleWorkspace.create({user,libraryId,area,uiStyle,inHub,workspace,jobId,activeJob,canQA,
+      aiHome,desk,navigate,enterQA,newCase,openImport,openCreateFeature,guideOpen,knowledge,findKnowledge});
+    watch([user,libraryId],([account,library],[,previous])=>{
+      knowledgeRequest++;
+      treeRequest++;
+      planOrigin.value=null;
+      restoreScope=!!account;
+      Object.assign(knowledge,{product:'',module:'',kind:'all',q:'',busy:false,file:null,searched:false,items:[],warnings:[]});
+      if(!account || library!==previous){
+        requestVersion++;
+        loading.value=false;
+        featureState.id=featureState.scope=null;
+        moduleId.value=null; tree.value=[]; cases.value=[]; selected.value=[];
+        totalAll.value=total.value=0;
+        for(const key of Object.keys(scopeCatalog))scopeCatalog[key]=[];
+        Object.assign(filters, defaultFilters, {project:'',customer:'',tags:[]});
+        activeQuery.value=treeFilter.value=searchQ.value='';
+        searchHits.value=[]; appliedSearch.value=null;
+        // A project jump or login can supply its own tree in the same tick.
+        // Shared document and plan links can also switch libraries directly.
+        const ticket=treeRequest;
+        if(account && canQA.value)nextTick(async()=>{
+          if(ticket!==treeRequest)return;
+          await loadTree();
+          if(account===user.value && library===libraryId.value && !moduleId.value){
+            await Promise.all([loadCases(1),refreshTotalAll()]);
           }
-        }
-      });
+        });
+      }
+    },{flush:'sync'});
+    watch([workspace,area,inHub,knowledgeProducts,()=>archiveRef.value?.stats?.product_modules],()=>{
+      if(!restoreScope || !user.value || area.value!=='knowledge' || workspace.value!=='knowledge'
+          || inHub.value || !knowledgeProducts.value.length || knowledge.product || featureState.scope || featureState.id)return;
+      const saved=memory.get('knowledgeScope');
+      if(!saved?.product)return;
+      if(!knowledgeProducts.value.includes(saved.product))return;
+      const modules=archiveRef.value?.stats?.product_modules?.[saved.product] || [];
+      const nodes=tree.value.find(n=>n.name===saved.product)?.children || [];
+      if(saved.module && !modules.includes(saved.module) && !nodes.some(n=>n.name===saved.module))return;
+      knowledge.product=saved.product;
+      knowledge.module=saved.module || '';
+      restoreScope=false;
+    },{flush:'post'});
+    onMounted(async () => {
       if (token.value) { try { user.value = await api('/api/auth/me'); await init(); if(canQA.value) loadIntegrations(); } catch (e) { logout(); } }
     });
 
     return {
-      desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
+      simple, planScope, caseScope, knowledgeDirectory, showCases, viewDirectory, onArchiveScopeChange, widenKnowledge, desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
       employees, employeeId, employee, employeeLocked, switchEmployee, addEmployee, renameEmployee, deleteEmployee,
       matrixLoading,exampleOpen,matrixExample:window.matrixExample,matrixMode,goHome,goJob,chooseKind,area, navigate, hub, control, inHub, enterQA, canQA, workspace, switchWorkspace, currentStory, canSupplement, showFilters, treeOpen, jobs, jobId, loadJobs, resumeJob, statusLabels, activeJob, rateJob, ratingPending, ratingComment, commentChanged, saveComment,
       ratingPhotos, ratingPicker, addPhotos, removePhoto, pastePhoto, hasReview,
@@ -3433,4 +3553,5 @@ workbenchApp.config.globalProperties.$enter = (event, action) => {
   if (!event.repeat) return action();
 };
 workbenchApp.config.errorHandler = error => { window.reportVueError?.(error); console.error(error); };
+workbenchApp.directive('ghost',window.AssistMemory.ghost);
 workbenchApp.mount('#app');

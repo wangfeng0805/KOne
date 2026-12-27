@@ -29,6 +29,11 @@
 | `R-WS-20` 任务执行 | `test_collaboration.py`、`test_collaboration_rules.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-130`、`KONE-REG-131` | 真实业务页回读，核对越权、旧版本和重复提交 |
 | `R-WS-21` 站内消息和催办 | `test_collaboration.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-132`、`KONE-REG-133`、`KONE-REG-134` | 团队动态摘要与个人消息权限，同项目跨协作手动和定时催办去重、跨日和重启 |
 | `R-WS-22` 协作结束 | `test_collaboration.py`、`test_collaboration_rules.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-135` | 停止与自动完成均不回滚业务、不再催办 |
+| `R-WS-23` 按权限显示快捷入口 | `test_workbench_roles.py` | `simple-workspace.cjs` | `KONE-REG-149` | 用不同岗位核对首页入口与菜单权限一致 |
+| `R-WS-24` 继续上次与今日待办 | `test_work_report.py` | `next-work.cjs`、`ai-work-report.cjs` | `KONE-REG-150` | 复核跨日、任务归档和权限变化后旧入口失效 |
+| `R-WS-25` 快速命令 | `test_workbench_roles.py` | `simple-workspace.cjs` | `KONE-REG-151` | 分别核对 macOS、Windows 的浏览器快捷键和编辑器焦点 |
+| `R-WS-26` 上下文与补全 | — | `assist-memory.cjs`、`simple-workspace.cjs` | `KONE-REG-152` | 用真实中文输入法核对组合键、选区和长文本滚动 |
+| `R-WS-27` 本地记忆与隔离 | — | `assist-memory.cjs` | `KONE-REG-153` | 核对共享浏览器换号、禁止本地存储及过期数据清理 |
 
 ## 02 · 用例资产管理、检索与交付（`R-CASE-*`）
 
@@ -52,6 +57,10 @@
 | `R-CASE-16` 表格识别与模块选择 | `test_smart_import.py` | `home-files.cjs`、`import-preview.cjs`、`smart-import.cjs` | `KONE-REG-103` | 复查业务团队的多语言表头和同名模块 |
 | `R-CASE-17` 歧义与过期预览 | `test_smart_import.py` | `import-preview.cjs` | `KONE-REG-104` | 在多人并行维护时核对实际冲突提示 |
 | `R-CASE-18` 文档用例转换 | `test_home_documents.py`、`test_smart_import.py` | `home-files.cjs` | `KONE-REG-107` | 检查业务 Word 复杂表格是否需要先整理 |
+| `R-CASE-19` 沿用当前目录 | — | `simple-workspace.cjs` | `KONE-REG-158` | 核对产品重名、路径层级差异及已移除的目录 |
+| `R-CASE-20` 推荐缺失归属 | `test_smart_import.py` | `simple-workspace.cjs`、`smart-import.cjs` | `KONE-REG-159` | 验证跨库、切文件、目录被删除和过期预览的处理 |
+| `R-CASE-21` 简化选择与后续操作 | `test_smart_import.py` | `simple-workspace.cjs` | `KONE-REG-160` | 复核多个导入入口、收起前后实际设置与结果跳转 |
+| `R-CASE-22` 计划预填与主动引用 | `test_plans_and_reviews.py` | `plan-defaults.cjs`、`plans-and-reviews.cjs` | `KONE-REG-161` | 核对已执行计划的范围锁定及批量引用的实际条数 |
 
 ## 03 · 需求分析、覆盖矩阵与五层精简漏斗（`R-MAT-*`）
 
@@ -108,6 +117,10 @@
 | `R-EK-14` PRD 模板管理 | `test_feature_specs.py`, `test_operation_guide.py` | `prd-editor.cjs`, `prd-templates.cjs` | `KONE-REG-78` | 核对表格回读、默认模板、替换确认及管理权限 |
 | `R-EK-15` Figma 快照与 PRD 修订 | `test_figma.py`, `test_feature_specs.py`, `test_operation_guide.py` | `prd-figma.cjs` | `KONE-REG-89`, `KONE-REG-90`, `KONE-REG-93` | 核对选框、仅插链接、历史图、跨库权限、拒绝授权与限流 |
 | `R-EK-16` Figma 设计稿归档与核验 | `test_figma_archive.py`, `test_operation_guide.py` | `figma-archive.cjs` | `KONE-REG-91`, `KONE-REG-92`, `KONE-REG-93` | 核对同版多来源、新版待核验、显式授权替换及缺图重试 |
+| `R-EK-21` 筛选记忆与建议 | — | `simple-workspace.cjs`、`assist-memory.cjs` | `KONE-REG-154` | 验证目录删改后不恢复失效选项，关键词不跨产品误用 |
+| `R-EK-22` 文档主操作与更多 | `test_archive_knowledge.py` | `next-work.cjs`、`archive-knowledge.cjs` | `KONE-REG-155` | 核对不同权限下的核验、废弃、知识库同步与取消 |
+| `R-EK-23` 空结果与加载失败 | `test_archive_knowledge.py` | `next-work.cjs` | `KONE-REG-156` | 实测慢网络、切换产品和无权读取时的恢复路径 |
+| `R-EK-24` 继承归档范围 | `test_archive_knowledge.py` | `next-work.cjs` | `KONE-REG-157` | 核对同名模块无法误挂到其他产品 |
 
 ## 06 · 模型治理、执行追踪与运维反馈（`R-GOV-*`）
 

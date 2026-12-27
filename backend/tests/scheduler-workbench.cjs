@@ -60,6 +60,7 @@ const root = path.resolve(__dirname, '../../frontend');
     const home=page.locator('.ai-native-home'), report=home.locator('.work-report');
     const queue=report.locator('.wr-queue');
     const button=name=>page.getByRole('button',{name,exact:true});
+    await button('展开工作概览').click();
     const assign=async (id,priority,workerId)=>{
       await home.locator('textarea').fill('禅道需求 #'+id+' 创建用例');
       await button('开始处理 ↗').click();

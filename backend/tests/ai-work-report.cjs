@@ -185,6 +185,7 @@ async function checkPatrolPolling(browser){
       await page.evaluate(async()=>{await new Promise(r=>requestAnimationFrame(r));await Promise.allSettled(document.getAnimations().filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished));});
       await page.screenshot({path:'/tmp/kasi-delegation-'+name+'.png'});
     }};
+    await button('展开工作概览').click();
     await report.getByText('生成用例草稿').waitFor();
     assert.doesNotMatch(await form.innerText(),/我的下属数字员工|智能分配|请选择数字员工|当前为您服务的数字员工/);
     assert.equal(await form.locator('.el-select').count(),0);
@@ -244,7 +245,10 @@ async function checkPatrolPolling(browser){
     assert.equal(await page.locator('.topbar').getByText('返回 AI 对话').count(),0);
     assert.equal(await home.getByRole('button',{name:'继续对话'}).count(),1);
     assert.match(await home.locator('.ai-native-identity').innerText(),/KASI ONE · AI NATIVE WORKSPACE/);
-    // A laptop should show both pending actions without scrolling on entry.
+    // Compact mode should show all three priority actions without scrolling.
+    assert.equal(await report.locator('.wr-task-row .wr-open:visible').count(),2);
+    assert.equal(await report.locator('.wr-task-row .wr-assign:visible').count(),2);
+    await tab(report,'收起工作概览').click();
     for (const [width,height] of [[1366,768],[1280,720]]) {
       await page.setViewportSize({width,height});
       const title=await home.locator('h1').boundingBox();
@@ -252,13 +256,13 @@ async function checkPatrolPolling(browser){
       const card=await report.boundingBox();
       assert.ok(hint.x>=title.x+title.width && Math.abs((hint.y+hint.height/2)-(title.y+title.height/2))<4,
         'The heading and hint should be on one line');
-      assert.equal(await report.locator('.wr-task-row .wr-open:visible').count(),2);
-      assert.equal(await report.locator('.wr-task-row .wr-assign:visible').count(),2);
+      assert.equal(await report.locator('.nw-list button:visible').count(),3);
       assert.ok(card.y+card.height<=height, 'Work overview extends below '+height+'px');
     }
+    await tab(report,'展开工作概览').click();
     assert.equal(await report.getAttribute('aria-label'),'今日工作概览');
     assert.equal(await report.locator('.wr-heading strong').innerText(),'今日工作概览');
-    assert.match(await report.locator('.wr-heading').innerText(), /^今日工作概览\s*刷新$/);
+    assert.match(await report.locator('.wr-heading').innerText(), /^今日工作概览\s*刷新\s*收起工作概览$/);
     await shot('home');
     await page.setViewportSize({width:390,height:844});
     assert.ok(await report.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
@@ -301,6 +305,7 @@ async function checkPatrolPolling(browser){
     await traditional.getByText(personal.title).waitFor();
     assert.equal(await traditional.locator('.wr-assign').count(),0);
     await page.getByText('AI Native 风格',{exact:true}).click();
+    await button('展开工作概览').click();
     await tab(report,managed).click();
 
     // The textarea must submit once, and only on a plain Enter after composition.
@@ -389,6 +394,7 @@ async function checkPatrolPolling(browser){
 
     visible={kasiqa:agents.kasiqa};
     await page.reload();
+    await button('展开工作概览').click();
     await report.getByText(personal.title).waitFor();
     await checkRoles(report,'测试',true);
     assert.doesNotMatch(await report.innerText(),/产品/);
@@ -413,6 +419,7 @@ async function checkPatrolPolling(browser){
 
     visible={product:agents.product,kasiqa:{...agents.kasiqa,planned:true}};
     await page.reload();
+    await button('展开工作概览').click();
     await report.getByText('今日产品问答').waitFor();
     assert.equal(await tab(report,mine).getAttribute('aria-pressed'),'true');
     await checkRoles(report,'产品',true);

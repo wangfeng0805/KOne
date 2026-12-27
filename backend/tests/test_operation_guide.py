@@ -556,6 +556,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("怎么给用例步骤添加截图？", "case_steps"),
         ("如何批量移动用例？", "case_move"),
         ('怎么在首页上传设计文档？', 'home_files'),
+        ('如何打开命令面板？', 'simple_workspace'),
         ('如何在首页创建自己的 Skill？', 'home_shortcuts'),
         ('怎么从首页导入离线用例？', 'case_import'),
         ('默认路径是什么？', 'case_import'),
@@ -692,6 +693,8 @@ def test_guide_current_paths_and_discovery():
 
 @pytest.mark.parametrize("question, key, label", [
     ('怎么在首页上传设计文档？', 'home_files', '上传文件'),
+    ('怎么用 Tab 补齐上次的问题？', 'simple_workspace', '灰字'),
+    ('怎样清空本地记忆又保留历史对话？', 'simple_workspace', '本地记忆'),
     ('如何在首页创建自己的 Skill？', 'home_shortcuts', '新建 Skill'),
     ('怎么从首页导入离线用例？', 'case_import', '智能导入'),
     ('默认路径是什么？', 'case_import', '暂不分模块'),

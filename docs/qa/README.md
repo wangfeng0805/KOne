@@ -112,3 +112,16 @@ KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/smart-import.cjs
 node backend/tests/import-preview.cjs
 KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/home-files.cjs
 ```
+
+## AI Native 交互简化回归
+
+`KONE-REG-149` 至 `KONE-REG-161` 覆盖首页快捷入口、继续任务、三项待办、全局命令、Tab 补全、记忆隔离、知识检索和归档、用例归属、导入后查看和新建测试计划。详见[步骤与预期](regression-cases.md)与[规则映射](rule-coverage-matrix.md)。
+
+在隔离库中准备测试、产品和管理员账号、两个产品和同名模块。用同一浏览器切换账号和库，核对权限与本地记忆，再检查清空、关闭和重新开启。另用真实中文输入法复核组词和焦点移动，并在网络面板检查补全不额外发起模型请求。
+
+```bash
+KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/assist-memory.cjs
+KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/next-work.cjs
+KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/simple-workspace.cjs
+KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/plan-defaults.cjs
+```

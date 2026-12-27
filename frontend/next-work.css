@@ -1,0 +1,21 @@
+/* AI Native task queue. Keep the report's existing outer container. */
+.nw-link,.nw-continue,.nw-list button{border:0;background:none;cursor:pointer;padding:0;font:inherit;text-align:left;color:#2256bc}
+.nw-link{font-size:13px;line-height:1.6}
+.nw-link:hover{text-decoration:underline}
+.nw-list{padding:0;margin:6px 0 0;list-style:none}
+.nw-list li+li,.nw-foot{border-top:1px solid #e5edf8}
+.nw-list button,.nw-continue{display:flex;width:100%;align-items:center;gap:12px;padding:9px 0;font-size:14px}
+.nw-list button>span,.nw-continue strong{flex:1;min-width:0;color:#213e67}
+.nw-list strong,.nw-continue strong,.nw-list small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nw-list small{color:#526882;font-size:12px;margin-top:2px}
+.nw-list b,.nw-continue b{font-weight:500;font-size:13px}
+.nw-continue{padding:9px 12px;background:#f1f6ff;border-radius:8px;margin-top:12px}
+.nw-list button:hover,.nw-continue:hover{background:#ebf3ff}
+.nw-list button:disabled,.nw-continue:disabled{cursor:wait;opacity:.6}
+.nw-foot{display:flex;flex-wrap:wrap;gap:6px 20px;padding-top:8px;margin-top:4px}
+@media(max-width:540px){
+  .nw-list button,.nw-continue{gap:8px}
+  .nw-list small,.nw-list strong,.nw-continue strong{white-space:normal;overflow-wrap:anywhere}
+  .work-report .wr-heading:has(.nw-link) strong{font-size:15px}
+}
+.ak-last-upload{margin:0 0 14px;overflow-wrap:anywhere}

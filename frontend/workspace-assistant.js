@@ -17,6 +17,17 @@ window.WorkspaceAssistant = (() => {
     const s = reactive({visible:false, collapsed:false, input:'', context:{}, focus:'', navigating:false});
     const actions = computed(()=>user.value?.workspace_actions || []);
     const shortcuts = computed(()=>actions.value.filter(a=>!['product','test','collaboration'].includes(a.intent)));
+    const hint = computed(()=>{
+      const last = home.turns.at(-1)?.result;
+      if (!last || last.library !== libraryId.value || last.mode !== 'data') return '';
+      const intent=s.context.intent;
+      if (!intent) return '';
+      // A selected record can differ from the one in the last response.
+      if (intent!==last.intent) {
+        return ({readiness:'有哪些阻塞项？',progress:'哪些任务没完成？',bugs:'待我验证',review:'待我评审'})[intent] || '';
+      }
+      return last.hints?.find(text=>text!==last.question) || '';
+    });
     const collab=window.WorkspaceCollaboration.useCollaboration({user,api,openItem:item=>open({},item)});
     function reset(){
       generation++;
@@ -78,6 +89,8 @@ window.WorkspaceAssistant = (() => {
       if (text.length>4000) { home.error='问题请控制在 4000 字以内。';return; }
       const seq=generation, origin=page.value, scope=s.context, library=libraryId.value;
       const source=parse(text);
+      const field=document.activeElement;
+      const remember=()=>window.AssistMemory?.remember('home',text);
       home.busy=true;home.error='';
       try {
         const data=await api('/api/home/assistant',{method:'POST',quiet:true,json:{
@@ -94,9 +107,12 @@ window.WorkspaceAssistant = (() => {
           }
           home.input=text;
           if(data.intent==='test' || choice) home.conversation='';
+          // Track the short user query only, never an attachment, reply or expanded handoff.
+          if (generation===seq && library===libraryId.value && !choice) remember();
           await handoff(text,data.intent==='test'?'kasiqa':'product',source);
           scroll();return;
         }
+        if (data.mode==='data') remember();
         home.conversation='';
         if (s.visible) s.input=''; else home.input='';
         const result={...data,question:text,library};
@@ -110,13 +126,16 @@ window.WorkspaceAssistant = (() => {
         scroll();
         if (data.action==='collaboration') await collab.show();
         else if (data.action) await open(result,null,data.action);
+        else if (field?.matches('.desk-panel footer textarea,.hc-composer textarea')) nextTick(()=>{
+          if (document.activeElement===document.body && field.isConnected && hint.value) field.focus({preventScroll:true});
+        });
       } catch(e) {
         if(generation===seq) home.error=e.message || '未能读取工作数据，请重试。';
       } finally {
         if(generation===seq) home.busy=false;
       }
     }
-    return reactive({s,home,actions,shortcuts,collab,ask,open,reset,changeScope,goHome,
+    return reactive({s,home,actions,shortcuts,hint,collab,ask,open,reset,changeScope,goHome,
       clearScope(){s.context={};s.focus='';home.error='';},
       clear(){reset();home.turns=[];home.conversation='';home.input='';home.error='';goHome();},
       get busy(){return home.busy || s.navigating;}});
@@ -188,7 +207,7 @@ window.WorkspaceAssistant = (() => {
         <footer>
           <p v-if="desk.home.error" role="alert">{{desk.home.error}}</p>
           <div v-if="s.focus" class="desk-focus"><span :title="s.focus">{{s.focus}}</span><button class="desk-link" @click="desk.clearScope()" :disabled="desk.busy">清除范围</button></div>
-          <textarea v-model="s.input" aria-label="继续追问" placeholder="继续追问，Shift + Enter 换行" rows="2" maxlength="4000"
+          <textarea v-model="s.input" v-ghost="{channel:'home',hint:desk.hint,context:'followup',disabled:desk.busy}" aria-label="继续追问" placeholder="继续追问，Shift + Enter 换行" rows="2" maxlength="4000"
             :disabled="desk.busy" @keydown.enter="$enter($event,send)"></textarea>
           <div><button class="desk-link" @click="desk.clear()" :disabled="desk.busy">新对话</button>
             <button class="desk-primary" :disabled="desk.busy||!s.input.trim()" @click="send">{{desk.busy?'处理中…':'发送'}}</button></div>
