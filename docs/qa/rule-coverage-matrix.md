@@ -129,8 +129,8 @@
 | `R-EK-22` 文档主操作与更多 | `test_archive_knowledge.py` | `next-work.cjs`、`archive-knowledge.cjs` | `KONE-REG-155` | 核对不同权限下的核验、废弃、知识库同步与取消 |
 | `R-EK-23` 空结果与加载失败 | `test_archive_knowledge.py` | `next-work.cjs` | `KONE-REG-156` | 实测慢网络、切换产品和无权读取时的恢复路径 |
 | `R-EK-24` 继承归档范围 | `test_archive_knowledge.py` | `next-work.cjs` | `KONE-REG-157` | 核对同名模块无法误挂到其他产品 |
-| `R-EK-25` 评审发布和旧版归档 | `test_prd_publication.py`, `test_operation_guide.py` | `prd-editor.cjs`, `delivery-review-http.cjs` | `KONE-REG-162`, `KONE-REG-163`, `KONE-REG-164`, `KONE-REG-166`, `KONE-REG-167` | 只发布锁定的正文与已确认说明，旧版留痕、引用失效，源归档和其他同模块参考资料分别处理 |
-| `R-EK-26` 评审发布授权 | `test_prd_publication.py`, `test_operation_guide.py` | `prd-editor.cjs`, `delivery-review-http.cjs` | `KONE-REG-162`, `KONE-REG-165`, `KONE-REG-166` | 新来源不自动授权产品助手，已有授权不扩大，管理员只能恢复已评审内容 |
+| `R-EK-25` 评审发布和旧版归档 | `test_published_regression.py`, `test_prd_publication.py`, `test_operation_guide.py` | `prd-editor.cjs`, `delivery-review-http.cjs` | `KONE-REG-162`, `KONE-REG-163`, `KONE-REG-164`, `KONE-REG-166`, `KONE-REG-167` | 只发布锁定的正文与已确认说明，旧版留痕、引用失效，源归档和其他同模块参考资料分别处理 |
+| `R-EK-26` 评审发布授权 | `test_prd_publication.py`, `test_operation_guide.py` | `prd-editor.cjs`, `delivery-review-http.cjs` | `KONE-REG-162`, `KONE-REG-165`, `KONE-REG-166` | 新来源不自动授权产品助手，已有授权不扩大，管理员只能恢复已评审内容，废弃后不再引用 |
 | `R-EK-27` 原归档停用 | `test_prd_archive_retirement.py`, `test_operation_guide.py` | `archive-knowledge.cjs` | `KONE-REG-167` | 隔离同模块或共享来源的其他文档，停用原归档后只供回查，不得重新启用或覆盖 |
 
 ## 06 · 模型治理、执行追踪与运维反馈（`R-GOV-*`）

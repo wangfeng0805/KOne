@@ -208,6 +208,8 @@ def test_chapter_questions(client):
         ("prd_publish", "PRD 评审通过后会自动同步到 AI 知识库吗？", "产品评审"),
         ("prd_publish", "评审中又保存了新版 PRD，小卡会用哪一版？", "第 8 版"),
         ("prd_publish", "旧版 PRD 归档后在哪里查看？", "历次评审"),
+        ("prd_publish", "已发布的 PRD 标为已废弃后，小卡还能引用吗？", "撤回该知识来源"),
+        ("prd_publish", "在 PRD 里问问小卡时，为什么提示引用的知识或授权已变更？", "重新提问"),
         ("prd_publish", "产品评审同步失败了怎么办？", "重试"),
         ("prd_publish", "已经发布过新版，还能通过旧版的产品评审吗？", "退回"),
         ("prd_publish", "技术评审退回会撤销已同步的 PRD 吗？", "不会撤销"),

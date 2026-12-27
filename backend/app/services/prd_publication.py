@@ -15,7 +15,7 @@ from .audit import record
 
 
 class PrdPublication(Base):
-    """Archive by reference. Never copy an old version into another searchable source."""
+    """保留正文修订与评审快照的关联。历次发布可回查，同一篇 PRD 只维护一个可检索的知识来源。"""
     __tablename__ = 'prd_publications'
     __table_args__ = (Index('ix_prd_publication_feature', 'feature_id', 'id'),)
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -87,6 +87,7 @@ def source_for(db, feat):
 
 
 def _payload(db, doc):
+    # 送审后编辑器仍可保存草稿，发布和恢复授权都只能读取本轮锁定的正文及图文说明。
     body = (db.query(FeaturePrdRevision.current_prd)
             .filter_by(feature_id=doc.feature_id, id=doc.revision_id).scalar())
     snap = doc.snapshot
@@ -135,6 +136,7 @@ def _publish(db, feat, doc, actor):
         if (src.fingerprint == sha256((title + '\n' + text).encode()).hexdigest()
                 and all(original.get(k) == snap.get(k) for k in
                         ('product', 'module_name', 'project', 'version', 'name', '_design_bindings', '_regression_snapshot'))):
+            # 相同内容复用索引，但须记住最新轮次，防止更早送审的另一套适用范围随后覆盖它。
             previous.review_id = max(previous.review_id, doc.review_id)
             return previous.id
         if previous.review_id > doc.review_id:
@@ -150,11 +152,8 @@ def _publish(db, feat, doc, actor):
     return pub.id
 
 
-def publish_round(db, review, actor):
-    # Acquire all locks in the same order as submission. Never commit individual documents.
-    docs = sorted(review.documents, key=lambda doc: doc.feature_id)
-    features = {d.feature_id: feature_prd.feature(db, review.library_id, d.feature_id, lock=True)
-                for d in docs}
+def publish_round(db, docs, features, actor):
+    """由研发评审统一提交事务。任一篇失败时，评审结果、索引替换和原归档撤回一起回滚。"""
     return {str(d.feature_id): _publish(db, features[d.feature_id], d, actor) for d in docs}
 
 

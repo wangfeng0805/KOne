@@ -11,7 +11,7 @@ from app.services.delivery_analysis import ReviewJob
 from app.services.delivery_review import ReviewDocument, ReviewRound
 from test_delivery_bugs import engine, project
 from test_delivery_delegate import handoff, URL
-from test_delivery_review import materials
+from test_delivery_review import check_review_projection, materials
 
 
 @pytest.fixture
@@ -122,6 +122,7 @@ def test_listing_queries_do_not_grow_per_round_or_point(assigned, handoff, mater
 
             def collect(conn, cursor, statement, parameters, context, executemany):
                 if statement.startswith('SELECT'):
+                    check_review_projection(statement, parameters)
                     statements.append(statement)
 
             event.listen(engine, 'before_cursor_execute', collect)
@@ -130,8 +131,7 @@ def test_listing_queries_do_not_grow_per_round_or_point(assigned, handoff, mater
             finally:
                 event.remove(engine, 'before_cursor_execute', collect)
             assert response.is_success and expected in response.text
-            assert not any('feature_prd_revisions.current_prd' in s or 'rd_review_documents.snapshot' in s
-                           for s in statements)
+            assert not any('feature_prd_revisions.current_prd' in s for s in statements)
             counts.append(len(statements))
         return counts
 

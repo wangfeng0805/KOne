@@ -137,3 +137,152 @@ def test_legacy_review_and_rejection_never_publish(engine, project, materials):
     approve(post, story)
     with Session(engine) as db:
         assert not db.query(EnterpriseSource).count()
+
+
+def test_restore_grants_is_pinned_to_review_not_current_editor(engine, project, materials):
+    _, post, _ = project
+    story, get, client, auth = materials
+    path = '/api/enterprise/features/1/promote'
+    manual = dict(folder='受限规则', allow_ai=False, team_confirmed=True)
+    first = client.post(path, headers=auth['admin'], json=manual).json()['feature']
+    submit(post, story, dict(ref(), expected_updated_at=first['updated_at']))
+    approve(post, story)
+    assert get()['items'][0]['documents'][0]['publication_status'] == 'restricted'
+    with Session(engine) as db:
+        src = db.query(EnterpriseSource).one()
+        restricted = src.revision
+        assert not src.allow_ai and src.folder == '受限规则'
+    newer = edit(engine, '新一轮核准版')
+    second = another(post)
+    submit(post, second, newer)
+    edit(engine, '不得发布的私有草稿')
+    approve(post, second)
+    restore = dict(folder='忽略', version='篡改', team_confirmed=True, expected_source_revision=restricted)
+    assert client.post(path, headers=auth['admin'], json=restore).status_code == 409
+    with Session(engine) as db:
+        restore['expected_source_revision'] = db.query(EnterpriseSource).one().revision
+    assert client.post(path, headers=auth['pm'], json=restore).status_code == 403
+    response = client.post(path, headers=auth['admin'], json=restore)
+    assert response.status_code == 200, response.text
+    with Session(engine) as db:
+        src = db.query(EnterpriseSource).one()
+        assert src.allow_ai and not src.allow_product and src.folder == '受限规则' and src.version == 'v1'
+        assert db.query(EnterprisePassage).one().text == '新一轮核准版'
+
+
+def test_old_scope_cannot_reopen_after_product_removed(engine, project, materials):
+    from app.services.delivery import Project
+    _, post, snapshot = project
+    story, get, *_ = materials
+    submit(post, story, ref())
+    with Session(engine) as db:
+        pid = snapshot()['project']['id']
+        p = db.get(Project, pid)
+        db.query(Project).filter_by(id=pid).update({Project.settings: dict(p.settings, products=['其他产品'])})
+        db.get(FeatureSpec, 1).product = '其他产品'
+        db.commit()
+    assert get()['items'][0]['restricted']
+    approve(post, story, denied=True)
+    with Session(engine) as db:
+        assert not db.query(EnterpriseSource).count()
+
+
+def test_reapproval_order_preserves_scope_and_locks_metadata(engine, project, materials):
+    _, post, _ = project
+    first, get, *_ = materials
+    submit(post, first, ref())
+    second, third = another(post), another(post)
+    for row, scope in [(second, '仅限客户甲'), (third, '')]:
+        with Session(engine) as db:
+            db.get(FeatureSpec, 1).project = scope
+            db.commit()
+        submit(post, row, ref())
+    with Session(engine) as db:
+        feat = db.get(FeatureSpec, 1)
+        feat.project, feat.name, feat.version = '仅限客户乙', '后编辑的标题', 'v3'
+        feat.clarification_notes = '未核对的口径'
+        db.commit()
+    approve(post, first)
+    approve(post, third)
+    approve(post, second, denied=True)
+    with Session(engine) as db:
+        src = db.query(EnterpriseSource).one()
+        assert src.project == '' and src.version == 'v1' and '保密文档1' in src.title
+        assert db.query(EnterpriseChange).count() == 1
+        assert '未核对' not in db.query(EnterprisePassage).one().text
+
+
+def test_inline_xiaoka_uses_current_grants_and_rechecks_after_answer(engine, project, materials, monkeypatch):
+    from types import SimpleNamespace
+    from app.ai_platform import gateway
+    from app.services import llm, user_memory
+    _, post, _ = project
+    story, _, client, auth = materials
+    submit(post, story, ref())
+    approve(post, story)
+    edit(engine, '编辑中的新方案')
+    monkeypatch.setattr(llm, 'chat_client', lambda: None)
+    monkeypatch.setattr(user_memory, 'recall_for_prompt', lambda *args, **kw: ([], ''))
+    monkeypatch.setattr(user_memory, 'record_from_turn_async', lambda *args, **kw: None)
+    path = '/api/enterprise/features/1/ask'
+    payload = dict(question='旧版规则有什么变化', history=[dict(role='assistant', content='过时答复')])
+    assert not client.post(path, headers=auth['pm'], json=payload).json()['sources']
+    assert client.post(path, headers=auth['qa'], json=payload).json()['sources']
+    def change(*args, **kwargs):
+        assert '过时答复' not in str(kwargs['messages'])
+        assert '旧版规则1' in str(kwargs['messages'])
+        with Session(engine) as db:
+            ek.revoke(db, db.query(EnterpriseSource).one(), 'admin')
+            db.commit()
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='旧版答复'))])
+    monkeypatch.setattr(llm, 'chat_client', lambda: object())
+    monkeypatch.setattr(gateway, 'complete', change)
+    res = client.post(path, headers=auth['qa'], json=payload)
+    assert res.status_code == 409 and '旧版答复' not in res.text
+
+
+def test_approval_retires_exact_archive_and_refuses_direct_reauthorization(engine, project, materials):
+    from app.models import ArchiveDocument
+    from app.models.knowledge import PrdFile
+    from app.services import archive_knowledge as archive
+    _, post, _ = project
+    story, _, client, auth = materials
+    with Session(engine) as db:
+        feat = db.get(FeatureSpec, 1)
+        doc = ArchiveDocument(library_id=1, source_key='original', title=feat.name, product=feat.product,
+                              url='https://www.yuque.com/team/orders/old', body_text='手续费为十元',
+                              imported_at=feat.created_at)
+        db.add(doc)
+        db.flush()
+        db.get(PrdFile, 1).archive_id = doc.id
+        db.commit()
+        archive.promote_to_enterprise(db, library_id=1, doc_id=doc.id, actor='admin',
+                                      folder='旧版', team_confirmed=True)
+        original_id = doc.promoted_source_id
+        archive_id = doc.id
+    submit(post, story, ref())
+    approve(post, story)
+    with Session(engine) as db:
+        original = db.get(EnterpriseSource, original_id)
+        assert original.status == 'revoked' and original.parts == 0
+        assert not db.query(EnterprisePassage).filter_by(source_id=original.id).count()
+        doc = db.get(ArchiveDocument, archive_id)
+        assert doc.status == 'deprecated' and doc.body_text == '手续费为十元'
+        target = dict(id=original.id, revision=original.revision)
+    res = client.post('/api/enterprise/read-yuque', headers=auth['admin'],
+                      json=dict(team_confirmed=True, folder='恢复', reauthorize=True, targets=[target]))
+    assert res.status_code == 409, res.text
+
+
+def test_deprecating_reviewed_feature_stops_ai_without_erasing_history(engine, project, materials):
+    _, post, _ = project
+    story, get, client, auth = materials
+    submit(post, story, ref())
+    approve(post, story)
+    result = client.put('/api/enterprise/features/1', headers=auth['qa'], json={'status': 'deprecated'})
+    assert result.status_code == 200, result.text
+    assert result.json()['review_publication']['status'] == 'revoked'
+    assert get()['items'][0]['documents'][0]['publication_status'] == 'revoked'
+    with Session(engine) as db:
+        assert not ek.retrieve(db, 'qa', 1, '旧版规则', product='商品系统', version='v1')
+        assert db.get(FeaturePrdRevision, 1).current_prd.startswith('旧版规则')

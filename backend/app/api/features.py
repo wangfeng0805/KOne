@@ -68,6 +68,7 @@ class SynthesizeReq(BaseModel):
 
 class PromoteFeatureReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    expected_source_revision: int | None = Field(None, gt=0)
     expected_updated_at: datetime | None = None
     library_id: int = Field(1, ge=1)
     folder: Label = Field(min_length=1)

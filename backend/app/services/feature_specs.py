@@ -626,6 +626,11 @@ def update_feature(
     if status is not None:
         if status not in FEATURE_STATUSES:
             raise HTTPException(422, "不支持的功能点状态")
+        if status == "deprecated" and prd_publication.latest_publication(db, feat.id):
+            source = prd_publication.source_for(db, feat)
+            if source and source.status == "active":
+                ek.revoke(db, source, actor)
+                source.reason = "评审版 PRD 已标为废弃"
         feat.status = status
     if name is not None and name.strip():
         feat.name = name.strip()[:256]
@@ -743,10 +748,18 @@ def synthesize_prd(
         .filter(FeatureSpecDocument.feature_id == feat.id)
         .all()
     )
+    from .archive_knowledge import retired_origin_ids
     wanted = set(doc_ids or ())
     docs = [d for d in bound if d.status != "deprecated" and (not wanted or d.id in wanted)]
     if not docs:
         raise HTTPException(422, "请先为该功能点关联至少 1 篇未废弃的语雀或飞书文档")
+
+    def check_origins():
+        # 合成期间原资料也可能被新版 PRD 取代，发给模型前和返回草稿前都要核实。
+        if retired_origin_ids(db, library_id, [d.id for d in docs]):
+            raise HTTPException(409, "所选归档已由评审版 PRD 取代，请刷新后重新选择")
+
+    check_origins()
 
     docs.sort(
         key=lambda d: (
@@ -837,6 +850,7 @@ def synthesize_prd(
         log.warning("Feature PRD synthesis failed: %s", exc)
         raise HTTPException(502, f"AI 合成失败：{exc}") from None
 
+    check_origins()
     return {"draft_prd": draft, "docs": doc_refs, "warnings": warnings}
 
 
@@ -852,6 +866,7 @@ def promote_feature(
     allow_ai: bool = True,
     allow_product: bool = False,
     team_confirmed: bool = False,
+    expected_source_revision: int | None = None,
     expected_updated_at: datetime | None = None,
 ) -> dict:
     """将功能点已澄清的现行 PRD 同步至顶层权威企业知识库（进入向量库供小卡与产品助手查证）。"""
@@ -867,6 +882,11 @@ def promote_feature(
     pub = prd_publication.latest_publication(db, feat.id)
     source = prd_publication.source_for(db, feat)
     if pub:
+        if source and source.status == "active" and source.allow_ai:
+            raise HTTPException(409, "该 PRD 由产品评审自动发布，请提交新版本评审")
+        # 评审发布不会修改工作稿时间，恢复授权需单独核对管理员打开弹窗时的知识修订号。
+        if not source or source.revision != expected_source_revision:
+            raise HTTPException(409, "评审版或引用授权已变更，请刷新页面后重新核对")
         result = prd_publication.restore(db, feat, pub, source, actor, allow_ai, allow_product)
     else:
         if not (feat.current_prd or "").strip():

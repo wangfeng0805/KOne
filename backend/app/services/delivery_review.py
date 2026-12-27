@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import ForeignKey, JSON, String, UniqueConstraint, func, or_, tuple_
-from sqlalchemy.orm import Mapped, Query, Session, defer, load_only, mapped_column, relationship, selectinload
+from sqlalchemy.orm import Mapped, Query, Session, column_property, defer, load_only, mapped_column, relationship, selectinload
 
 from ..ai_platform.registry import roles
 from ..db import Base
@@ -40,6 +40,8 @@ class ReviewDocument(Base):
                                               index=True)
     position: Mapped[int]
     snapshot: Mapped[dict] = mapped_column(JSON)
+    # 任务列表只取送审时的产品名做权限校验，避免加载评审正文和设计快照。
+    reviewed_product = column_property(snapshot['product'].as_string())
 
 
 class Selection(BaseModel):
@@ -134,9 +136,11 @@ def _visible_rounds(db: Session, user: User, projects: dict[int, dict], reviews:
         project = projects.get(row.project_id)
         if not project or project['library_id'] not in (0, row.library_id):
             continue
+        # 工作稿可能已改归其他产品。送审时和当前的产品都必须仍在项目授权范围内。
         if row.documents and all(
             (feat := features.get(d.feature_id)) and feat.library_id == row.library_id
-            and canonical_product(feat.product) in products[row.project_id] for d in row.documents
+            and canonical_product(feat.product) in products[row.project_id]
+            and canonical_product(d.reviewed_product or '') in products[row.project_id] for d in row.documents
         ):
             allowed[row.id] = {d.feature_id: features[d.feature_id] for d in row.documents}
     return allowed
@@ -383,7 +387,12 @@ def decide(c: Context, story: dict, status: str, passed: bool, note: str) -> Non
     check(row.status == story['status'], '当前评审阶段已变更')
     technical = c.op == 'story_tech'
     if passed and c.op == 'story_review':
-        publications = prd_publication.publish_round(c.db, row, c.user.username)
+        # 不同项目可能同时评审同一批 PRD。按固定顺序加锁，等待期间权限或归属可能变化，锁定后再校验。
+        docs = sorted(row.documents, key=lambda d: d.feature_id)
+        features = {d.feature_id: feature_prd.feature(c.db, row.library_id, d.feature_id, lock=True)
+                    for d in docs}
+        require_access(row.id in _visible(c.db, c.user, c.p, [row]))
+        publications = prd_publication.publish_round(c.db, docs, features, c.user.username)
         row.material = dict(row.material, publications=publications)
     row.status = '已通过' if technical and passed else status
     decision = dict(by=c.uid, at=c.now, passed=passed, note=note)

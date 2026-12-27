@@ -496,6 +496,8 @@ window.FeatureWorkspace = {
     function openPromote() {
       if (!detail.value || !canPromote.value) return;
       Object.assign(promoteForm, {
+        // 打开弹窗时记录管理员看到的版本，提交时沿用它，避免给期间发布的新版误授权。
+        expected_source_revision: publication.value ? detail.value.promoted_source?.revision : undefined,
         folder: publication.value ? detail.value.promoted_source?.folder || '功能点PRD'
           : [detail.value.product, detail.value.module_name].filter(Boolean).join(' / ') || '功能点PRD',
         version: publication.value ? '' : form.version || '',
@@ -617,7 +619,8 @@ window.FeatureWorkspace = {
             </div>
             <div v-if="publication" class="ek-muted">
               {{ fmtTime(publication.published_at) }} 评审发布。保存草稿不影响已发布版本，新版需重新提交产品评审。
-              <template v-if="canRestore">小卡暂时不能引用。{{ canPromote ? '可恢复评审版授权。' : '请联系管理员恢复授权。' }}</template>
+              <template v-if="form.status==='deprecated'">{{ detail.status==='deprecated' ? '已废弃，小卡不能引用。' : '保存为已废弃后，将撤回知识库引用。' }}</template>
+              <template v-else-if="canRestore">小卡暂时不能引用。{{ canPromote ? '可恢复评审版授权。' : '请联系管理员恢复授权。' }}</template>
             </div>
           </div>
           <div class="fw-actions">

@@ -235,6 +235,17 @@ def test_cross_project_members_and_wrong_story_cannot_read_round(engine, project
         assert exc.value.status_code == 403
 
 
+def check_review_projection(statement, parameters):
+    """Authorization may read only the product key, never the snapshot or review body."""
+    product = 'JSON_EXTRACT(rd_review_documents.snapshot, ?)'
+    if product in statement:
+        assert '$."product"' in parameters
+        assert statement.count(product) == 1
+        statement = statement.replace(product, '')
+    assert 'rd_review_documents.snapshot' not in statement
+    assert 'rd_review_rounds.material' not in statement
+
+
 def test_review_material_access_only_loads_prd_bodies_on_demand(engine, project, materials):
     from sqlalchemy import event
 
@@ -249,15 +260,15 @@ def test_review_material_access_only_loads_prd_bodies_on_demand(engine, project,
 
     @event.listens_for(engine, 'before_cursor_execute')
     def observe_sql(conn, cursor, statement, parameters, context, executemany):
-        sql.append(statement)
+        sql.append((statement, parameters))
 
     with Session(engine) as db:
         user = db.get(User, ids['qa'])
         authorize_review(db, user, pid, story['id'], 1)
-    assert all('rd_review_rounds.material' not in query and 'rd_review_documents.snapshot' not in query
-               for query in sql)
+    for query, parameters in sql:
+        check_review_projection(query, parameters)
     get(user='qa')
-    assert all('current_prd' not in statement for statement in sql)
+    assert all('current_prd' not in statement for statement, _ in sql)
 
 
 def test_concurrent_submissions_share_one_project_revision_and_round(engine, project, materials):

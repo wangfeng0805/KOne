@@ -386,16 +386,28 @@ def ask_ai(db: Session, library_id: int, feature_id: int, user: User, *,
     recalled_memories, mem_block = user_memory.recall_for_prompt(
         db, user.id, f"{ex} {q}".strip(), product=feat.product
     )
+    from ..ai_platform.registry import roles
+    from ..models import Space
+
+    def scope():
+        # 空字典沿用测试资料库的权限。仅有产品角色时必须绑定知识空间，缺少绑定就跳过检索。
+        if user.role == 'admin' or 'QA' in roles(db, user):
+            return {}
+        if 'PM' in roles(db, user):
+            key = db.query(Space.id).filter_by(legacy_library=library_id).scalar()
+            if key:
+                return dict(space_id=key)
+        return None
+
+    grant = scope()
+    filters = dict(product=feat.product, project=feat.project, module=feat.module_name, version=feat.version)
     kb_hits = []
-    kb_sources: list[dict] = []
-    try:
-        hits = enterprise.retrieve(db, user.username, None, f"{feat.name} {ex[:200]} {q}", product=feat.product, limit=4)
+    if grant is not None:
+        hits = enterprise.retrieve(db, user.username, library_id, f"{feat.name} {ex[:200]} {q}",
+                                   **filters, **grant, limit=4)
         ids = [h["id"] for h in hits]
-        if ids:
-            kb_hits = enterprise.resolve(db, user.username, None, ids, product=feat.product)
-            kb_sources = [{"id": s["id"], "title": s["title"], "product": s.get("product", "")} for s in kb_hits]
-    except Exception:  # noqa: BLE001
-        kb_hits = []
+        kb_hits = enterprise.resolve(db, user.username, library_id, ids, **filters, **grant)
+    kb_sources = [{"id": s["id"], "title": s["title"], "product": s.get("product", "")} for s in kb_hits]
 
     db.commit()  # release DB transaction before LLM call
 
@@ -422,13 +434,14 @@ def ask_ai(db: Session, library_id: int, feature_id: int, user: User, *,
             kb_lines.append(f"[{idx}]《{s['title']}》：{s['text'][:900]}")
         sys_parts.append("\n".join(kb_lines))
     if body_text:
-        sys_parts.append("【当前 PRD 正文摘录】\n" + body_text)
+        sys_parts.append("【正在编辑的 PRD 摘录，仅供审阅。现行规则以已授权知识库为准，个人记忆和历史问题不作规则依据】\n" + body_text)
 
     msgs: list[dict] = [{"role": "system", "content": "\n\n".join(sys_parts)}]
     for turn in (history or [])[-6:]:
         role = turn.get("role")
         txt = str(turn.get("content") or "").strip()[:1500]
-        if role in ("user", "assistant") and txt:
+        # 历史回答可能包含已归档规则，追问时只保留用户的问题。
+        if role == "user" and txt:
             msgs.append({"role": role, "content": txt})
     user_msg = (f"【选中段落】\n{ex}\n\n【问题】\n{q}" if ex else q)
     msgs.append({"role": "user", "content": user_msg})
@@ -448,5 +461,11 @@ def ask_ai(db: Session, library_id: int, feature_id: int, user: User, *,
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(502, f"小卡暂时无法回答：{exc}") from None
 
+    if kb_hits:
+        # 模型生成期间可能换版或撤权。返回答复、写入个人记忆前，按原引用重新核对。
+        db.expire_all()
+        if (grant != scope() or
+                enterprise.resolve(db, user.username, library_id, ids, **filters, **grant) != kb_hits):
+            raise HTTPException(409, "引用的知识或授权已变更，请重新提问")
     user_memory.record_from_turn_async(user.id, f"PRD《{feat.name}》：{q}", answer, product=feat.product)
     return {"answer": answer, "memories_used": len(recalled_memories), "sources": kb_sources}

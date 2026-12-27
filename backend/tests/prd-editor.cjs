@@ -232,6 +232,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
       if(status==='revoked')await auth.getByText('同时允许产品知识助手引用').click();
       await confirm.click();
       await auth.waitFor({state:'hidden'});
+      assert.equal(authorizations.at(-1).expected_source_revision,22);
       assert.equal(authorizations.at(-1).allow_ai,true);
       assert.equal(authorizations.at(-1).allow_product,status==='revoked');
       assert.ok(!('current_prd' in authorizations.at(-1)));
