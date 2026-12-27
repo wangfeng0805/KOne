@@ -29,11 +29,16 @@ def feature(db: Session, library_id: int, feature_id: int, *, lock: bool = False
     if not feat:
         raise HTTPException(404, "找不到该功能点")
     if expected_updated_at is not None:
-        def utc(value):
-            return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
-        if utc(feat.updated_at) != utc(expected_updated_at):
-            raise HTTPException(409, "现行 PRD 已更新，请先复制未保存的内容，重新打开最新版本核对后再操作")
+        check_updated_at(feat, expected_updated_at)
     return feat
+
+
+def check_updated_at(feat: FeatureSpec, expected_updated_at: datetime) -> None:
+    def utc(value: datetime) -> datetime:
+        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+    if utc(feat.updated_at) != utc(expected_updated_at):
+        raise HTTPException(409, "现行 PRD 已更新，请先复制未保存的内容，重新打开最新版本核对后再操作")
 
 
 def _image_path(feature_id: int, library_id: int, image_id: str) -> str:

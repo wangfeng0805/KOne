@@ -14,7 +14,7 @@ from ..domain.product_catalog import canonical_product
 from ..models import FeaturePrdRevision, FeatureSpec, GenerationJob, Library, Profile, User
 from ..models.knowledge import PrdFile
 from . import design_graph, feature_prd, prd_publication, visual_review
-from .delivery import Context, Entry, Project, check, require_access
+from .delivery import Context, Entry, Project, ProjectRequest, check, require_access
 
 
 class ReviewRound(Base):
@@ -57,11 +57,11 @@ def _project(db: Session, user: User, project_id: int) -> dict:
     return project.data()
 
 
-def _story(db: Session, project_id: int, story_id: int) -> dict:
+def _story(db: Session, project_id: int, story_id: int, *, missing: str = '当前项目中没有这条研发需求') -> dict:
     story = db.query(Entry.fields).filter_by(id=story_id, project_id=project_id, kind='stories').scalar()
     if not story:
-        raise HTTPException(404, '当前项目中没有这条研发需求')
-    return story
+        raise HTTPException(404, missing)
+    return dict(story, id=story_id)
 
 
 def _products(project: dict) -> set[str]:
@@ -312,7 +312,7 @@ def _freeze_analysis(db, feat, body, designs):
                                           warnings=list(dict.fromkeys(warnings))))
 
 
-def submission_materials(c: Context, *, lock: bool) -> tuple[int, str, list[tuple[FeatureSpec, int, str]]]:
+def submission_materials(c: ProjectRequest, *, lock: bool) -> tuple[int, str, list[tuple[FeatureSpec, int, str]]]:
     """Share validation with preflight. Only the final submission locks editable PRDs."""
     raw = c.b.get('prd_revisions', [])
     check(isinstance(raw, list) and len(raw) <= 10, '每轮最多选择 10 篇 PRD')
@@ -329,13 +329,23 @@ def submission_materials(c: Context, *, lock: bool) -> tuple[int, str, list[tupl
     require_access(query is not None)
     ids = {ref.feature_id for ref in refs}
     check(len(ids) == len(refs), '同一篇 PRD 只能选择一个版本')
-    allowed = query.with_entities(FeatureSpec.id).filter(FeatureSpec.id.in_(ids))
-    require_access(allowed.count() == len(ids))
+    allowed = query.filter(FeatureSpec.id.in_(ids))
+    features = {}
+    if lock:
+        require_access(allowed.with_entities(FeatureSpec.id).count() == len(ids))
+    else:
+        # Precheck reads only the selected revisions, never the mutable editor drafts.
+        rows = allowed.options(defer(FeatureSpec.current_prd), defer(FeatureSpec.clarification_notes))
+        features = {f.id: f for f in rows.populate_existing()}
+        require_access(features.keys() == ids)
     check(c.db.get(Library, lid), '请选择有效的资料库')
-    # Lock the same rows in deterministic order as edits/deletion before checking freshness.
-    features = {ref.feature_id: feature_prd.feature(c.db, lid, ref.feature_id, lock=lock,
-                                                   expected_updated_at=ref.expected_updated_at)
-                for ref in sorted(refs, key=lambda r: r.feature_id)}
+    # Keep the submission lock order consistent with edits/deletion.
+    for ref in sorted(refs, key=lambda r: r.feature_id):
+        if lock:
+            features[ref.feature_id] = feature_prd.feature(c.db, lid, ref.feature_id, lock=True,
+                                                          expected_updated_at=ref.expected_updated_at)
+        else:
+            feature_prd.check_updated_at(features[ref.feature_id], ref.expected_updated_at)
     products = _products(c.p)
     require_access(all(canonical_product(f.product) in products for f in features.values()))
     published = prd_publication.published_revisions(c.db, ids)

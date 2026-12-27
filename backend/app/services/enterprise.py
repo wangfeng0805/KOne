@@ -332,8 +332,22 @@ def _scope(library_id, project, product, version, for_model, *, module="", space
     return scope
 
 
-def _catalog(db: Session, scope: list) -> _Catalog | None:
-    active = tuple(db.query(Source.id, Source.revision).filter(*scope).order_by(Source.id))
+@dataclass(frozen=True, eq=False)
+class SourceSnapshot:
+    """The scope and its ordered revision list must come from the same read."""
+
+    filters: tuple
+    revisions: tuple[tuple[int, int, int], ...]
+
+    @classmethod
+    def read(cls, db: Session, scope: list) -> "SourceSnapshot":
+        rows = db.query(Source.id, Source.revision, Source.lock_version).filter(*scope).order_by(Source.id)
+        return cls(tuple(scope), tuple(tuple(row) for row in rows))
+
+
+def _catalog(db: Session, scope: list | tuple, active: tuple | None = None) -> _Catalog | None:
+    if active is None:
+        active = tuple(db.query(Source.id, Source.revision).filter(*scope).order_by(Source.id))
     if not active:
         return None
     key = (db.get_bind(), active)
@@ -343,10 +357,11 @@ def _catalog(db: Session, scope: list) -> _Catalog | None:
             return _cache[key]
         index = _Catalog(defaultdict(list), {}, 0)
         groups = defaultdict(list)
-        rows = (
-            db.query(Passage.id, Passage.terms, Passage.embedding, Source.model).join(Source).filter(*scope)
-        )
-        for pid, terms, vector, model in rows.yield_per(250):
+        indexed = set()
+        rows = (db.query(Passage.id, Passage.terms, Passage.embedding, Source.model, Source.id, Source.revision)
+                .join(Source).filter(*scope))
+        for pid, terms, vector, model, sid, rev in rows.yield_per(250):
+            indexed.add((sid, rev))
             index.size += 1
             for term, count in terms.items():
                 index.terms[term].append((pid, count))
@@ -356,6 +371,10 @@ def _catalog(db: Session, scope: list) -> _Catalog | None:
             ids, vectors = zip(*values)
             if len({v.size for v in vectors}) == 1:
                 index.vectors[model] = (list(ids), np.stack(vectors))
+        # A grant or revision may have changed between selecting the key and reading passages.
+        # Never persist an incomplete or expanded index under the earlier key.
+        if indexed != set(active):
+            return index
         _cache[key] = index
         while len(_cache) > 4:
             _cache.popitem(last=False)
@@ -384,23 +403,24 @@ def _rank(index: _Catalog, query: str) -> dict[str, float]:
     return scores
 
 
-def _passages(db: Session, ids: list[str], scope: list) -> list[dict]:
+def _passages(db: Session, ids: list[str], scope: list | tuple) -> list[dict]:
     if not ids:
         return []
     # Check the live grants again after scoring. A revision change cannot retarget an old citation.
     rows = (
-        db.query(Passage, Source).join(Source).filter(Passage.id.in_(ids), *scope).populate_existing().all()
+        db.query(Passage.id, Passage.text, Passage.location, Source).join(Source)
+        .filter(Passage.id.in_(ids), *scope).populate_existing().all()
     )
     by_id = {}
-    for passage, doc in rows:
-        by_id[passage.id] = dict(
-            id=passage.id,
+    for pid, text, location, doc in rows:
+        by_id[pid] = dict(
+            id=pid,
             source_id=doc.id, domain=doc.domain, knowledge_type=doc.knowledge_type,
             source=doc.source,
             title=doc.title,
-            text=passage.text,
+            text=text,
             url=doc.url,
-            location=passage.location,
+            location=location,
             version=doc.version,
             revision=doc.revision,
             project=doc.project,
@@ -460,9 +480,14 @@ def retrieve(
     return ranked_passages(db, scope, query, limit)
 
 
-def ranked_passages(db: Session, scope: list, query: str, limit: int) -> list[dict]:
+def ranked_passages(db: Session, scope: list | SourceSnapshot, query: str, limit: int) -> list[dict]:
     """Rank only within a server-built authorization scope, then recheck it on read."""
-    index = _catalog(db, scope)
+    active = None
+    if isinstance(scope, SourceSnapshot):
+        # Reuse the revision list only for the index key. Passage reads still check live grants.
+        active = tuple((sid, rev) for sid, rev, _ in scope.revisions)
+        scope = scope.filters
+    index = _catalog(db, scope, active)
     if not index:
         return []
     scores = _rank(index, query)

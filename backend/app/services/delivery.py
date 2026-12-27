@@ -92,7 +92,9 @@ def check_plan(db, plan_id):
               "关联测试计划须有效且至少有一条用例，所有用例通过后才能继续")
 
 
-class Context:
+class ProjectRequest:
+    """Validate project membership, revision and form fields without loading the ledger."""
+
     check = staticmethod(check)
 
     def __init__(self, db, user, body, project=None):
@@ -101,15 +103,10 @@ class Context:
         self.uid, self.admin = user.id, user.role == 'admin'
         self.now = datetime.now(timezone(timedelta(hours=8))).isoformat(timespec='seconds')[:19]
         self.p = project.data() if project else {}
-        self.rows = {}
-        self.data = {k:{} for k in KINDS}
         if project:
             require_access(self.admin or self.roles())
             if self.num('revision') != project.revision:
                 raise HTTPException(409,"工作区已更新，请刷新后核对变更再提交")
-            for e in db.query(Entry).filter(Entry.project_id == project.id, Entry.kind != 'events').order_by(Entry.id):
-                self.rows[e.id] = e
-                self.data[e.kind][e.id] = dict(e.fields, id=e.id)
 
     def roles(self, uid=None):
         return self.p['roles'].get(str(self.uid if uid is None else uid), [])
@@ -155,6 +152,19 @@ class Context:
         value = self.num('priority', 2)
         check(value in range(1,5), "请选择 P1 至 P4")
         return value
+
+
+class Context(ProjectRequest):
+    """Delivery commands need the complete mutable ledger to enforce cross-entry rules."""
+
+    def __init__(self, db, user, body, project=None):
+        super().__init__(db, user, body, project)
+        self.rows = {}
+        self.data = {k:{} for k in KINDS}
+        if project:
+            for e in db.query(Entry).filter(Entry.project_id == project.id, Entry.kind != 'events').order_by(Entry.id):
+                self.rows[e.id] = e
+                self.data[e.kind][e.id] = dict(e.fields, id=e.id)
 
     def all(self, kind):
         return list(self.data[kind].values())

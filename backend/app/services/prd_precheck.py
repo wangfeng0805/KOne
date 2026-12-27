@@ -15,14 +15,14 @@ from ..ai_platform.registry import roles
 from ..config import settings
 from ..models import ArchiveDocument, EnterpriseSource as Source, FeatureSpec, Space, User
 from . import delivery_intake, delivery_review, enterprise, feature_prd, prd_precheck_engine, prd_publication
-from .delivery import Context, Project, check, require_access
+from .delivery import Project, ProjectRequest, check, require_access
 
 
 @dataclass
 class _Input:
     token: str
     documents: list[dict]
-    scopes: list
+    scopes: list[tuple[enterprise.SourceSnapshot, tuple[int, int] | None]]
     warnings: list[str]
 
 
@@ -52,12 +52,13 @@ def _scope(db, lid, space, product, module, project='', version='', feat=None):
     # stays valid independently of later edits, but only at its published revision.
     linked = db.query(FeatureSpec.id).filter(FeatureSpec.promoted_source_id == Source.id).correlate(Source)
     released = linked.filter(FeatureSpec.library_id == lid, prd_publication.released_feature(db))
-    return [
+    filters = [
         eligible, Source.library_id == lid, Source.project.in_(['', project]), Source.module.in_(['', module]),
         or_(func.lower(Source.knowledge_type).in_(['prd', '需求', '产品需求', '产品需求文档', '需求文档']),
             Source.knowledge_type.contains('规则')),
         Source.id.not_in(retired), or_(~linked.exists(), released.exists()),
-    ], baseline
+    ]
+    return enterprise.SourceSnapshot.read(db, filters), baseline
 
 
 def _snapshot(db, user, lid, selected, *, context=None, story=None, prd='', prototype=''):
@@ -68,6 +69,9 @@ def _snapshot(db, user, lid, selected, *, context=None, story=None, prd='', prot
     # No space bound for a product-only account must never fall back to QA access.
     match_rules = bool(lid and (qa or space))
     documents, scopes, warnings = [], [], []
+    # Share identical scopes only inside this read. A publication may extend the
+    # version filter for its own PRD, so never share that exception with a sibling.
+    by_scope = {}
     identity = [user.id, user.username, lid, qa, space]
     for feat, revision, body in selected:
         label = f'{feat.name} · R{revision}' if revision else feat.name
@@ -79,7 +83,11 @@ def _snapshot(db, user, lid, selected, *, context=None, story=None, prd='', prot
         identity.append((feat.id, revision, stamp.isoformat(), feat.product, feat.module_name,
                          feat.project, feat.version, feat.status))
         if match_rules:
-            scopes.append(_scope(db, lid, space, feat.product, feat.module_name, feat.project, feat.version, feat))
+            labels = (feat.product, feat.module_name, feat.project, feat.version)
+            key = (labels, feat.id if feat.promoted_source_id else None)
+            if key not in by_scope:
+                by_scope[key] = _scope(db, lid, space, *labels, feat=feat)
+            scopes.append(by_scope[key])
     if story:
         identity.append((context.p['id'], context.p['revision'], story['id'], story['module'], prd, prototype))
         text = f"{story['title']}\n{story['description']}\n验收标准\n{story['criteria']}"
@@ -98,8 +106,7 @@ def _snapshot(db, user, lid, selected, *, context=None, story=None, prd='', prot
     # 即使本次没有命中，预检后新增或重新授权的规则也可能改变结论。
     # 用整个适用范围的来源修订和授权状态生成校验值，正式送审时无需在事务中再次调用模型。
     for scope, baseline in scopes:
-        rows = db.query(Source.id, Source.revision, Source.lock_version).filter(*scope).order_by(Source.id)
-        identity.append((baseline, [tuple(r) for r in rows]))
+        identity.append((baseline, scope.revisions))
     data = json.dumps([identity, documents], ensure_ascii=False, separators=(',', ':')).encode()
     token = hmac.new(settings.JWT_SECRET.encode(), b'prd-precheck-v1\0' + data, hashlib.sha256).hexdigest()
     return _Input(token, documents, scopes, warnings)
@@ -119,7 +126,7 @@ def _rules(db, snapshot):
         if baseline and not any(h['source_id'] == baseline[0] for h in hits):
             # Even a renamed PRD with entirely new vocabulary has a known, authorized baseline.
             sid, rev = baseline
-            own_scope = [*scope, Source.id == sid, Source.revision == rev]
+            own_scope = [*scope.filters, Source.id == sid, Source.revision == rev]
             own = enterprise.ranked_passages(db, own_scope, query[:2000], 1)
             if not own:
                 own = enterprise._passages(db, [f'ek:{sid}:{rev}:1'], own_scope)
@@ -154,10 +161,13 @@ def _run(db: Session, user: User, load: Callable[[User], _Input]) -> dict:
         current = load(fresh)
         _verify(snapshot.token, current)
         # 缓存和检索结果可能早于最近一次授权变更。发送给模型前和向用户返回前，
-        # 分别按每篇 PRD 的适用范围查回原段落，防止多文档送审时混用其他模块的规则。
+        # 只有复用同一份范围快照的 PRD 才能合并核验，不同范围引用同一段时仍分别校验。
+        groups = {}
         for i, (scope, _) in enumerate(current.scopes, 1):
-            used = [r for r in rules if i in r['documents']]
-            live = enterprise._passages(db, [r['id'] for r in used], scope)
+            groups.setdefault(scope, set()).add(i)
+        for scope, positions in groups.items():
+            used = [r for r in rules if positions.intersection(r['documents'])]
+            live = enterprise._passages(db, [r['id'] for r in used], scope.filters)
             if [dict(r, documents=[]) for r in live] != [dict(r, documents=[]) for r in used]:
                 raise HTTPException(409, '现行规则已变化，请重新预检')
 
@@ -173,8 +183,10 @@ def _run(db: Session, user: User, load: Callable[[User], _Input]) -> dict:
 def editor(db: Session, user: User, feature_id: int, library_id: int, expected_updated_at: datetime) -> dict:
     def load(actor):
         query = delivery_review._features(db, actor, library_id=library_id)
-        require_access(query is not None and query.filter(FeatureSpec.id == feature_id).first())
-        feat = feature_prd.feature(db, library_id, feature_id, expected_updated_at=expected_updated_at)
+        require_access(query is not None)
+        feat = query.filter(FeatureSpec.id == feature_id, FeatureSpec.library_id == library_id).populate_existing().first()
+        require_access(feat)
+        feature_prd.check_updated_at(feat, expected_updated_at)
         check(feat.current_prd.strip(), '请先保存非空 PRD 正文')
         return _snapshot(db, actor, library_id, [(feat, None, feat.current_prd)])
     return _run(db, user, load)
@@ -182,11 +194,11 @@ def editor(db: Session, user: User, feature_id: int, library_id: int, expected_u
 
 def delivery(db: Session, user: User, body: dict) -> dict:
     def load(actor):
-        p = db.get(Project, body['project_id'])
+        p = db.get(Project, body['project_id'], populate_existing=True)
         require_access(p)
-        c = Context(db, actor, body, p)
+        c = ProjectRequest(db, actor, body, p)
         c.require('产品')
-        story = c.get('stories')
+        story = delivery_review._story(db, p.id, c.num('id'), missing='未找到当前工作区下的关联记录')
         check(story['status'] in ('草稿', '产品退回'), '当前需求不能提交产品评审')
         prototype = delivery_intake._prototype(c)
         lid, prd, selected = delivery_review.submission_materials(c, lock=False)

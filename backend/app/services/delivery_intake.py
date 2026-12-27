@@ -3,7 +3,7 @@ from datetime import date, timedelta
 from urllib.parse import urlsplit
 
 from . import delivery_review
-from .delivery import DEV, Context, check, require_access
+from .delivery import DEV, Context, ProjectRequest, check, require_access
 
 
 REQUEST_CATEGORIES = ('新功能', '体验优化', '规则调整')
@@ -92,7 +92,7 @@ def _request(c: Context, source_bug: dict | None) -> dict:
     return row
 
 
-def _prototype(c: Context) -> str:
+def _prototype(c: ProjectRequest) -> str:
     url = c.text('prototype', required=False, limit=1000)
     if url:
         try:
