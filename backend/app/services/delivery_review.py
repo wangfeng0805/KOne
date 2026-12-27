@@ -209,41 +209,57 @@ def show_materials(db: Session, user: User, project: dict, stories: list[dict]) 
     if not active:
         return
     keys = [(sid, story['review_round_id']) for sid, story in active.items()]
-    reviews = (_rounds(db, project['id'])
-               .filter(tuple_(ReviewRound.story_id, ReviewRound.round_id).in_(keys)).all())
+    r = ReviewRound
+    reviews = (_rounds(db, project['id'], access_only=True)
+               .filter(tuple_(r.story_id, r.round_id).in_(keys)).all())
     allowed = _visible(db, user, project, reviews)
-    for row in reviews:
-        if row.id in allowed:
-            active[row.story_id].update({k: row.material[k] for k in ('prd', 'prototype', 'design')})
+    if not allowed:
+        return
+    # The list needs three text values, not the approval ledger or large design snapshots.
+    fields = ('prd', 'prototype', 'design')
+    columns = [r.material[key].as_string() for key in fields]
+    for sid, *values in db.query(r.story_id, *columns).filter(r.id.in_(allowed)):
+        active[sid].update(zip(fields, values))
 
 
 def history(db: Session, user: User, project_id: int, story_id: int) -> dict:
     project = _project(db, user, project_id)
     _story(db, project_id, story_id)
-    rows = (_rounds(db, project_id).filter_by(story_id=story_id)
-            .order_by(ReviewRound.round_id.desc()).all())
+    r, d = ReviewRound, ReviewDocument
+    # Restricted rounds expose only their status and submission metadata. Read the
+    # private columns in batches *after* verifying every attachment in each round.
+    headers = (_rounds(db, project_id, access_only=True).filter_by(story_id=story_id)
+               .add_columns(r.material['submitted_at'].as_string(), r.material['submitted_by'].as_integer())
+               .order_by(r.round_id.desc()).all())
+    rows = [row for row, _, _ in headers]
     allowed = _visible(db, user, project, rows)
-    ids = {d.feature_id for row in rows if row.id in allowed for d in row.documents}
+    materials, snapshots = {}, {}
+    if allowed:
+        materials = dict(db.query(r.id, r.material).filter(r.id.in_(allowed)).all())
+        docs = db.query(d.review_id, d.feature_id, d.snapshot).filter(d.review_id.in_(allowed))
+        snapshots = {(rid, fid): value for rid, fid, value in docs}
+    ids = {fid for features in allowed.values() for fid in features}
     rev = FeaturePrdRevision
     latest = dict(db.query(rev.feature_id, func.max(rev.id)).filter(rev.feature_id.in_(ids))
                   .group_by(rev.feature_id).all()) if ids else {}
     statuses = prd_publication.statuses(db, ids, by_review=True)
     items = []
-    for row in rows:
+    for row, submitted_at, submitted_by in headers:
         item = dict(round_id=row.round_id, status=row.status, restricted=row.id not in allowed,
-                    submitted_at=row.material['submitted_at'], submitted_by=row.material['submitted_by'],
+                    submitted_at=submitted_at, submitted_by=submitted_by,
                     documents=[])
         if row.id in allowed:
-            item.update(row.material, library_id=row.library_id)
+            item.update(materials[row.id], library_id=row.library_id)
+            publications = item.pop('publications', {})
             for doc in row.documents:
                 feat = allowed[row.id][doc.feature_id]
+                snapshot = snapshots[row.id, doc.feature_id]
                 changed = (doc.revision_id != latest.get(doc.feature_id) or
-                           doc.snapshot['updated_at'] != feat.updated_at.isoformat())
+                           snapshot['updated_at'] != feat.updated_at.isoformat())
                 # Private structured evidence is consumed by the approved analysis only.
-                public = {k: v for k, v in doc.snapshot.items() if not k.startswith('_')}
-                pub_id = row.material.get('publications', {}).get(str(doc.feature_id))
+                public = {k: v for k, v in snapshot.items() if not k.startswith('_')}
+                pub_id = publications.get(str(doc.feature_id))
                 item['documents'].append(dict(public, updated=changed, publication_status=statuses.get(pub_id)))
-            item.pop('publications', None)
         items.append(item)
     return dict(items=items)
 
