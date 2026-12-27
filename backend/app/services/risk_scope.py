@@ -1,6 +1,8 @@
 """Local, cumulative scope estimates. Classify whole review entries, never edit their checks."""
 import re
 
+from . import ticketing_rules
+
 
 _TIERS = {
     "smoke": ("冒烟测试", "核心交易、计费核对和会造成错扣、重复支付或错误放行的异常。"),
@@ -84,6 +86,8 @@ def _minimum(flow, scenes, rows):
         return "standard", "原审核标为必测或人工保留"
     if dims & {"回归影响", "权限", "并发", "并发与幂等"}:
         return "standard", "涉及历史功能回归、权限或并发"
+    if flow["kind"] in ("异常", "边界") and any(ticketing_rules.inspect(r) for r in rows):
+        return "standard", "核对票务异常或时间边界"
     reason = _match(_STANDARD, texts)
     if reason:
         return "standard", reason

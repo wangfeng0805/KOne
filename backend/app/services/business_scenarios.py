@@ -7,6 +7,8 @@ import re
 import unicodedata
 from collections import defaultdict
 
+from . import ticketing_rules
+
 
 def _text(value):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", value or "")).lower()
@@ -289,6 +291,13 @@ def _scene(row, names):
     endpoint = names.get((doc, span), "")
     operation = (row.get("operation") or "").strip()
     obj = (row.get("business_object") or "").strip()
+    ticket = ticketing_rules.inspect(row)
+    if ticket and ticket.standalone:
+        return "", ""
+    if ticket and ticket.stage:
+        route, _, label = ticket.stage
+        source = (row.get("source") or "").split(" · ", 1)[0]
+        return label, (source, route, obj, operation, ticket.variants)
     # Prefer an explicit structured operation over guessing from a shared noun.
     if obj and operation and len(operation) >= 3:
         return (obj + " · " + operation, "结构化操作")

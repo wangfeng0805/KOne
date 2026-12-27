@@ -6,6 +6,8 @@ order or fuzzy similarity. Unknown steps and alternate outcomes stand alone.
 from collections import defaultdict
 import re
 
+from . import ticketing_rules
+
 
 # Only step labels backed by a matching scenario are shown in the flow title.
 # Each recipe describes a distinct execution path. Match more specific ones first.
@@ -213,11 +215,25 @@ def _chains(groups, by_point, kinds):
     venues = {}
     for g in groups:
         points = [by_point[k] for k in g["point_ids"]]
+        # 旧版已保存的场景也逐点核对。不能仅凭场景标题拼接步骤或掩盖反向预期。
+        tickets = [ticketing_rules.inspect(p) for p in points]
+        risks = {t.risk for t in tickets if t}
         kind = _risk(g, points)
+        if "异常" in risks:
+            kind = "异常"
+        elif not kind and "边界" in risks:
+            kind = "边界"
         if kind:
             kinds[g["id"]] = kind
             continue
-        stage = _step(g["title"])
+        ticket_variants = ()
+        if any(tickets):
+            stages = {(t.stage, t.variants) for t in tickets if t}
+            if not all(tickets) or len(stages) != 1:
+                continue
+            stage, ticket_variants = stages.pop()
+        else:
+            stage = _step(g["title"])
         scope = _scope(points)
         if not stage or scope is None:
             continue
@@ -232,7 +248,7 @@ def _chains(groups, by_point, kinds):
         branches = tuple(sorted(set(_BRANCH.findall(text))))
         venues[g["id"]] = {re.split(r"验证|展示|限定在|限定为|停车场地为|名为|仅在", site)[-1]
                            for site in _LOCATION.findall(text)}
-        key = (g["system"], g["decision"], route, variants, branches, *state)
+        key = (g["system"], g["decision"], route, variants, branches, ticket_variants, *state)
         buckets[key][source].append((index, label, g))
 
     for (_, _, route, *_), documents in buckets.items():

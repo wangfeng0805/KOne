@@ -56,6 +56,8 @@ def test_manual(client):
         assert "rd_review" in guide.BY_ID[source]["related"]
     for source in ("rd_review", "delegate", "matrix"):
         assert "rd_delegate" in guide.BY_ID[source]["related"]
+    assert "并发锁座" in md.text and "阶梯退票" in md.text and "座位图图例" in md.text
+    assert {"impact", "risk"} <= set(guide.BY_ID["scenes"]["related"])
     assert "下载手册" not in md.text
     assert "「所属产品」下拉" in md.text and "「日常研发」" in md.text
     assert "我的产品 → 新建产品" in md.text and "产品团队 → 编辑团队" in md.text
@@ -675,6 +677,8 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("怎么把 bug 转成回归用例？", "bug"),
         ("历史业务规则和新需求冲突了怎么办？", "rules"),
         ("怎么把业务场景聚合成端到端流程？", "scenes"),
+        ("聚合业务场景后怎么核对并发锁座和阶梯退票？", "scenes"),
+        ("选座和退票的变更影响怎么分析？", "impact"),
         ("如何审核草稿并采纳入库？", "draft"),
         ("企业知识中心搜不到文档怎么办", "knowledge"),
         ("分批分析的 Token 消耗怎么算？", "usage"),
@@ -872,6 +876,9 @@ def test_guide_current_paths_and_discovery():
     ("冒烟测试和标准测试有什么区别？", "risk", "评估测试策略"),
     ("本次暂缓是什么意思？", "impact", "原标准范围"),
     ("怎么撤销预选？", "risk", "按策略预选"),
+    ("并发锁座和阶梯退票怎么聚合？", "scenes", "并发锁座"),
+    ("退票手续费和并发锁座要选什么测试策略？", "risk", "手续费"),
+    ("票务变更影响会暂缓哪些检查？", "impact", "座位图图例"),
     ("审核项和检查项有什么区别？", "counts", "待确认"),
     ("如何使用高级搜索查用例？", "case_search", "完整编号"),
     ("管理员怎么调整单文件上传大小限制？", "limits", "语雀"),

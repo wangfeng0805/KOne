@@ -27,6 +27,10 @@ CHROMIUM_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrom
 node backend/tests/p0-workbench.cjs
 ```
 
+## 票务测试范围审核
+
+`KONE-REG-186` 和 `KONE-REG-187` 用虚构票务资料核对五层审核。原检查点编号、要求和勾选应可回读，异常及时间边界单列，不能从其他业务借用支付步骤。执行 `(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_ticketing_matrix.py)`。真实脱敏样本和人工标注仍按 Eval-04 另行验证。
+
 ## 多角色首页与侧栏追问
 
 `KONE-REG-116` 至 `KONE-REG-124` 对应 `R-WS-13` 至 `R-WS-16`。准备两个隔离团队、一个跨团队成员和不同岗位账号，按回归库的前置条件核对意图选择、七类业务入口、追问范围与撤权。测试时使用模拟模型响应，不发送真实业务资料。

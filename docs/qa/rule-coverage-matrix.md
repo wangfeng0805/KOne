@@ -74,7 +74,7 @@
 | `R-MAT-04` 决策确认卡与忽略范围 | `test_decision_exclusions.py`, `test_jobs.py` | `decision-exclusions.cjs` | `KONE-REG-18` | 真实模型对近义忽略词的遵循度需人工抽查 |
 | `R-MAT-05` 自动分批分析与用量 | `test_matrix_batches.py`, `test_coverage_matrix.py` | `matrix-analysis.cjs`, `matrix-batch-workbench.cjs` | `KONE-REG-19` | 长文档真实分批重启恢复实测 |
 | `R-MAT-06` 覆盖矩阵与逐点引用 | `test_p0.py`, `test_coverage_matrix.py` | `matrix-review.cjs`, `matrix-selection.cjs` | `KONE-REG-19` | 无显著缺口 |
-| `R-MAT-07` 五层无损可逆精简漏斗 | `test_point_evaluation.py`, `test_refinement_api.py`, `test_business_scenarios.py`, `test_scenarios_api.py`, `test_business_flows.py`, `test_flows_api.py`, `test_risk_scope.py`, `test_risk_api.py`, `test_change_impact.py`, `test_impact_api.py` | `matrix-refine.cjs`, `matrix-scenarios.cjs`, `matrix-flows.cjs`, `matrix-risk.cjs`, `matrix-impact.cjs` | `KONE-REG-20` | **缺口**：非停车业务（票务/退票/会员）场景与流程聚合退化为单点 |
+| `R-MAT-07` 五层无损可逆精简漏斗 | `test_point_evaluation.py`, `test_refinement_api.py`, `test_business_scenarios.py`, `test_scenarios_api.py`, `test_business_flows.py`, `test_flows_api.py`, `test_risk_scope.py`, `test_risk_api.py`, `test_change_impact.py`, `test_impact_api.py`, `test_ticketing_matrix.py` | `matrix-refine.cjs`, `matrix-scenarios.cjs`, `matrix-flows.cjs`, `matrix-risk.cjs`, `matrix-impact.cjs` | `KONE-REG-20`, `KONE-REG-186`, `KONE-REG-187` | 选座锁座和阶梯退票按已有步骤聚合，保留并发、资金、时间边界及原始依据 |
 | `R-MAT-08` 分批生成与采纳追溯 | `test_jobs.py`, `test_p0.py`, `test_batch_regressions.py` | `p0-workbench.cjs` | `KONE-REG-21` | `jobs.py` 会话内存键清理泄漏已修复 |
 | `R-MAT-09` 禅道 Bug 转回归用例 | `test_bugs.py`, `test_bug_regression.py` | `test_bugs_ui.cjs` | `KONE-REG-22` | 真实线上漏测 Bug 端到端验收样本仍为 0 |
 | `R-MAT-10` 辅助设计来源（模拟） | `test_design_assist.py` | `p0-workbench.cjs` | `KONE-REG-18` | 真实代码仓与知识库接入待定 |
@@ -153,6 +153,7 @@
 
 | PRD 规则 | 后端自动化 | 浏览器自动化 | L2 回归用例 | 真实联调 / 覆盖缺口 |
 |---|---|---|---|---|
+| `R-PLAN-02` 非停车业务场景与流程 | `test_ticketing_matrix.py`, `test_operation_guide.py` | `operation-guide.cjs` | `KONE-REG-186`, `KONE-REG-187` | 首批虚构票务样例，仍需脱敏实际需求和人工标注验证。会员次卡、财务报表尚未接入 |
 | `R-PLAN-03` 跨岗位业务接入 | `test_story_desk.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-168`, `KONE-REG-170`, `KONE-REG-180` | 本地需求与演示分开，外部双向关联未接入 |
 | `R-PLAN-04` 离线矩阵评测 | `test_evaluate_matrix.py` | — | [L3 退款样例](eval-set-guide.md) | 固定规则对齐、必测及 P0 遗漏、误复用、空分母、回归退出码。仅验证脚本与合成样例，真实黄金集待标注 |
 | `R-PLAN-05` 自动执行禁用预留 | `test_step_files.py`, `test_core.py` | `p0-workbench.cjs` | `KONE-REG-35` | 确认生产无误开放按钮 |

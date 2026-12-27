@@ -4,6 +4,8 @@ branch can be deferred. No calls to external services or case generation.
 import re
 from collections import Counter
 
+from . import ticketing_rules
+
 # Match the narrow branch before its broader business domain. A query form is
 # not necessarily being changed just because the order query itself is.
 _COMMON = (
@@ -44,6 +46,7 @@ _DEPENDENCIES = (
     ("支付与资金", r"金额|待付|实付|已付|扣款|退款|核销|回调|通知入账|支付|结算|交易方式|计费|停车费|补缴|缴费|算费|优惠上限|只免当天|重复减免"),
     ("通行与车位状态", r"放行|开闸|锁车|进出方向|车位数据|车位释放|车位占用|车位数量|总车位|剩余车位|占用车位|分区车位|车场编号|车场编码|停车场编号"),
     ("并发与恢复", r"回滚|重复提交|并发|幂等|恢复数据|状态流转|跨租户"),
+    *ticketing_rules.DEPENDENCIES,
 )
 _OCR = re.compile(r"\[正文图片\d+\s*识别文字\]")
 _TASK = re.compile(r"禅道任务\s*#(\d+)")
@@ -83,8 +86,10 @@ def _evidence(state):
     scope = "\n".join(scopes)
     context = "\n".join(inputs)
     parking = bool(re.search(r"停车|车场|车牌|车位", scope))
-    direct = [(label, pat) for label, pat in _DOMAINS if re.search(pat, context)]
-    branches = _COMMON + (_PARKING if parking else ())
+    ticketing = any(ticketing_rules.in_scope(s) for s in scopes)
+    domains = _DOMAINS + (ticketing_rules.DOMAINS if ticketing else ())
+    direct = [(label, pat) for label, pat in domains if re.search(pat, context)]
+    branches = _COMMON + (_PARKING if parking else ()) + (ticketing_rules.BRANCHES if ticketing else ())
     specific = scope.strip() and (direct or any(re.search(pat, scope) for _, _, pat in branches))
     protect = incomplete or not specific or re.search(r"全量回归|全量测试|所有接口|全部接口|所有功能|全功能|不裁剪", context)
     links = [(label, pattern, bool(re.search(explicit, context, re.I))) for label, pattern, explicit in branches]
@@ -95,7 +100,9 @@ def _evidence(state):
 
 def _point(row, evidence):
     source = row.get("source") or ""
-    text = row["point"]
+    # 暂缓须有测试点本身的明确依据。结构化字段只能用来保护相关结果。
+    text = "\n".join(row.get(k) or "" for k in ("point", "business_object", "operation", "expected",
+                                              "precondition", "clarification"))
     if source in ("确认范围", "确认卡", "补充要求") or source.startswith(("禅道需求", "确认卡 ·", "补充要求 ·")):
         return "直接影响", "来自本次需求或已确认的业务要求"
     task = _TASK.search(source)
@@ -106,20 +113,29 @@ def _point(row, evidence):
             return "谨慎保留", "无法核对该任务中的原始位置"
         if int(span[1]) <= offset:
             return "直接影响", f"关联已读取的任务 #{task[1]} 正文"
-    matched = [(name, linked) for name, pattern, linked in evidence["links"] if re.search(pattern, text, re.I)]
+    matched = [(name, linked) for name, pattern, linked in evidence["links"] if re.search(pattern, row["point"], re.I)]
     for name, linked in matched:
         if linked:
             return "直接影响", f"变更材料提及{name}"
     # Listing an adjacent feature in an interface manual is not sufficient to
     # establish its use. Protect transactional outcomes before considering deferral.
     dependency = next((name for name, pat in _DEPENDENCIES if re.search(pat, text, re.I)), None)
+    # 去掉明确的展示用语后仍有交易依据时，不能因包含外围词就推迟整个场景。
+    subject = text
+    for name, pattern, _ in ticketing_rules.BRANCHES:
+        if (name, False) in matched:
+            subject = re.sub(pattern, "", subject)
     for name, pat in evidence["direct"]:
         # A publishing calendar is a separate concern from the notice content.
         if name == "停车说明" and ("停车说明排期", False) in matched:
             continue
-        if re.search(pat, text):
+        if re.search(pat, subject):
             return "直接影响", f"与变更材料中的{name}相关"
     if matched and not dependency:
+        # 外围说明也可能承载退票时限等检查，前面独立标出的风险应保留到最后一层。
+        ticket = ticketing_rules.inspect(row)
+        if ticket and ticket.risk:
+            return "关联回归", f"保留票务{ticket.risk}检查"
         return "暂缓", f"需求和确认范围未指向{matched[0][0]}，建议在完整测试复核"
     if dependency:
         return "关联回归", f"需核对{dependency}是否受变更影响"

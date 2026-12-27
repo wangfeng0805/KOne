@@ -9,7 +9,7 @@ import numpy as np
 
 from ..config import settings
 from ..models import Attachment
-from . import decision_scope
+from . import decision_scope, ticketing_rules
 
 log = logging.getLogger(__name__)
 _SYSTEMS = {"深富士": ("深富士", "富士智能"), "博思高": ("博思高",), "飞进": ("飞进",)}
@@ -239,9 +239,9 @@ def _similar(a, b):
     return SequenceMatcher(None, a, b, autojunk=False).ratio() >= .55
 
 
-def _matches(rows, notes, domains, parking):
+def _matches(rows, notes, domains, parking, tickets):
     active = [i for i, n in enumerate(notes) if n["decision"] in ("保留", "待确认")]
-    unique = list(dict.fromkeys(rows[i]["point"] for i in active))
+    unique = list(dict.fromkeys(rows[i]["point"] for i in active if not tickets[i]))
     vectors = _vectors(unique) if len(unique) > 1 else None
     index = dict(zip(unique, range(len(unique))))
     keys = {}
@@ -251,10 +251,12 @@ def _matches(rows, notes, domains, parking):
         text = row["point"]
         intent = _parking_intent(text) if parking and not domains[i] else ""
         norm = keys[i] = _normalize(text)
+        # 锁座编号、座位编号以及不同阶梯的手续费通常高度相似，只合并原文相同的票务点。
+        ticket_key = tuple(row.get(k) or "" for k in ("point", "source", *_FIELDS)) if tickets[i] else ()
         # Human clarifications, different expected outcomes, endpoints and thresholds are hard boundaries.
         group = (note["system"], note["decision"], bool(row.get("selected")), row.get("action"),
                  row.get("clarification") or "", tuple(row.get("case_ids") or []),
-                 tuple(row.get("evidence_ids") or []), domains[i],
+                 tuple(row.get("evidence_ids") or []), domains[i], ticket_key,
                  tuple(sorted(set(re.findall(r"[a-zA-Z_][a-zA-Z0-9_]*",
                        row["source"].split(" · ")[-1].lower())))) if domains[i] else (),
                  intent or (row.get("dimension"), tuple(sorted(_GUARDS.findall(norm)))))
@@ -279,7 +281,7 @@ def _matches(rows, notes, domains, parking):
                     method, score = "同义规范化后相同", 1.
                 elif intent:
                     method, score = f"同一业务场景（{intent}）", 1.
-                elif vectors is not None:
+                elif vectors is not None and not tickets[i]:
                     score = float(vectors[index[rows[i]["point"]]] @ vectors[index[rows[j]["point"]]])
                     if score >= .93 and _similar(keys[i], keys[j]):
                         method = f"同一场景，语义相似度 {min(1., score):.1%}"
@@ -314,13 +316,15 @@ def evaluate(items, title, confirmed):
         by_day[day].update(_vendors(name))
     ignored = decision_scope.terms(confirmed)
     notes, domains = [], []
-    for row in items:
-        system, basis = _route(row, by_day, dates, parking)
+    tickets = [ticketing_rules.inspect(row) for row in items]
+    for row, ticket in zip(items, tickets, strict=True):
+        # 混合需求中的票务点不继承停车厂商，也不套用停车文档的字段降级规则。
+        system, basis = _route(row, by_day, dates, parking and not ticket)
         text = " ".join(filter(None, [row.get(k) for k in ("point", *_FIELDS)]))
         section, domain = _section(row.get("source") or "", confirmed.get("_sections") or {})
         doc = domain and not row.get("source", "").startswith(("禅道任务", "禅道需求"))
         domains.append(domain if doc and not (parking and _parking_intent(text) and "标准功能" in text) else "")
-        kind, decision, reason = _disposition(row, text, section, doc, scope, profile, db_only)
+        kind, decision, reason = _disposition(row, text, section, doc, scope, profile and not ticket, db_only)
         if decision != "已排除" and decision_scope.excluded(row["point"], ignored):
             kind, decision, reason = "范围外", "范围外", "本次需求已明确忽略该范围"
         if decision == "待确认":
@@ -329,11 +333,15 @@ def evaluate(items, title, confirmed):
             priority, necessity = "P3", "无需单测"
         else:
             priority, necessity, reason = _priority(text, row.get("dimension"), kind)
+            if ticket and ticket.critical:
+                priority, necessity, reason = "P0", "必测", "影响座位并发占用或退票资金"
+            elif ticket and (ticket.risk or ticket.stage) and priority == "P2":
+                priority, necessity, reason = "P1", "应测", "票务操作、异常或时间边界"
             decision = "保留"
             if row.get("action") == "待确认" or (row.get("unclear") and not row.get("clarification") and not row.get("confirm_new")):
                 decision, necessity, reason = "待确认", "待评估", "需要先明确业务规则或可观察结果"
         notes.append(dict(system=system, basis=basis, kind=kind, priority=priority,
                           necessity=necessity, decision=decision, reason=reason))
-    semantic = _matches(items, notes, domains, parking)
+    semantic = _matches(items, notes, domains, parking, tickets)
     method = f"本地语义匹配（{settings.LOCAL_EMBED_MODEL}）" if semantic else "本地规则匹配（未使用向量）"
     return notes, dict(summarize(notes), method=method + " · 同系统合并")
