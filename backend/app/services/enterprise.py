@@ -26,7 +26,7 @@ from ..models import (
     Space,
     User,
 )
-from . import external_docs as ext, llm, yuque_agent
+from . import document_flow, external_docs as ext, llm, yuque_agent
 from .audit import record
 from .search_index import tokenize
 
@@ -76,7 +76,7 @@ def _split(text: str) -> list[tuple[str, str]]:
             parts.append((f"{where} · 第 {start} 行" if where else f"第 {start} 行", "\n".join(rows)))
             rows.clear()
 
-    for number, raw in enumerate(text.splitlines(), 1):
+    for number, raw, diagram in document_flow.index_lines(text):
         line = raw.strip()
         if not line:
             if header:
@@ -84,7 +84,7 @@ def _split(text: str) -> list[tuple[str, str]]:
                 header = ""
             continue
         section = re.match(r"^(#{1,6})\s+(.+)", line)
-        is_table = line.count("|") >= 2 or "\t" in line
+        is_table = not diagram and (len(re.findall(r"(?<!\\)\|", line)) >= 2 or "\t" in line)
         if section:
             flush()
             depth = len(section[1])
@@ -92,7 +92,14 @@ def _split(text: str) -> list[tuple[str, str]]:
             headings.append((depth, section[2]))
         if is_table != bool(header):
             flush()
-            header = line[:140] if is_table else ""
+            header = line[:240] if is_table else ""
+        # Keep structured transitions intact, even for long node labels.
+        if diagram and len(line) > 340 and len(line) <= 1000:
+            flush()
+            rows.append(line)
+            start = number
+            flush()
+            continue
         # Long paragraphs are split on sentence ends where possible. Every character survives.
         while line:
             stop = 340
@@ -256,7 +263,7 @@ def sync(db: Session, source: Source, username: str) -> str:
     return result
 
 
-def promote_text(db: Session, source: Source, title: str, text: str, username: str) -> str:
+def promote_text(db: Session, source: Source, title: str, text: str, username: str, *, refresh=False) -> str:
     """将已核验的底层归档文档正文晋升至顶层权威企业知识库，复用统一分段、向量化与审计逻辑。"""
     clean_title = (title or "").strip()[:256]
     clean_text = (text or "").strip()
@@ -265,7 +272,7 @@ def promote_text(db: Session, source: Source, title: str, text: str, username: s
     source.updated_by, source.checked_at = username, datetime.now(timezone.utc)
     digest = hashlib.sha256((clean_title + "\n" + clean_text).encode()).hexdigest()
     model = _model() if source.allow_ai else ""
-    if source.status == "active" and digest == source.fingerprint and source.model == model:
+    if not refresh and source.status == "active" and digest == source.fingerprint and source.model == model:
         _log_change(db, source, "unchanged")
         return "unchanged"
     parts = _split(clean_text)

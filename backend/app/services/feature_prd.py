@@ -1,4 +1,4 @@
-"""现行 PRD 的正文版本、图片和发布文本。编辑与同步知识库是独立操作。"""
+"""现行 PRD 的正文版本、图片和发布文本。保存保留草稿，产品评审发布指定版本。"""
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import re
@@ -6,7 +6,9 @@ from uuid import uuid4
 
 from fastapi import HTTPException, UploadFile
 from sqlalchemy import func, or_
-from sqlalchemy.orm import Session, undefer
+from sqlalchemy.orm import Session, undefer, object_session
+
+from . import design_graph, visual_review
 
 from ..models import FeaturePrdComment, FeaturePrdImage, FeaturePrdLike, FeaturePrdRevision, FeatureSpec, User
 from ..models.knowledge import PrdDesignSnapshot
@@ -38,13 +40,16 @@ def _image_path(feature_id: int, library_id: int, image_id: str) -> str:
     return f"/api/enterprise/features/{feature_id}/images/{image_id}?library_id={library_id}"
 
 
-def upload(db: Session, library_id: int, feature_id: int, actor: str, file: UploadFile):
+def upload(db: Session, library_id: int, feature_id: int, actor: str, file: UploadFile, *, diagram=False):
     feature(db, library_id, feature_id)
-    data, mime = read_screenshot(file, min(5, max_upload_mb()))
+    if diagram:
+        data, mime = read_screenshot(file, min(32, max_upload_mb()), 64_000_000)
+    else:
+        data, mime = read_screenshot(file, min(5, max_upload_mb()))
     return _store_image(db, library_id, feature_id, actor, data, mime)
 
 
-def _store_image(db, library_id, feature_id, actor, data, mime, design=None):
+def _store_image(db, library_id, feature_id, actor, data, mime, design=None, graph=None):
     now = datetime.now(timezone.utc)
     # Only discard abandoned drafts, never images referenced by a saved revision.
     db.query(FeaturePrdImage).filter(
@@ -57,6 +62,8 @@ def _store_image(db, library_id, feature_id, actor, data, mime, design=None):
     if design:
         db.flush()
         db.add(PrdDesignSnapshot(image_id=image_id, **design))
+        if graph:
+            design_graph.store_image(db, image_id, library_id, feature_id, graph)
     db.commit()
     return {"url": _image_path(feature_id, library_id, image_id), **(design or {})}
 
@@ -76,14 +83,18 @@ def import_figma(db, library_id, feature_id, actor, url):
         raise HTTPException(413, f"快照不能超过 {max_mb} MB，请选择更小的画框")
     design = {k: result[k] for k in ("file_key", "node_id", "version", "source_url", "title")}
     design["fetched_at"] = datetime.fromisoformat(result["fetched_at"])
-    return _store_image(db, library_id, feature_id, actor, result["image"], "image/png", design)
+    return _store_image(db, library_id, feature_id, actor, result["image"], "image/png", design, result.get("graph"))
+
+
+def referenced_images(library_id, feature_id, body):
+    return list(dict.fromkeys(m[1] for item in _IMAGE.finditer(body or "")
+                              if (m := _INTERNAL.fullmatch(item[2]))
+                              and item[2] == _image_path(feature_id, library_id, m[1])))
 
 
 def designs(db, library_id, feature_id, body):
     """Resolve only the actual image references in this specific saved revision."""
-    refs = list(dict.fromkeys(m[1] for item in _IMAGE.finditer(body or "")
-                              if (m := _INTERNAL.fullmatch(item[2]))
-                              and item[2] == _image_path(feature_id, library_id, m[1])))
+    refs = referenced_images(library_id, feature_id, body)
     if not refs:
         return []
     snapshots = (db.query(PrdDesignSnapshot).join(FeaturePrdImage)
@@ -124,7 +135,7 @@ def copy_archive_body(db, feat, doc, actor, now):
 
     links = {}
     remaining = 50 * 1024 ** 2
-    limit = min(5, max_upload_mb())
+    limit = min(32, max_upload_mb())
 
     def replace(match):
         nonlocal remaining
@@ -137,7 +148,7 @@ def copy_archive_body(db, feat, doc, actor, now):
             try:
                 path = resolve_asset_path(db, feat.library_id, doc.id, ref)
                 with path.open("rb") as stream:
-                    data, mime = read_screenshot(UploadFile(file=stream, filename=path.name), limit)
+                    data, mime = read_screenshot(UploadFile(file=stream, filename=path.name), limit, 64_000_000)
             except (HTTPException, OSError):
                 links[ref] = None
                 return match[0]
@@ -151,6 +162,7 @@ def copy_archive_body(db, feat, doc, actor, now):
                 key, node = figma.parse_link(doc.url)
                 version = doc.source_key.removeprefix(f"figma:{key}:{node}:")
                 db.flush()
+                design_graph.copy_archive_image(db, doc, image_id, feat.id)
                 db.add(PrdDesignSnapshot(image_id=image_id, file_key=key, node_id=node,
                                          source_url=doc.url, title=doc.title[:512],
                                          version=version[:128], fetched_at=doc.imported_at or now))
@@ -183,6 +195,7 @@ def _attach(db, feat, body, actor):
         raise HTTPException(422, "图片不存在或已过期，请在本篇文档重新上传")
     for image in images:
         image.attached = True
+    visual_review.enqueue(db, [feat], actor, body=body)
 
 
 def set_body(db: Session, feat: FeatureSpec, body: str, actor: str, now: datetime):
@@ -207,7 +220,10 @@ def revisions(db: Session, library_id: int, feature_id: int, revision_id: int | 
         columns.append(rev.current_prd)
     query = db.query(*columns).filter(rev.feature_id == feature_id)
     if revision_id is None:
-        return {"items": [row._asdict() for row in query.order_by(rev.id.desc())]}
+        from . import prd_publication
+        statuses = prd_publication.statuses(db, [feature_id])
+        return {"items": [dict(row._asdict(), publication_status=statuses.get(row.id)) if row.id in statuses
+                          else row._asdict() for row in query.order_by(rev.id.desc())]}
     row = query.filter(rev.id == revision_id).first()
     if not row:
         raise HTTPException(404, "找不到该 PRD 正文版本")
@@ -230,14 +246,18 @@ def publication(feat: FeatureSpec):
     body = feat.current_prd.strip()
     if (feat.clarification_notes or "").strip():
         body += f"\n\n## 澄清备注与例外\n\n{feat.clarification_notes.strip()}"
-    return title.strip()[:256], for_ai(body).strip()
+    db = object_session(feat)
+    extra = visual_review.notes(db, feat) if db is not None else ""
+    return title.strip()[:256], (for_ai(body) + "\n\n" + extra).strip()
 
 
 def matches_publication(feat: FeatureSpec, source) -> bool:
     title, body = publication(feat)
     digest = sha256((title + "\n" + body).encode()).hexdigest()
+    db = object_session(feat)
     return (source.status == "active" and digest == source.fingerprint
-            and (source.product, source.module, source.project) == (feat.product, feat.module_name, feat.project))
+            and (source.product, source.module, source.project) == (feat.product, feat.module_name, feat.project)
+            and (db is None or not design_graph.feature_changes(db, feat, source)))
 
 
 def _serialize_comment(row: FeaturePrdComment, library_id: int) -> dict:
@@ -359,7 +379,9 @@ def ask_ai(db: Session, library_id: int, feature_id: int, user: User, *,
     if not q:
         raise HTTPException(422, "请输入要询问小卡的问题")
     ex = (excerpt or "").strip()[:2500]
-    body_text = for_ai(current_prd if current_prd else feat.current_prd or "")[:10000]
+    current = current_prd if current_prd else feat.current_prd or ""
+    extra = visual_review.notes(db, feat, current)
+    body_text, _ = visual_review.prompt_excerpt(for_ai(current), extra, 10000)
 
     recalled_memories, mem_block = user_memory.recall_for_prompt(
         db, user.id, f"{ex} {q}".strip(), product=feat.product

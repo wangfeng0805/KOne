@@ -166,3 +166,54 @@ def test_archive_to_prd_preserves_design_version(client, api):
     snapshot = doc.json()["designs"][0]
     assert snapshot["version"] == "111" and snapshot["source_url"] == NODE
     assert client.get(snapshot["url"]).content == api["png"]
+
+
+def test_only_published_prd_graphs_are_shared_even_when_the_caption_does_not_change(api, client, monkeypatch):
+    from app.models import Attachment, EnterpriseSource
+    from app.services import design_graph, figma, enterprise
+    monkeypatch.setattr(enterprise, "_model", lambda: "")
+    url, _ = _new_prd(client)
+    api["node"]["children"].append(dict(type="INSTANCE", id="7:8", name="弹窗", componentId="4:5"))
+
+    def insert(version, label):
+        api["version"], api["node"]["name"] = version, label
+        picture = client.post(url + "/figma", json={"url": NODE}).json()
+        result = client.put(url, json={"current_prd": f'![设计稿]({picture["url"]})'})
+        assert result.status_code == 200
+        return result.json()
+
+    def publish():
+        res = client.post(url + "/promote", json={"folder": "退款", "team_confirmed": True, "allow_ai": True})
+        assert res.status_code == 200, res.text
+        return res.json()["source"]
+
+    with SessionLocal() as db:
+        att = Attachment(filename="另一个画框", stored_path="", source_type="figma")
+        db.add(att)
+        db.flush()
+        frame = dict(type="FRAME", id="8:9", name="领券",
+                     children=[dict(type="INSTANCE", id="1:8", name="弹窗", componentId="4:5")])
+        design_graph.store_attachment(db, att.id, 1, figma._graph(frame, {}, "Abc123", "8:9", "111"))
+        db.commit()
+
+        def suggestions():
+            db.expire_all()
+            return str(design_graph.report(db, 1, attachment_id=att.id, product="订单管理",
+                                           for_job=True)["candidates"])
+
+        try:
+            insert("111", "已核对的明细")
+            assert suggestions() == "[]"
+            source = publish()
+            assert "已核对的明细" in suggestions()
+            new = insert("222", "变更后的退款页面")
+            assert not new["promoted_source"]["content_current"]
+            assert "变更后的退款页面" not in suggestions()
+            assert publish()["revision"] > source["revision"]
+            assert "变更后的退款页面" in suggestions() and "已核对的明细" not in suggestions()
+            db.get(EnterpriseSource, source["id"]).allow_ai = False
+            db.commit()
+            assert suggestions() == "[]"
+        finally:
+            db.delete(att)
+            db.commit()

@@ -5,7 +5,7 @@ window.WorkspaceCollaboration = (() => {
   const statuses={preview:'待确认', active:'协作中', completed:'已完成', stopped:'已停止'};
   const ops={task_log:'确认登记',task_finish:'确认提交',stop:'确认停止',remind:'确认催办'};
   const tabs={mine:'我的待办',owned:'我发起的',all:'全部协作',notices:'消息'};
-  const subject=f=>(f.kind==='stories'?'研发需求':'版本')+' #'+f.target_id;
+  const subject=f=>({stories:'研发需求',versions:'版本',bugs:'线上 Bug',iterations:'迭代'}[f.kind])+' #'+f.target_id;
   const target=f=>({project_id:f.project_id,kind:f.kind,target_id:f.target_id??f.id});
   const fresh=()=>({visible:false,tab:'mine',flow:null,flows:[],notices:[],unread:0,loading:false,
     writing:false,error:'',message:'',pending:null});

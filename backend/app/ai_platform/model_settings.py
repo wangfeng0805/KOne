@@ -24,11 +24,11 @@ SCENES = {
     "kasiqa.coverage": "测试点提取", "kasiqa.analyze": "需求分析", "kasiqa.generate": "用例生成",
     "kasiqa.chat": "小卡对话", "kasiqa.resolve": "规则澄清", "kasiqa.review": "用例自检",
     "kasiqa.repair": "草稿修复", "kasiqa.vision": "附件图片识别", "product.answer": "产品问答",
-    "workspace.intent": "首页意图识别",
+    "workspace.intent": "首页意图识别", "product.review": "PRD 智能评审",
     "guide.answer": "操作指引问答", "guide.image": "操作指引截图",
 }
 VISUAL = {"guide.image", "kasiqa.vision"}
-PREFER_LOCAL = {"workspace.intent", "kasiqa.coverage", "kasiqa.vision", "product.answer", "guide.answer"}
+PREFER_LOCAL = {"workspace.intent", "kasiqa.coverage", "kasiqa.vision", "product.answer", "product.review", "guide.answer"}
 CREDENTIALS = ("chat", "vision", "embed")
 LOCAL_NAMES = {"qwen3.8:27b-q4_K_M": "Qwen3.8 27B", "qwen3:8b": "Qwen3 8B"}
 _lock = threading.Lock()

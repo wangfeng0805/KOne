@@ -16,7 +16,7 @@ window.PrdTemplates = {
     async function ensureRenderer(){
       if(previewRenderer.value)return;
       try {
-        const mod=await import('/static/prd-editor.js?v=feishu-1');
+        const mod=await import('/static/prd-editor.js?v=feishu-5');
         if(typeof mod.renderTemplatePreview==='function')previewRenderer.value=mod.renderTemplatePreview;
       } catch(e) { console.warn('template preview renderer unavailable', e); }
     }

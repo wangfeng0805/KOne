@@ -61,6 +61,8 @@ def sources(db, job):
     words = job.state.setdefault('delivery_ocr', {})
     for doc in review['documents']:
         items.append((_label(doc), feature_prd.for_ai(doc['current_prd'])))
+        if doc.get("visual_evidence"):
+            items.append((_label(doc) + ' · 提交时已核对配图', doc["visual_evidence"]))
         for design in doc['designs']:
             key = design['image_id']
             if key not in words:

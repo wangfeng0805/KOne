@@ -3,11 +3,10 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import numpy as np
-from openpyxl import load_workbook
 from PIL import Image, ImageOps
 from pypdf import PdfReader
 
-from . import doc_parser
+from . import doc_parser, document_flow
 
 IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 DOCUMENTS = {".docx", ".xlsx", ".pdf", ".csv", ".md", ".txt", ".json", ".yaml", ".yml", ".html", ".htm"}
@@ -36,22 +35,30 @@ def visual_similarity(left: np.ndarray, right: np.ndarray) -> float:
 def _word(path):
     heading = ""
     # Reuse the existing parser's embedded screenshot OCR, preserving body/table order.
+    header = ""
     for line in doc_parser.parse_docx(str(path)).splitlines():
         if line.startswith("#"):
             heading = line.lstrip("# ").strip()[:180]
-        if line.strip() and not line.startswith("| ---"):
-            yield heading or "正文", line
+        if not line.startswith("| "):
+            header = ""
+        if not line.strip() or line.startswith("| ---"):
+            continue
+        if header:
+            line = header + "\n" + line
+        elif line.startswith("| "):
+            header = line
+        yield heading or "正文", line
 
 
 def _excel(path):
-    book = load_workbook(path, read_only=True, data_only=True)
-    try:
-        for sheet in book:
-            for idx, row in enumerate(sheet.iter_rows(values_only=True), start=1):
-                if any(v is not None for v in row):
-                    yield f"{sheet.title} · 第 {idx} 行", " | ".join(str(v) for v in row if v is not None)
-    finally:
-        book.close()
+    current, header = "", ""
+    for sheet, idx, cells in doc_parser.excel_rows(path):
+        line = " | ".join(cells)
+        if current == sheet:
+            line = f"{header}\n{line}"
+        else:
+            current, header = sheet, line
+        yield f"{sheet} · 第 {idx} 行", line
 
 
 def _blocks(path: Path, suffix: str):
@@ -72,6 +79,9 @@ def _blocks(path: Path, suffix: str):
         if suffix == ".csv":
             for idx, line in enumerate(text.splitlines(), 1):
                 yield f"第 {idx} 行", line
+        elif suffix == ".md":
+            for number, line, diagram in document_flow.index_lines(text):
+                yield f"流程图 · 第 {number} 行" if diagram else "正文", line
         else:
             yield "正文", text
 

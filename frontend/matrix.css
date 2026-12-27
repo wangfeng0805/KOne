@@ -239,3 +239,16 @@
 .cm-stat {display:block;width:100%;cursor:pointer;background:none;border:none;text-align:left;color:#2459a3;font:inherit;padding:7px 0}
 .cm-stat:hover {text-decoration:underline}
 @media(max-width:680px){.cm-board {padding:10px}.cm-board .cr-tabs .el-input {width:100%}}
+
+.cr-regression { padding:12px 14px; margin:10px 0; border:1px solid #cbdcf3; border-radius:9px; background:#f6f9ff; overflow-wrap:anywhere; }
+.cr-regression p { margin:4px 0 8px; }
+.cr-regression summary { cursor:pointer; }
+.cr-reg-search { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+.cr-reg-search select,.cr-reg-search input { color:inherit; font:inherit; background:white; min-width:0; flex:1 1 180px; border:1px solid #c8d5eb; border-radius:5px; padding:4px 6px; }
+.cr-reg-list { margin:10px 0; max-height:min(40vh,360px); overflow:auto; background:white; border-radius:7px; }
+.cr-reg-list label { display:flex; align-items:flex-start; gap:8px; cursor:pointer; padding:10px; }
+.cr-reg-list input { margin-top:4px; flex-shrink:0; }
+.cr-reg-list b { color:#2159b7; margin-right:4px; }
+.cr-reg-list label+label { border-top:1px solid #e3ebf6; }
+.cr-reg-list label:has(:checked) { background:#ebf2ff; }
+.cr-reg-list small { display:block; color:#566e87; font-size:12px; }

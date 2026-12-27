@@ -108,7 +108,7 @@ def test_archive_local_asset_security_and_vision_parse(client, tmp_path, monkeyp
     assert client.get(f"{ARCHIVE}/{doc_id}/asset", params={"ref": "notes.txt"}).status_code == 403
     assert client.get(f"{ARCHIVE}/{doc_id}/asset", params={"ref": "/etc/passwd"}).status_code == 400
 
-    # Vision parse caches image_notes
+    # Legacy preview also needs review before any evidence is published.
     def fake_vision(**kw):
         return NS(
             choices=[NS(message=NS(content="- 步骤1：运营在后台配置渠道二维码\n- 步骤2：用户扫码进入指定项目"))],
@@ -118,6 +118,10 @@ def test_archive_local_asset_security_and_vision_parse(client, tmp_path, monkeyp
     parsed = client.post(f"{ARCHIVE}/{doc_id}/parse-images", json={"library_id": 1, "limit": 6})
     assert parsed.status_code == 200, parsed.text
     assert "运营在后台配置渠道二维码" in parsed.json()["image_notes"]
+    assert parsed.json()["pending_review"]
+    assert not client.get(f"{ARCHIVE}/{doc_id}").json()["image_notes"]
+    candidate = client.get(f"{ARCHIVE}/{doc_id}/reading").json()["images"][0]
+    assert "运营在后台配置渠道二维码" in candidate["graph"]["text"] and not candidate["approved"]
 
 
 def test_feature_spec_tree_bind_synthesize_and_promote(client, monkeypatch):

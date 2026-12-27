@@ -6,7 +6,7 @@ import unicodedata
 from fastapi import HTTPException
 
 from ..ai_platform import gateway, registry
-from . import case_reviews, feature_specs, llm
+from . import case_reviews, feature_specs, llm, story_desk
 
 # key: (quick prompt, role label, continuation prompts)
 TOOLS = {
@@ -17,6 +17,7 @@ TOOLS = {
     "today": ("今日待办", "个人工作", ("我的 Bug", "我的需求进度")),
     "prd": ("写 PRD", "产品", ("查看现行 PRD", "如何写验收标准？")),
     "review": ("组织用例评审", "测试评审", ("待我评审", "我发起的评审", "怎么组织评审？")),
+    "panorama": ("需求全景", "需求交付", ("变更影响分析", "查看验收依据", "我的复核待办")),
     "collaboration": ("任务协作", "任务协作", ()),
     "test": ("分析需求并生成用例", "测试", ()),
     "product": ("查产品规则", "产品知识", ()),
@@ -28,7 +29,7 @@ FOLLOW = r"当前|上周|下周|本周|一周|重开|未完成|没完成|继续|
 
 
 def available(user, jobs, agents):
-    allowed = [*DELIVERY, "collaboration"]
+    allowed = [*DELIVERY, "collaboration", "panorama"]
     qa = not agents.get("kasiqa", {}).get("planned", True)
     if qa or "PM" in jobs or user.role == "admin":
         allowed.append("prd")
@@ -47,6 +48,8 @@ def classify(q, previous, allowed, source):
     """Actions outrank isolated nouns such as Bug, a requirement number or a role."""
     def has(pattern):
         return re.search(pattern, q, re.I)
+    if story_desk.section(q) and not has(r"生成.*用例|用例评审"):
+        return "panorama"
     if has(r"协作|催办|催一下|催一催|催进度|提醒(?:一下)?(?:负责人|执行人)|自动交接|登记工时|提交任务结果"):
         if has(r"版本|v\d+"):
             return "readiness"
@@ -186,7 +189,9 @@ def respond(db, user, body):
     if intent not in allowed:
         raise HTTPException(403, f"当前账号无权使用「{TOOLS[intent][0]}」，请核对业务角色。")
     if previous != intent:
-        if previous == "release" and intent == "readiness":
+        if {previous,intent} == {"progress","panorama"}:
+            pass
+        elif previous == "release" and intent == "readiness":
             context.pop("period", None)
         else:
             context = {}
@@ -195,6 +200,8 @@ def respond(db, user, body):
         data = dict(answer="已打开任务协作。请先核对负责人和进展，再确认登记、提交或催办。"
                     "要启动新协作，请先查研发需求进度或评估版本，再从结果卡片预览。",
                     items=[], total=0, action="collaboration", context={})
+    elif intent == "panorama":
+        data = story_desk.answer(db,user,q,context)
     elif intent in DELIVERY:
         from . import desk_delivery
         data = desk_delivery.answer(db, user, intent, q, context)

@@ -1,12 +1,13 @@
 """Reversible recommendations on a completed coverage card. Never submit the job."""
 from fastapi import HTTPException
+from sqlalchemy.orm import object_session
 
 from ..ai_platform import tracing
 from ..db import SessionLocal
 from ..domain.cards import REFINEMENT_CHOICE_FIELDS as _CHOICES, mark_refinement_edits as mark_edits
 from ..domain.enums import JobStatus, MatrixAction, REFINEMENT_EXCLUDE_DECISIONS as _EXCLUDE, RefinementDecision
 from ..models import Attachment, GenerationJob
-from . import jobs, matrix, matrix_batches
+from . import jobs, matrix, matrix_batches, regression_suggestions
 from .audit import record
 
 
@@ -19,6 +20,12 @@ def _editable(job: GenerationJob, revision: int) -> dict:
     if (not card.get("items") or not card.get("total_parts") or card.get("cursor") != card["total_parts"]
             or card.get("analysis", {}).get("status", "completed") != "completed"):
         raise HTTPException(409, "请先完成全部资料分析，再精简测试点")
+    for row in card["items"]:
+        if proof := row.get("_regression"):
+            try:
+                regression_suggestions.check(object_session(job), job, proof)
+            except HTTPException:
+                raise HTTPException(409, "回归建议来源已变化，请保存并重新匹配后再精简") from None
     return card
 
 

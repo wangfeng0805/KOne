@@ -44,7 +44,7 @@ const root = path.resolve(__dirname, '../../frontend');
 
     const poolQueries = [];
     let analyzePayload = null;
-    let statusPatch = null;
+    let statusPatch = null, readingRequest;
 
     await page.route('**/*', route => {
       const url = new URL(route.request().url());
@@ -77,6 +77,18 @@ const root = path.resolve(__dirname, '../../frontend');
       if (p === '/api/enterprise/archive/search') {
         return route.fulfill({ json: { items: docs, total: docs.length, page: 1, size: 15 } });
       }
+      if (p === '/api/enterprise/archive/batch-reading') {
+        readingRequest = route.request().postDataJSON();
+        return route.fulfill({json:{queued:1,skipped:1,budget:0,batch:'fixture-batch'}});
+      }
+      if (p === '/api/enterprise/archive/batch-reading/fixture-batch') {
+        return route.fulfill({json:{pending:0,failed:[],used:0,budget:0}});
+      }
+      if (p === '/api/enterprise/archive/101/reading') {
+        return route.fulfill({json:{selected:'k',native:{edges:[],nodes:[],warnings:[]},design:{},
+          images:[{key:'k',label:'转赠流程图',url:'/api/enterprise/archive/101/asset?ref=flow.png&library_id=1',
+            graph:{text:'请核对转赠次数'},revision:1,status:'ready'}]}});
+      }
       if (p === '/api/enterprise/archive/101' && method === 'GET') {
         return route.fulfill({
           json: {
@@ -88,6 +100,9 @@ const root = path.resolve(__dirname, '../../frontend');
             promoted_source: null,
           },
         });
+      }
+      if (p === '/api/enterprise/archive/102' && method === 'GET') {
+        return route.fulfill({json:{...docs[1],local_images:[]}});
       }
       if (p === '/api/enterprise/archive/101/asset') {
         // 1x1 valid transparent PNG
@@ -202,22 +217,50 @@ const root = path.resolve(__dirname, '../../frontend');
     // Check two docs and invoke manual AI multi-version compare
     await panel.locator('.ak-card .el-checkbox').nth(0).click();
     await panel.locator('.ak-card .el-checkbox').nth(1).click();
+    await panel.getByRole('button', {name:'批量解析'}).click();
+    const reading = page.locator('.vr-modal:visible');
+    await reading.getByRole('button', {name:'开始解析'}).click();
+    await reading.getByText(/处理结束/).waitFor();
+    assert.deepEqual(readingRequest,{ids:[101,102],library_id:1,budget:0});
+    await page.keyboard.press('Escape');
+    await reading.waitFor({state:'hidden'});
     await panel.getByRole('button', { name: '送入 AI 对比版本差异' }).click();
     await page.getByText('每张次卡一次').waitFor();
     assert.deepEqual(analyzePayload.doc_ids.sort(), [101, 102]);
     await page.keyboard.press('Escape');
 
+    // A previously selected archive was replaced by its reviewed PRD while the list was open.
+    Object.assign(docs[1], {retired_by_prd:true, status:'deprecated', deprecation_note:'仅保留历史记录'});
     // Quick mark V2 as verified
     const more = panel.locator('.ak-card').first().getByRole('button', { name: '更多', exact:true });
     await more.click();
     await page.getByRole('menuitem', { name: '标为现行' }).click();
     await page.waitForTimeout(200);
     assert.equal(statusPatch?.status, 'verified');
+    const retired=panel.locator('.ak-card').filter({hasText:'次卡转赠规则 V1'});
+    await retired.getByText('仅保留历史记录').waitFor();
+    assert.match(await retired.innerText(),/已由评审版 PRD 取代/);
+    assert.ok(await retired.getByRole('checkbox').isDisabled());
+    await panel.locator('.ak-pickbar').getByText(/次卡转赠规则 V1/).waitFor({state:'hidden'});
+    assert.match(await panel.locator('.ak-pickbar').innerText(),/已勾选 1 \/ 50/);
+    await retired.getByRole('button',{name:'查看全文'}).click();
+    const oldDetail=page.locator('.ak-detail:visible');
+    await oldDetail.locator('.ak-detail-body').getByText(/固定扣 20% 手续费/).waitFor();
+    assert.match(await oldDetail.innerText(),/已由评审版 PRD 取代/);
+    assert.doesNotMatch(await oldDetail.innerText(),/保存纯化标定|勾选喂 AI|进入AI知识库/);
+    assert.equal(await oldDetail.locator('.vr-open').count(),0);
+    await page.keyboard.press('Escape');
+    await oldDetail.waitFor({state:'hidden'});
 
     // Open V2 rich image detail drawer and verify local image tag + vision parse button
     await panel.getByRole('button', { name: '次卡转赠规则 V2' }).click();
     await page.getByText('视觉解析图片与流程图').waitFor();
     await page.locator('.ak-md-view img').first().waitFor();
+    await page.locator('.ak-detail-body .vr-open').click();
+    await reading.locator('.vr-canvas img').waitFor();
+    assert.equal(await reading.getByLabel('图片说明与业务规则').inputValue(),'请核对转赠次数');
+    await page.keyboard.press('Escape');
+    await reading.waitFor({state:'hidden'});
     await page.locator('.ak-detail-body').getByRole('button', {name:'编辑为 PRD'}).click();
     const copyDialog = page.getByRole('dialog', {name:'编辑为 PRD'});
     assert.equal(await copyDialog.getByLabel('文档标题').inputValue(), '次卡转赠规则 V2');

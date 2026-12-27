@@ -12,6 +12,7 @@ from ..db import get_db
 from ..domain.product_catalog import OFFICIAL_PRODUCT_CATALOG, canonical_product
 from ..models import ArchiveDocument, Library, Module, User
 from ..services import enterprise as ek, yuque_agent
+from ..services.archive_knowledge import RETIRED_PRD_REASON
 from ..services.auth import require_qa, require_admin
 from ..services.external_docs import classify_link
 
@@ -174,6 +175,8 @@ def synchronize(body: Sync, db: Session = Depends(get_db), user: User = Depends(
                 if ek.is_local_snapshot_url(url) or doc.source not in ("yuque", "feishu"):
                     items.append(dict(result="skipped", url=url, reason="本地归档或禅道快照无线上源链接，已跳过在线重拉并保留现有向量"))
                     continue
+                if body.reauthorize and doc.reason == RETIRED_PRD_REASON:
+                    raise HTTPException(409, RETIRED_PRD_REASON)
                 if body.reauthorize:
                     if doc.status != "revoked":
                         raise HTTPException(409, "请先撤回旧授权")
@@ -182,6 +185,9 @@ def synchronize(body: Sync, db: Session = Depends(get_db), user: User = Depends(
                     doc.status = "pending"
             else:
                 url = key
+                if ek.is_local_snapshot_url(url):
+                    items.append(dict(result="skipped", url=url, reason="请从原 PRD 或归档管理本地快照"))
+                    continue
                 doc = db.query(ek.Source).filter_by(library_id=body.library_id, url=url).first()
                 if not doc:
                     doc = ek.Source(

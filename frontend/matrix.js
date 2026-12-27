@@ -172,10 +172,82 @@ const ScenarioReview = {
     </section>`
 };
 
+// Preview the saved version. Only user-selected opaque IDs return in the usual matrix save.
+const RegressionSuggestions = {
+  props:['api','card','busy'],
+  emits:['pick'],
+  setup(props,{emit}) {
+    const {ref,onMounted}=Vue;
+    const loading=ref(false), result=ref(null), query=ref(''), source=ref(null), selected=ref([]), error=ref('');
+    async function load(search=false) {
+      if (loading.value) return;
+      if (search) source.value=null;
+      loading.value=true;
+      error.value='';
+      selected.value=[];
+      try {
+        result.value=await props.api('/api/jobs/'+encodeURIComponent(props.card.job_id)+'/matrix/regression',{
+          method:'POST',json:{revision:props.card.revision||1,query:query.value.trim(),source_id:source.value}
+        });
+      } catch(e) {
+        error.value=e.message || '查询失败，请稍后再试';
+      } finally { loading.value=false; }
+    }
+    function pick() {
+      const choices=result.value.suggestions.filter(r=>selected.value.includes(r.id));
+      if (choices.length && choices.length<=40 && !props.busy && !loading.value && !error.value)
+        emit('pick',choices,source.value);
+    }
+    onMounted(()=>load());
+    return {result,loading,error,query,source,selected,load,pick};
+  },
+  template:`
+    <section class="cr-regression" aria-label="流程覆盖与回归建议">
+      <div v-if="result?.can_search" class="cr-reg-search">
+        <input v-model="query" aria-label="查找已发布资料" placeholder="搜索 PRD 或归档标题、模块" maxlength="128"
+          :disabled="loading" @keydown.enter.prevent="load(true)">
+        <el-button size="small" :disabled="loading" @click="load(true)">查找资料</el-button>
+        <select aria-label="补充已发布资料" v-model="source" :disabled="loading" @change="load()">
+          <option :value="null">仅分析当前任务资料</option>
+          <option v-for="doc in result.documents" :value="doc.id" :key="doc.id">{{doc.module ? doc.module+' · ':''}}{{doc.title}}（修订 {{doc.revision}}）</option>
+        </select>
+        <small v-if="query && !result.documents.length" class="cr-meta">没有匹配的已授权资料</small>
+      </div>
+      <div v-if="loading" role="status">正在核对流程与关联资料…</div>
+      <div v-else-if="error" role="alert">{{error}} <el-button size="small" @click="load()">重试</el-button></div>
+      <template v-else-if="result">
+        <div class="cr-bar">
+          <strong v-if="result.total">已匹配 {{result.covered}} / {{result.total}} 条流程连线 · {{result.rate}}%</strong>
+          <strong v-else>暂无可核对的流程连线</strong>
+          <span>{{result.suggestions.length}} 项建议</span>
+        </div>
+        <p class="cr-meta">按上次保存时已勾选的测试点核对设计覆盖，未统计执行结果。关联建议需要人工核实。</p>
+        <details v-if="result.warnings.length" class="cr-meta"><summary>需核实的资料（{{result.warnings.length}}）</summary>
+          <div v-for="w in result.warnings" :key="w">{{w}}</div>
+        </details>
+        <div class="cr-reg-list" v-if="result.suggestions.length">
+          <label v-for="r in result.suggestions" :key="r.id">
+            <input type="checkbox" v-model="selected" :value="r.id" :aria-label="r.point"
+              :disabled="busy || (selected.length>=40 && !selected.includes(r.id))">
+            <span><b>{{r.kind}}</b> {{r.module}} {{r.point}}
+              <small>{{r.reason}}</small><small>出处 · {{r.source}}
+                <a v-if="r.url" :href="r.url" target="_blank" rel="noopener noreferrer" @click.stop>查看画框 ↗</a>
+              </small>
+            </span>
+          </label>
+        </div>
+        <div v-if="result.suggestions.length" class="cr-bar">
+          <small class="cr-meta">每次最多 40 项，加入后请保存并重新匹配。</small>
+          <el-button size="small" type="primary" :disabled="busy || !selected.length" @click="pick">加入待确认（{{selected.length}}）</el-button>
+        </div>
+      </template>
+    </section>`
+};
+
 // A row stays local until its server-owned sources and candidates have been rechecked.
 window.CoverageReview = {
-  components:{ScenarioReview},
-  props: ['card', 'busy', 'label', 'historical', 'openDeferred', 'reviewMatrix'],
+  components:{ScenarioReview,RegressionSuggestions},
+  props: ['card', 'busy', 'label', 'historical', 'openDeferred', 'reviewMatrix','api'],
   emits: ['refresh', 'refine', 'scenarios', 'flows', 'risk', 'impact', 'pause', 'submit', 'open'],
   setup(props, {emit}) {
     const {computed, ref, watch, nextTick} = Vue;
@@ -434,6 +506,19 @@ window.CoverageReview = {
       r._dirty = true;
       r.selected = false;
     }
+    const regressionOpen=ref(false);
+    const regressionAvailable=computed(()=>props.api && props.card.job_id && !props.historical &&
+      !locked.value && !pending.value && !batching.value && !running.value && !showingScenes.value);
+    watch([()=>props.card.job_id,()=>props.card.revision,regressionAvailable],()=>{regressionOpen.value=false});
+    function addRegression(items,source_id) {
+      if (readonly.value || unsaved.value) return;
+      const added=items.map(item=>({id:'new-'+item.id,point:item.point,source:item.source,dimension:item.kind,
+        _regressionPick:{id:item.id,source_id},_dirty:true,selected:false,unclear:true,action:'待确认',
+        candidates:[],case_ids:[],evidence_ids:[]}));
+      regressionOpen.value=false;
+      rows.value.unshift(...added);
+      locate({row:added[0]});
+    }
     function add(base) {
       const row = {id:'new-'+Date.now()+'-'+rows.value.length,point:base?.point||'',dimension:'人工补录',
         source:base?.source || '人工补录',split_from:base?.id,rule_id:base?.rule_id,_dirty:true,selected:false,action:'新增',candidates:[],case_ids:[],evidence_ids:[]};
@@ -457,7 +542,7 @@ window.CoverageReview = {
       resetFilters();
       emit('refresh',props.card,more);
     }
-    return {helpTrigger,active,actions,fields,rows,rules,gaps,selection,matrixPage,matrixPageRows,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
+    return {regressionAvailable,regressionOpen,addRegression,helpTrigger,active,actions,fields,rows,rules,gaps,selection,matrixPage,matrixPageRows,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
       scenes,flows,view,showingScenes,preselection,narrow,undoNarrow,
       assessment,canRefine,retained,stale,unsaved,markChanged,filters,options,systems,system,filterBy,resetFilters,editingExclusion,
       pageSize,page,pageCount,pageRows,turnPage,expanded,toggleDetail,mergeOptions,markedIds,
@@ -472,7 +557,13 @@ window.CoverageReview = {
       <el-tag v-if="card.example" size="small">只读样例</el-tag>
       <el-tag v-else-if="card._submitted" type="success" size="small">已确认</el-tag>
       <el-button v-else-if="!batching && !running && !showingScenes" size="small" :disabled="busy" @click="add()">补录测试点</el-button>
+      <el-button v-if="regressionAvailable" size="small" type="primary" link
+        :disabled="busy || unsaved" :aria-expanded="regressionOpen" @click="regressionOpen=!regressionOpen">
+        {{regressionOpen?'收起回归建议':'流程覆盖与回归建议'}}
+      </el-button>
     </div>
+    <regression-suggestions v-if="regressionAvailable && regressionOpen && !unsaved"
+      :api="api" :card="card" :busy="readonly" @pick="addRegression"/>
     <section v-if="!card.example && (card.total_parts || analysis)" class="cr-analysis" aria-label="资料分析" :data-status="status">
       <div class="cr-analysis-head">
         <div class="cr-progress" role="status">
@@ -652,7 +743,7 @@ window.CoverageReview = {
           <el-option value="忽略"/>
         </el-select>
       </div>
-      <strong v-if="locked || batching">{{r.point}}</strong>
+      <strong v-if="locked || batching || r._regressionPick">{{r.point}}</strong>
       <el-input v-else v-model="r.point" type="textarea" autosize :disabled="busy" @input="edit(r)" placeholder="输入操作、条件和可观察的结果" />
       <div v-if="r.refinement" class="cr-assessment">
         <strong :data-priority="r.refinement.priority">{{r.refinement.priority}} · {{r.refinement.necessity}}</strong>
@@ -669,6 +760,10 @@ window.CoverageReview = {
         <div v-if="!r.exclusion?.includes(r.refinement.reason)">{{r.refinement.reason}}</div>
       </div>
       <div class="cr-meta">{{r.source}}</div>
+      <div v-if="r._regressionPick" class="cr-bar cr-meta">
+        待保存的回归建议，保存后可补充预期。
+        <el-button size="small" :disabled="busy" @click="rows.splice(rows.indexOf(r),1)">撤回建议</el-button>
+      </div>
       <div v-if="r.exclusion" class="cr-bar cr-meta">
         <span>已排除 · {{r.exclusion}}</span>
         <el-button v-if="!locked && !batching" link type="primary" size="small" :disabled="busy" @click="restore(r)">恢复</el-button>
@@ -708,7 +803,7 @@ window.CoverageReview = {
         <template v-if="expanded.has(r.id)">
         <template v-for="(name,k) in fields" :key="k">
           <p v-if="locked && r[k]">{{name}} · {{r[k]}}</p>
-          <el-input v-if="!locked" v-model="r[k]" @keydown.enter="$enter($event, () => !batching && refresh(false))" :disabled="busy" size="small" :placeholder="name" @input="edit(r)" />
+          <el-input v-if="!locked && !r._regressionPick" v-model="r[k]" @keydown.enter="$enter($event, () => !batching && refresh(false))" :disabled="busy" size="small" :placeholder="name" @input="edit(r)" />
         </template>
         <div v-if="!locked">
           <el-input v-model.trim="r.exclusion" @keydown.enter="$enter($event, () => !batching && refresh(false))" clearable :disabled="busy" size="small" placeholder="排除本项时填写理由"
@@ -716,7 +811,7 @@ window.CoverageReview = {
           <div class="cr-bar">
             <el-button v-if="r.id.startsWith('new-')" size="small" @click="rows.splice(rows.indexOf(r),1)" :disabled="busy">取消补录</el-button>
             <el-button v-else size="small" @click="add(r)" :disabled="busy">拆分出一项</el-button>
-            <el-select-v2 placeholder="合并至其他测试点" aria-label="合并至其他测试点" filterable :model-value="null"
+            <el-select-v2 v-if="!r.regression && !r._regressionPick" placeholder="合并至其他测试点" aria-label="合并至其他测试点" filterable :model-value="null"
               :disabled="busy" size="small" style="width:180px" :options="mergeOptions.filter(t=>t.value!==r.id)"
               @change="v=>merge(r,v)"/>
           </div>

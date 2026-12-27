@@ -1,12 +1,12 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import User
-from ..services import workspace_assistant as desk
+from ..services import story_desk, workspace_assistant as desk
 from ..services.auth import current_user
 
 router = APIRouter(prefix="/api/home", tags=["home"])
@@ -38,3 +38,18 @@ def ask(body: Question, response: Response, db: Session = Depends(get_db), user:
     if any(key and key not in desk.TOOLS for key in (body.choice, body.context.intent)):
         raise HTTPException(422, "请选择可用的工作台操作")
     return desk.respond(db, user, body)
+
+
+@router.get('/stories')
+def stories(response: Response, project_id: int = Query(0, ge=0, lt=2**31),
+            q: str = Query('', max_length=160), offset: int = Query(0, ge=0, lt=2**31),
+            db: Session = Depends(get_db), user: User = Depends(current_user)):
+    response.headers['Cache-Control'] = 'private, no-store'
+    return story_desk.catalog(db, user, project_id, q, offset)
+
+
+@router.get('/stories/{project_id}/{story_id}')
+def story(response: Response, project_id: int = Path(gt=0, lt=2**31), story_id: int = Path(gt=0, lt=2**31),
+          db: Session = Depends(get_db), user: User = Depends(current_user)):
+    response.headers['Cache-Control'] = 'private, no-store'
+    return story_desk.overview(db, user, project_id, story_id)

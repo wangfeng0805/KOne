@@ -16,7 +16,7 @@ window.WorkspaceAssistant = (() => {
     let generation = 0;
     const s = reactive({visible:false, collapsed:false, input:'', context:{}, focus:'', navigating:false});
     const actions = computed(()=>user.value?.workspace_actions || []);
-    const shortcuts = computed(()=>actions.value.filter(a=>!['product','test','collaboration'].includes(a.intent)));
+    const shortcuts = computed(()=>actions.value.filter(a=>!['product','test','collaboration','panorama'].includes(a.intent)));
     const hint = computed(()=>{
       const last = home.turns.at(-1)?.result;
       if (!last || last.library !== libraryId.value || last.mode !== 'data') return '';
@@ -29,6 +29,11 @@ window.WorkspaceAssistant = (() => {
       return last.hints?.find(text=>text!==last.question) || '';
     });
     const collab=window.WorkspaceCollaboration.useCollaboration({user,api,openItem:item=>open({},item)});
+    const story=window.StoryDesk?.useStoryDesk({user,api,libraryId,collab,
+      openItem:item=>open({},item),onFocus(item){
+        s.context={...scopeFor(item),intent:'panorama'};
+        s.focus='研发需求 #'+item.id+' · '+item.title;
+      }});
     function reset(){
       generation++;
       Object.assign(s,{visible:false,collapsed:false,context:{},input:'',focus:'',navigating:false});
@@ -124,7 +129,8 @@ window.WorkspaceAssistant = (() => {
         }
         home.busy=false;
         scroll();
-        if (data.action==='collaboration') await collab.show();
+        if (data.action==='panorama') await story.show(data.items[0],data.section,'',data.context.project_id);
+        else if (data.action==='collaboration') await collab.show();
         else if (data.action) await open(result,null,data.action);
         else if (field?.matches('.desk-panel footer textarea,.hc-composer textarea')) nextTick(()=>{
           if (document.activeElement===document.body && field.isConnected && hint.value) field.focus({preventScroll:true});
@@ -135,7 +141,7 @@ window.WorkspaceAssistant = (() => {
         if(generation===seq) home.busy=false;
       }
     }
-    return reactive({s,home,actions,shortcuts,hint,collab,ask,open,reset,changeScope,goHome,
+    return reactive({s,home,actions,shortcuts,hint,collab,story,ask,open,reset,changeScope,goHome,
       clearScope(){s.context={};s.focus='';home.error='';},
       clear(){reset();home.turns=[];home.conversation='';home.input='';home.error='';goHome();},
       get busy(){return home.busy || s.navigating;}});
@@ -154,6 +160,9 @@ window.WorkspaceAssistant = (() => {
         <div v-if="result.action==='collaboration' && desk.collab.enabled" class="desk-links">
           <button type="button" :disabled="desk.busy" @click="desk.collab.show()">打开任务协作</button>
         </div>
+        <div v-if="result.action==='panorama'" class="desk-links">
+          <button type="button" :disabled="desk.busy" @click="desk.story.show(result.items[0],result.section,'',result.context.project_id)">{{result.section==='inbox'?'我的复核待办':'打开需求全景'}}</button>
+        </div>
         <div v-if="result.choices" class="desk-links">
           <button type="button" class="desk-choice" v-for="c in result.choices" :key="c.intent" :disabled="desk.busy"
             @click="desk.ask(result.question,c.intent)">{{c.label}}</button>
@@ -169,6 +178,7 @@ window.WorkspaceAssistant = (() => {
               <span><small>{{item.project ? item.project+' · ' : ''}}{{names[item.kind]}} #{{item.id}}</small>
                 <b>{{item.title}}</b><span>{{item.detail}}</span></span><i aria-hidden="true">→</i>
             </button>
+            <button v-if="item.kind==='stories' && desk.story?.enabled && result.action!=='panorama'" type="button" class="wc-trigger" :disabled="desk.busy" @click="desk.story.show(item)">需求全景</button>
             <button v-if="canPreview(item)" type="button" class="wc-trigger" :disabled="desk.busy"
               @click="desk.collab.show(item)">{{desk.collab.active(item)?'查看协作':'启动协作'}}</button>
           </div>

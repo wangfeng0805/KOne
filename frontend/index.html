@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="/static/feature-specs.css">
 <link rel="stylesheet" href="/static/prd-editor.css">
 <link rel="stylesheet" href="/static/matrix.css">
+<link rel="stylesheet" href="/static/visual-review.css">
 <link rel="stylesheet" href="/static/client-excel.css">
 <link rel="stylesheet" href="/static/testing-governance.css">
 </head>
@@ -79,6 +80,7 @@
       </el-dropdown>
     </el-header>
     <collaboration-center v-if="desk.collab.enabled" :ctrl="desk.collab"></collaboration-center>
+    <story-desk-center v-if="desk.story?.enabled" :ctrl="desk.story"></story-desk-center>
     <desk-panel v-if="desk.s.visible" :desk="desk"></desk-panel>
     <delivery-hub @assistant-scope="desk.changeScope" v-if="area==='delivery'" :key="'rd'+user.id" ref="deliveryRef" :status-labels="statusLabels" @open-job="openDeliveryJob" :api="api" :library-id="libraryId" :prd-author="user.jobs?.includes('PM')" @asset="jumpToProductAsset" @plan="jumpToPlan"></delivery-hub>
     <operation-guide v-if="guideOpen" :job-id="canQA && !inHub && area==='work' && workspace==='analysis' ? jobId : ''" :api="api" :mode="modelMode" :show-mode="user.role==='admin'" @close="guideOpen=false"></operation-guide>
@@ -163,7 +165,7 @@
         </div>
       </template>
     </el-dialog>
-    <agent-hub :patrol="patrolItems" @patrol="openPatrol" :jobs="jobs" :labels="statusLabels" :busy="busy" @refresh="loadJobs" @resume="goJob" ref="hub" v-show="area==='work' && inHub && uiStyle==='traditional'" v-if="user.agents" :key="user.id" :api="api" :user="user"
+    <agent-hub :active-page="area==='work' && inHub && uiStyle==='traditional'" :patrol="patrolItems" @patrol="openPatrol" :jobs="jobs" :labels="statusLabels" :busy="busy" @refresh="loadJobs" @resume="goJob" ref="hub" v-show="area==='work' && inHub && uiStyle==='traditional'" v-if="user.agents" :key="user.id" :api="api" :user="user"
       @workspace="enterQA" @navigate="navigate" v-slot="{inRole}">
       <work-report @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" v-if="uiStyle==='traditional' && area==='work' && inHub" :patrol-only="inRole || !aiCapabilities.length" :api="api" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </agent-hub>
@@ -1131,7 +1133,7 @@
                 </div>
               </div>
 
-              <coverage-review v-if="card.type==='coverage'" :review-matrix="assignment?.delivery && card===latestCoverage ? matrixRows : null"
+              <coverage-review :api="api" v-if="card.type==='coverage'" :review-matrix="assignment?.delivery && card===latestCoverage ? matrixRows : null"
                 :open-deferred="openGuideDeferred && card===latestCoverage" :card="card" :busy="busy" :label="coverageLabel" :historical="card!==latestCoverage"
                 @refresh="refreshMatrix" @refine="refineMatrix" @scenarios="(target,undo)=>refineMatrix(target,undo,'scenarios')"
                 @flows="(target,undo)=>refineMatrix(target,undo,'flows')" @risk="(target,undo)=>refineMatrix(target,undo,'risk')"
@@ -1894,6 +1896,7 @@
 <link rel="stylesheet" href="/static/user-memory.css">
 <script src="/static/user-memory.js"></script>
 <script src="/static/enterprise.js"></script>
+<script src="/static/visual-review.js"></script>
 <script src="/static/archive-knowledge.js"></script>
 <script src="/static/prd-templates.js"></script>
 <script src="/static/feature-specs.js"></script>
@@ -1936,6 +1939,8 @@
 <link rel="stylesheet" href="/static/workspace-assistant.css">
 <link rel="stylesheet" href="/static/workspace-collaboration.css">
 <script src="/static/workspace-collaboration.js"></script>
+<link rel="stylesheet" href="/static/story-desk.css">
+<script src="/static/story-desk.js"></script>
 <script src="/static/workspace-assistant.js"></script>
 <link rel="stylesheet" href="/static/assist-memory.css">
 <link rel="stylesheet" href="/static/next-work.css">

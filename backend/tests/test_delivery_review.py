@@ -329,3 +329,73 @@ def test_job_rechecks_current_role_in_a_long_lived_worker_session(engine, projec
         with pytest.raises(HTTPException) as exc:
             authorize_review(db, user, pid, story['id'], 1)
         assert exc.value.status_code == 403
+
+
+def test_freezes_structured_visuals_and_local_prototype(engine, project, materials, monkeypatch):
+    from types import SimpleNamespace
+    from app.services import design_graph, figma, regression_suggestions, visual_review
+    from test_design_graph import frame
+
+    ids, post, snapshot = project
+    story, get, _, _ = materials
+    image = "1" * 32
+    approved = dict(label="核对图", text="只供对照 → 说明文字（请勿猜测）",
+                    nodes=[dict(id="n1", label="支付"), dict(id="n2", label="支付"),
+                           dict(id="n3", label="已完成（异步）")],
+                    edges=[dict(source="n1", target="n3", condition="结果（成功）"),
+                           dict(source="n2", target="n3", condition="结果（成功）")])
+    with Session(engine) as db:
+        feat = db.get(FeatureSpec,1)
+        key = next(visual_review.resources(db, feat))["key"]
+        reading = db.get(visual_review.Reading, key)
+        reading.approved = approved
+        reading.extraction = {"text":"未经确认的草稿"}
+        section = dict(id="1:2", type="SECTION", name="订单", children=[
+            frame("1:3","创建订单","1:4",component="5:1"),
+            frame("1:4","支付确认",component="5:1")])
+        graph = figma._graph(section,{},"privatefile","1:2","A")
+        graph["starts"] = ["1:3"]
+        design_graph.store_image(db, image, 1, 1, graph)
+        db.commit()
+    monkeypatch.setattr(design_graph, "_shared", lambda *a: pytest.fail("不能读取共享图谱"))
+    monkeypatch.setattr(design_graph, "_previous", lambda *a: pytest.fail("不能读取历史版本"))
+    post("pm", "story_submit", story, prd_revisions=[ref()])
+    assert "_regression_snapshot" not in str(get())
+    with Session(engine) as db:
+        row = db.get(visual_review.Reading, key)
+        row.approved = None
+        design = db.query(design_graph.DesignGraph).filter_by(image_id=image).one()
+        design.bindings = {"1:4":"后来绑定的模块"}
+        db.commit()
+    monkeypatch.setattr(visual_review, "approved_graphs", lambda *a: pytest.fail("不能读取后续配图"))
+    monkeypatch.setattr(design_graph, "report", lambda *a, **kw: pytest.fail("不能重新计算原型"))
+    post("lead", "story_review", story, passed=True, note="按提交时版本")
+    post("dev", "story_design", story, design="技术说明")
+    post("lead", "story_tech", story, passed=True, note="符合")
+    review = dict(project_id=snapshot()["project"]["id"], story_id=story["id"], round_id=1)
+    with Session(engine) as db:
+        doc = approved_review(db, db.get(User,ids["qa"]), **review)["documents"][0]
+        assert "只供对照" in doc["visual_evidence"] and "未经确认" not in str(doc)
+        job = SimpleNamespace(id="task", title="测试", owner="qa", status="coverage",
+                              state={"library_id":1,"delivery_review":review})
+        result = regression_suggestions.preview(db,job,dict(items=[]))
+        assert result["total"] == 2
+        points = [s["point"] for s in result["suggestions"] if s["kind"]=="流程分支"]
+        assert len(set(points)) == 2 and all("结果（成功）" in p and "已完成（异步）" in p for p in points)
+        assert {"原型跳转","共享组件"} <= {s["kind"] for s in result["suggestions"]}
+        assert "支付确认" in str(result) and "后来绑定" not in str(result)
+        assert "请勿猜测" not in str(result) and "https://" not in str(result)
+
+
+def test_structured_snapshot_caps_skip_whole_diagram(monkeypatch):
+    from types import SimpleNamespace
+    from app.services import delivery_review, visual_review
+
+    raw = dict(label="流程图", text="保留人工核对原文",
+               nodes=[dict(id=str(i),label="用"*500) for i in range(100)],
+               edges=[dict(source="0", target="1", condition="成功")])
+    monkeypatch.setattr(visual_review,"approved_graphs",lambda *a:[raw])
+    frozen = delivery_review._freeze_analysis(None, SimpleNamespace(library_id=1,id=1), "", [])
+    assert frozen["_regression_snapshot"]["flows"] == []
+    assert frozen["_regression_snapshot"]["warnings"]
+    assert "保留人工核对原文" in frozen["visual_evidence"]

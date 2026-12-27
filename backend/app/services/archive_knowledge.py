@@ -8,23 +8,21 @@
 """
 from __future__ import annotations
 
-import base64
 import hashlib
-from io import BytesIO
 import json
 import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 from fastapi import HTTPException
-from PIL import Image, ImageOps
 from sqlalchemy import asc, case, desc, func, or_
 from sqlalchemy.orm import Session, defer
 
 from ..ai_platform import gateway
+from . import visual_review, design_graph
 from ..ai_platform.spaces import bind as bind_space
 from ..config import settings
 from ..domain.product_catalog import (
@@ -36,7 +34,8 @@ from ..domain.product_catalog import (
     infer_doc_classification,
     infer_modules_for_doc,
 )
-from ..models import ArchiveDocument, EnterpriseSource, Library, Module
+from ..models import ArchiveDocument, EnterpriseSource, FeatureSpec, Library, Module
+from ..models.knowledge import PrdFile
 from . import doc_parser, enterprise as ek, external_docs as ext, llm
 from .audit import record
 from .uploads import max_upload_bytes
@@ -45,6 +44,7 @@ from .zentao import ZentaoClient, ZentaoError, parse_story_url, redact_source
 log = logging.getLogger(__name__)
 
 ARCHIVE_STATUSES = ("unverified", "verified", "partial_deprecated", "deprecated")
+RETIRED_PRD_REASON = "原归档已被评审通过的 PRD 取代，仅供历史查阅"
 STATUS_LABELS = {
     "unverified": "待核验",
     "verified": "现行有效",
@@ -84,6 +84,111 @@ _STD_PRODUCT_HINTS = (
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _check_archive_url(url: str) -> None:
+    # Local source names are assigned by the server, never supplied by an importer.
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        raise HTTPException(422, "请核对原始文档链接") from None
+    if (parsed.hostname in ("yuque.com", "www.yuque.com")
+            and parsed.path.lower().startswith(("/feature-spec/", "/archive/doc/"))):
+        raise HTTPException(422, "不能使用内部 PRD 或归档地址，请填写原始文档链接")
+
+
+def retired_origin_ids(db: Session, library_id: int, ids: list[int]) -> set[int]:
+    """A reserved retirement note only applies to the same library's actual PRD copy.
+
+    Do not trust the generic QA status, which older bulk importers may have overwritten.
+    """
+    if not ids:
+        return set()
+    rows = (db.query(ArchiveDocument.id)
+            .join(PrdFile, PrdFile.archive_id == ArchiveDocument.id)
+            .join(FeatureSpec, FeatureSpec.id == PrdFile.feature_id)
+            .filter(ArchiveDocument.library_id == library_id, FeatureSpec.library_id == library_id,
+                    ArchiveDocument.id.in_(ids), ArchiveDocument.deprecation_note.startswith(RETIRED_PRD_REASON)))
+    return {doc_id for doc_id, in rows}
+
+
+def is_retired_prd_origin(db: Session, doc: ArchiveDocument) -> bool:
+    return bool(retired_origin_ids(db, doc.library_id, [doc.id]))
+
+
+def _check_status_input(status: str, note: str | None) -> None:
+    if status not in ARCHIVE_STATUSES:
+        raise HTTPException(422, "不支持的纯化状态")
+    if (note or "").strip().startswith(RETIRED_PRD_REASON):
+        raise HTTPException(422, "PRD 评审归档标记由系统自动生成，请填写其他批注")
+
+
+def _require_current_archive(db: Session, doc: ArchiveDocument) -> None:
+    if doc.deprecation_note.startswith(RETIRED_PRD_REASON) and is_retired_prd_origin(db, doc):
+        raise HTTPException(409, RETIRED_PRD_REASON)
+
+
+def _locked_archive(db: Session, library_id: int, doc_id: int) -> ArchiveDocument:
+    query = db.query(ArchiveDocument).filter_by(library_id=library_id, id=doc_id)
+    if db.get_bind().dialect.name == "sqlite":
+        query.update({ArchiveDocument.status: ArchiveDocument.status}, synchronize_session=False)
+    doc = query.populate_existing().with_for_update().first()
+    if doc is None:
+        raise HTTPException(404, "找不到该历史文档")
+    return doc
+
+
+def _archive_url(doc: ArchiveDocument) -> str:
+    if doc.url:
+        _check_archive_url(doc.url)
+        if doc.source_type in ("zentao", "figma") and doc.url.startswith("https://"):
+            return doc.url[:1024]
+        try:
+            return ek.canonical_url(doc.url)
+        except ValueError:
+            pass
+    return f"https://www.yuque.com/archive/doc/{doc.id}"
+
+
+def _archive_source(db: Session, doc: ArchiveDocument) -> EnterpriseSource:
+    """A stale archive pointer must never grant authority to rewrite a PRD or another library."""
+    source = (db.query(EnterpriseSource).filter_by(id=doc.promoted_source_id, library_id=doc.library_id)
+              .populate_existing().with_for_update().first())
+    if (not source or source.url not in (_archive_url(doc), f"https://www.yuque.com/archive/doc/{doc.id}")
+            or db.query(FeatureSpec.id).filter_by(promoted_source_id=source.id).first()):
+        raise HTTPException(409, "原知识来源与该归档不一致，请管理员核对")
+    return source
+
+
+def retire_prd_origin(db: Session, feat: FeatureSpec, actor: str) -> None:
+    """Retire only the original copied into this PRD, in the caller's approval transaction."""
+    file = db.get(PrdFile, feat.id)
+    if not file or not file.archive_id:
+        return
+    try:
+        doc = _locked_archive(db, feat.library_id, file.archive_id)
+    except HTTPException as exc:
+        raise HTTPException(409, "PRD 原归档与当前资料库不一致，请先核对来源") from exc
+    sid = doc.promoted_source_id
+    if sid:
+        source = _archive_source(db, doc)
+        if (sid == feat.promoted_source_id
+                or db.query(ArchiveDocument.id).filter(ArchiveDocument.promoted_source_id == sid,
+                                                       ArchiveDocument.id != doc.id).first()):
+            raise HTTPException(409, "原归档的知识来源归属不明或由多篇文档共用，请管理员核对后重试")
+        if source.status != "revoked":
+            ek.revoke(db, source, actor)
+        source.reason = RETIRED_PRD_REASON
+        doc.promoted_source_id = None
+    marked = doc.deprecation_note.startswith(RETIRED_PRD_REASON)
+    if doc.status == "deprecated" and marked and not sid:
+        return
+    doc.status, doc.suspect_deprecated = "deprecated", False
+    if not marked:
+        doc.deprecation_note = f"{RETIRED_PRD_REASON}。\n{doc.deprecation_note}".strip()
+    doc.reviewed_by, doc.reviewed_at = actor, _utc_now()
+    record(db, actor, "PRD 评审归档原文", f"归档 #{doc.id}", f"PRD #{feat.id}")
+    db.flush()
 
 
 def _same_dt(a: datetime | None, b: datetime | None) -> bool:
@@ -184,7 +289,7 @@ def _doc_modules(module_name: str | None, module_names: list | None) -> list[str
     return out
 
 
-def _summary(doc: ArchiveDocument, snippet: str = "") -> dict:
+def _summary(doc: ArchiveDocument, snippet: str = "", *, retired: bool) -> dict:
     mods = _doc_modules(doc.module_name, doc.module_names)
     return {
         "id": doc.id,
@@ -206,6 +311,7 @@ def _summary(doc: ArchiveDocument, snippet: str = "") -> dict:
         "doc_created_at": doc.doc_created_at.isoformat() if doc.doc_created_at else None,
         "status": doc.status,
         "status_label": STATUS_LABELS.get(doc.status, doc.status),
+        "retired_by_prd": retired,
         "deprecation_note": doc.deprecation_note,
         "replaced_by_id": doc.replaced_by_id,
         "promoted_source_id": doc.promoted_source_id,
@@ -422,12 +528,14 @@ def search_archive(
                 )
             )
         page_docs = candidates[(page - 1) * size : page * size]
+        retired = retired_origin_ids(db, library_id, [d.id for d in page_docs])
         if terms and page_docs:
             ids = [d.id for d in page_docs]
             bodies = dict(db.query(ArchiveDocument.id, ArchiveDocument.body_text).filter(ArchiveDocument.id.in_(ids)).all())
-            items = [_summary(d, _make_snippet(bodies.get(d.id, ""), d.excerpt, terms)) for d in page_docs]
+            items = [_summary(d, _make_snippet(bodies.get(d.id, ""), d.excerpt, terms),
+                              retired=d.id in retired) for d in page_docs]
         else:
-            items = [_summary(d) for d in page_docs]
+            items = [_summary(d, retired=d.id in retired) for d in page_docs]
         return {"items": items, "total": total, "page": page, "size": size, "status_counts": status_counts}
 
     # Compute live status counts within the current product/module/keyword scope (before single-status tab filter)
@@ -481,8 +589,9 @@ def search_archive(
     if not terms:
         page_query = page_query.options(defer(ArchiveDocument.body_text))
     docs = page_query.all()
+    retired = retired_origin_ids(db, library_id, [d.id for d in docs])
     items = [
-        _summary(d, _make_snippet(d.body_text, d.excerpt, terms) if terms else d.excerpt)
+        _summary(d, _make_snippet(d.body_text, d.excerpt, terms) if terms else d.excerpt, retired=d.id in retired)
         for d in docs
     ]
     return {"items": items, "total": total, "page": page, "size": size, "status_counts": status_counts}
@@ -532,6 +641,10 @@ def resolve_asset_path(db: Session, library_id: int, doc_id: int, ref: str) -> P
     doc = db.query(ArchiveDocument).options(defer(ArchiveDocument.body_text)).filter_by(
         library_id=library_id, id=doc_id
     ).first()
+    return local_asset(doc, ref)
+
+
+def local_asset(doc: ArchiveDocument | None, ref: str) -> Path:
     if not doc or not doc.local_path:
         raise HTTPException(404, "文档不存在或无本地图片资源")
     clean = unquote((ref or "").split("#")[0].split("?")[0]).strip()
@@ -550,98 +663,34 @@ def resolve_asset_path(db: Session, library_id: int, doc_id: int, ref: str) -> P
     return target
 
 
-def _encode_image_data_url(path: Path) -> str:
-    with Image.open(path) as img:
-        view = ImageOps.exif_transpose(img).convert("RGB")
-        view.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
-        buf = BytesIO()
-        view.save(buf, "JPEG", quality=88)
-    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-
-
 def parse_archive_images(db: Session, *, library_id: int, doc_id: int, actor: str, limit: int = 6) -> dict:
-    """按需对单篇归档文档的本地图片（流程图/原型标注图）做视觉解析并缓存到 image_notes。"""
-    doc = db.query(ArchiveDocument).filter_by(library_id=library_id, id=doc_id).first()
-    if not doc:
-        raise HTTPException(404, "找不到该历史文档")
-    imgs = [x for x in extract_local_images(doc) if x["exists"]]
-    if not imgs:
-        raise HTTPException(422, "当前文档未检测到可读取的本地内嵌图片")
-    picked = imgs[: max(1, min(10, limit))]
-    base_dir = Path(doc.local_path).parent.resolve()
-    title = doc.title
-    db.commit()  # release DB transaction before calling vision/OCR
-
-    client = llm.vision_client()
-    sections: list[str] = []
-    parsed_count = 0
-    for idx, item in enumerate(picked, 1):
-        clean_ref = unquote(item["ref"].split("#")[0].split("?")[0])
-        img_path = (base_dir / clean_ref).resolve()
-        note = ""
-        if client is not None and img_path.suffix.lower() != ".svg":
-            try:
-                data_url = _encode_image_data_url(img_path)
-                trace = f"archive-img-{doc_id}-{uuid4().hex[:8]}"
-                with gateway.track(actor, trace):
-                    resp = gateway.complete(
-                        client,
-                        "kasiqa.vision",
-                        citations=[f"archive:{doc_id}:img:{idx}"],
-                        temperature=0,
-                        max_tokens=900,
-                        messages=[
-                            {
-                                "role": "system",
-                                "content": (
-                                    "你是产品与测试文档图文解析助手。严格依据图片内容提炼信息，严禁编造。\n"
-                                    "- 若为流程图/状态机/泳道图：按角色和箭头流向输出清晰步骤、分支判断条件与异常流向；\n"
-                                    "- 若为 UI 原型/界面截图：列出页面区域、关键字段名、按钮名称、状态条件与红框批注；\n"
-                                    "- 简洁使用中文条目输出。"
-                                ),
-                            },
-                            {
-                                "role": "user",
-                                "content": [
-                                    {"type": "text", "text": f"文档标题：《{title}》，第 {idx} 张图片（说明：{item['alt'] or '无'}），请提炼关键业务与交互规则："},
-                                    {"type": "image_url", "image_url": {"url": data_url}},
-                                ],
-                            },
-                        ],
-                    )
-                note = (resp.choices[0].message.content or "").strip()
-            except Exception as exc:  # noqa: BLE001
-                log.warning("Archive vision parse fallback to OCR (%s): %s", img_path.name, exc)
-        if not note and img_path.suffix.lower() != ".svg":
-            try:
-                note = (doc_parser.ocr_image(str(img_path)) or "").strip()[:2000]
-            except Exception as exc:  # noqa: BLE001
-                log.warning("Archive OCR failed (%s): %s", img_path.name, exc)
-        if note:
-            parsed_count += 1
-            label = item["alt"] or img_path.name
-            sections.append(f"### [图片 {idx}] {label}\n{note}")
-
-    if not sections:
-        raise HTTPException(502, "未能从图片中提取到有效文字或规则（请检查视觉模型或本地 OCR 配置）")
-
-    combined = "\n\n".join(sections)
-    doc = db.query(ArchiveDocument).filter_by(library_id=library_id, id=doc_id).first()
-    if not doc:
-        raise HTTPException(404, "找不到该历史文档")
-    doc.image_notes = combined
-    record(db, actor, "历史文档视觉解析图片", f"#{doc.id} · {doc.title[:48]}", f"解析 {parsed_count}/{len(picked)} 张图片")
+    """Compatibility preview for previous clients. Only the reading API can approve notes."""
+    doc = _locked_archive(db, library_id, doc_id)
+    _require_current_archive(db, doc)
+    count = max(1, min(10, limit))
+    result = visual_review.enqueue(db, [doc], actor, budget=count, limit=count, force=True)
+    record(db, actor, "历史文档视觉解析图片", f"#{doc.id}", f"调用上限 {count} 次，待核对")
     db.commit()
-    return get_archive_doc(db, library_id, doc.id)
+    if not result["batch"]:
+        raise HTTPException(422, "当前文档没有可解析的图片，或图片已在队列中")
+    for _ in range(result["queued"]):
+        if not visual_review.run_one(db, batch_filter=result["batch"]):
+            break
+    rows = db.query(visual_review.Reading).filter_by(batch_id=result["batch"], status="ready").all()
+    preview = "\n\n".join(r.extraction["text"] for r in rows if r.extraction)
+    if not preview:
+        raise HTTPException(502, "未能提取文字或流程，请在「图文与影响」中查看状态并重试")
+    detail = get_archive_doc(db, library_id, doc_id)
+    return dict(detail, image_notes="【待核对，请在图文与影响中确认】\n" + preview, pending_review=True)
 
 
 def get_archive_doc(db: Session, library_id: int, doc_id: int) -> dict:
     doc = db.query(ArchiveDocument).filter_by(library_id=library_id, id=doc_id).first()
     if not doc:
         raise HTTPException(404, "找不到该历史文档")
-    data = _summary(doc)
+    data = _summary(doc, retired=is_retired_prd_origin(db, doc))
     data["body_text"] = doc.body_text
-    data["image_notes"] = doc.image_notes or ""
+    data["image_notes"] = combined_notes(db, doc)
     data["local_images"] = extract_local_images(doc)
     data["local_path"] = doc.local_path
     data["replaced_by"] = None
@@ -694,8 +743,8 @@ def create_archive_doc(
 ) -> dict:
     if not db.get(Library, library_id):
         raise HTTPException(404, "资料库不存在")
-    if status not in ARCHIVE_STATUSES:
-        raise HTTPException(422, "不支持的纯化状态")
+    _check_status_input(status, deprecation_note)
+    _check_archive_url(url)
     clean_body = (body_text or "").replace("\x00", "").strip()
     if not clean_body:
         raise HTTPException(422, "文档正文不能为空")
@@ -762,11 +811,10 @@ def update_status(
     project: str | None = None,
     doc_type: str | None = None,
 ) -> dict:
-    if status not in ARCHIVE_STATUSES:
-        raise HTTPException(422, "不支持的纯化状态")
-    doc = db.query(ArchiveDocument).filter_by(library_id=library_id, id=doc_id).first()
-    if not doc:
-        raise HTTPException(404, "找不到该历史文档")
+    doc = _locked_archive(db, library_id, doc_id)
+    _require_current_archive(db, doc)
+    _check_status_input(status, deprecation_note)
+    src = _archive_source(db, doc) if status == "deprecated" and doc.promoted_source_id else None
     if replaced_by_id is not None:
         if replaced_by_id == doc.id:
             raise HTTPException(422, "替代文档不能指向文档自身")
@@ -783,9 +831,8 @@ def update_status(
         doc.deprecation_note = deprecation_note.strip()
     if status == "verified":
         doc.suspect_deprecated = False
-    if status == "deprecated" and doc.promoted_source_id:
-        src = db.get(EnterpriseSource, doc.promoted_source_id)
-        if src is not None and src.status != "revoked":
+    if src is not None:
+        if src.status != "revoked":
             ek.revoke(db, src, actor)
         doc.promoted_source_id = None
     if product is not None:
@@ -816,6 +863,19 @@ def update_status(
     return get_archive_doc(db, library_id, doc.id)
 
 
+def combined_notes(db, doc):
+    return "\n\n".join(v for v in (doc.image_notes, visual_review.notes(db,doc)) if v)
+
+
+def promoted_text(db, doc):
+    text = doc.body_text
+    if notes := combined_notes(db, doc):
+        text += "\n\n## 图片与流程图解析补充\n\n" + notes
+    if doc.status == "partial_deprecated" and doc.deprecation_note:
+        text = f"【部分废弃批注】{doc.deprecation_note}\n\n{text}"
+    return text
+
+
 def promote_to_enterprise(
     db: Session,
     *,
@@ -839,30 +899,20 @@ def promote_to_enterprise(
         raise HTTPException(422, "产品助手引用需同时允许模型使用")
     if not (folder or "").strip():
         raise HTTPException(422, "请填写权威知识库目录名称")
-    doc = db.query(ArchiveDocument).filter_by(library_id=library_id, id=doc_id).first()
-    if not doc:
-        raise HTTPException(404, "找不到该历史文档")
+    doc = _locked_archive(db, library_id, doc_id)
+    _require_current_archive(db, doc)
     if doc.status == "deprecated":
         raise HTTPException(409, "已废弃文档不能晋升至权威知识库，请先确认其为现行有效")
 
-    canonical = ""
-    if doc.url:
-        if doc.source_type in ("zentao", "figma") and doc.url.startswith("https://"):
-            canonical = doc.url[:1024]
-        else:
-            try:
-                canonical = ek.canonical_url(doc.url)
-            except ValueError:
-                canonical = ""
-    if not canonical:
-        canonical = f"https://www.yuque.com/archive/doc/{doc.id}"
-
+    canonical = _archive_url(doc)
     src_kind = doc.source_type if doc.source_type in ("feishu", "zentao", "figma") else "yuque"
-    source = None
     if doc.promoted_source_id:
-        source = db.get(EnterpriseSource, doc.promoted_source_id)
-    if source is None:
-        source = db.query(EnterpriseSource).filter_by(library_id=library_id, url=canonical).first()
+        source = _archive_source(db, doc)
+    else:
+        source = (db.query(EnterpriseSource).filter_by(library_id=library_id, url=canonical)
+                  .populate_existing().with_for_update().first())
+    if source is not None and source.reason == RETIRED_PRD_REASON:
+        raise HTTPException(409, RETIRED_PRD_REASON)
     if source is None:
         source = EnterpriseSource(
             library_id=library_id,
@@ -893,11 +943,7 @@ def promote_to_enterprise(
         source.allow_product = allow_product
 
     source.space_id = bind_space(db, library_id).id
-    promoted_body = doc.body_text
-    if doc.image_notes:
-        promoted_body = f"{promoted_body}\n\n## 图片与流程图解析补充\n\n{doc.image_notes}"
-    if doc.status == "partial_deprecated" and doc.deprecation_note:
-        promoted_body = f"【部分废弃批注】{doc.deprecation_note}\n\n{promoted_body}"
+    promoted_body = promoted_text(db, doc)
 
     result = ek.promote_text(db, source, doc.title, promoted_body, actor)
     if doc.source_type == "figma":
@@ -944,14 +990,12 @@ def demote_from_enterprise(
     actor: str,
 ) -> dict:
     """将归档文档从顶层 AI 知识库移出（撤回授权、清空分段与缓存，不删除归档原文）。"""
-    doc = db.query(ArchiveDocument).filter_by(library_id=library_id, id=doc_id).first()
-    if not doc:
-        raise HTTPException(404, "找不到该历史文档")
+    doc = _locked_archive(db, library_id, doc_id)
     if not doc.promoted_source_id:
         raise HTTPException(409, "该文档当前不在 AI 知识库中")
-    source = db.get(EnterpriseSource, doc.promoted_source_id)
+    source = _archive_source(db, doc)
     revoked_id = doc.promoted_source_id
-    if source is not None and source.status != "revoked":
+    if source.status != "revoked":
         ek.revoke(db, source, actor)
     doc.promoted_source_id = None
     doc.reviewed_by = actor
@@ -985,10 +1029,13 @@ def analyze_archive_docs(
     docs = (
         db.query(ArchiveDocument)
         .filter(ArchiveDocument.library_id == library_id, ArchiveDocument.id.in_(unique_ids))
+        .populate_existing()
         .all()
     )
     if len(docs) != len(unique_ids):
         raise HTTPException(404, "部分勾选的文档不存在或不属于当前资料库")
+    if retired_origin_ids(db, library_id, unique_ids):
+        raise HTTPException(409, RETIRED_PRD_REASON)
 
     # Sort chronologically (oldest → newest) so version evolution is explicit.
     docs.sort(
@@ -1024,12 +1071,10 @@ def analyze_archive_docs(
             header_lines.append(f"【警告：该文档已标记为已废弃，仅作历史演进参照，不可当作现行口径】{note}")
             warnings.append(f"[文档{idx}]《{doc.title}》已标记废弃，仅用于历史演进对比")
 
-        body = (doc.body_text or "").strip()
-        if doc.image_notes:
-            body = body + "\n\n【本文图片/流程图解析补充】\n" + doc.image_notes.strip()
-        truncated = len(body) > per_doc_budget
+        body, truncated = visual_review.prompt_excerpt(
+            (doc.body_text or "").strip(), combined_notes(db, doc), per_doc_budget)
         if truncated:
-            body = body[:per_doc_budget] + "\n\n[...正文过长，后续内容已截断...]"
+            body += "\n\n[...正文或配图内容已截断...]"
             warnings.append(f"[文档{idx}]《{doc.title}》正文超过 {per_doc_budget} 字，已按预算截断")
         blocks.append("\n".join(header_lines) + "\n\n" + body)
         doc_meta.append({
@@ -1104,6 +1149,8 @@ def analyze_archive_docs(
         log.warning("Archive AI analysis failed: %s", exc)
         raise HTTPException(502, f"AI 分析调用失败：{exc}") from None
 
+    if retired_origin_ids(db, library_id, unique_ids):
+        raise HTTPException(409, RETIRED_PRD_REASON)
     return {
         "mode": mode,
         "question": question.strip(),
@@ -1264,6 +1311,10 @@ def import_local_yuque(
                     or row.folder_path != folder_path
                 )
                 if changed:
+                    row = _locked_archive(db, library_id, row.id)
+                    if row.deprecation_note.startswith(RETIRED_PRD_REASON) and is_retired_prd_origin(db, row):
+                        stats["skipped"] += 1
+                        continue
                     row.title = title
                     row.folder_path = folder_path
                     row.slug = slug
@@ -1360,7 +1411,7 @@ def _persist_synced_markdown(
 ) -> str:
     safe = re.sub(r"[^0-9A-Za-z_\-\u4e00-\u9fff]+", "_", slug_hint or title)[:80].strip("_") or uuid4().hex[:12]
     folder = Path(settings.DATA_DIR) / "synced_prds" / source_type
-    if source_type == "figma":
+    if source_type in ("manual", "figma"):
         # resolve_asset_path authorizes the entire document directory.
         folder = folder / str(library_id) / safe
     folder.mkdir(parents=True, exist_ok=True)
@@ -1399,6 +1450,7 @@ def _upsert_and_maybe_promote(
     story_hint_module: str = "",
     story_ref: dict | None = None,
     preview: bytes | None = None,
+    assets: dict[str, bytes] | None = None,
     last_modified: str = "",
 ) -> dict:
     now = _utc_now()
@@ -1412,6 +1464,9 @@ def _upsert_and_maybe_promote(
     is_figma = source_type == "figma"
     if row is None and url and not is_figma:
         row = db.query(ArchiveDocument).filter_by(library_id=library_id, url=url).order_by(ArchiveDocument.id).first()
+    if row is not None:
+        row = _locked_archive(db, library_id, row.id)
+        _require_current_archive(db, row)
 
     inferred_prod, inferred_proj = infer_doc_classification(
         repo,
@@ -1450,6 +1505,11 @@ def _upsert_and_maybe_promote(
         local_md = _persist_synced_markdown(
             source_type, slug, clean_title, url, clean_body, library_id=library_id, preview=preview,
         )
+
+    for name, blob in (assets or {}).items():
+        target = Path(local_md).parent / name
+        if not target.exists():
+            target.write_bytes(blob)
 
     action = "imported"
     if row is None:
@@ -1630,7 +1690,8 @@ def import_archive_from_links(
                 if story:
                     _link_story(db.get(ArchiveDocument, figma_ids[canon]), story)
                 return
-            snapshot = _figma_snapshot(ext.fetch_figma(canon))
+            design = ext.fetch_figma(canon)
+            snapshot = _figma_snapshot(design)
             warning = snapshot.pop("warning")
             with db.begin_nested():
                 item = _upsert_and_maybe_promote(
@@ -1639,6 +1700,7 @@ def import_archive_from_links(
                     story_hint_product=(story or {}).get("product", ""), story_hint_module=module,
                     story_ref=story, **snapshot,
                 )
+                design_graph.store_archive(db, db.get(ArchiveDocument, item["doc_id"]), design.get("graph"))
             figma_ids[canon] = item["doc_id"]
             results.append({**item, **origin, "input": canon, "warning": warning})
         except Exception as exc:  # Keep the story and the rest of the batch on a partial failure.
@@ -1740,6 +1802,7 @@ def import_archive_from_links(
                         continue
                     seen_doc_urls.add(canon_link)
                     try:
+                        _check_archive_url(canon_link)
                         fetched = ext.fetch_yuque(canon_link, actor) if ltype == "yuque" else ext.fetch_feishu(canon_link)
                         sub = _upsert_and_maybe_promote(
                             db,
@@ -1784,6 +1847,7 @@ def import_archive_from_links(
         if typ in ("feishu", "yuque"):
             try:
                 canon = ek.canonical_url(raw)
+                _check_archive_url(canon)
                 if canon in seen_doc_urls:
                     continue
                 seen_doc_urls.add(canon)
@@ -1862,19 +1926,23 @@ def upload_archive_file(
 
     ext_name = Path(filename or "upload.txt").suffix.lower()
     allowed = {".md", ".txt", ".docx", ".doc", ".pdf", ".xlsx", ".csv"}
-    if ext_name not in allowed:
-        raise HTTPException(422, "仅支持上传 .md / .docx / .doc / .pdf / .txt / .xlsx / .csv 文档")
+    pictures = {".png", ".jpg", ".jpeg", ".webp"}
+    if ext_name not in allowed | pictures:
+        raise HTTPException(422, "支持 Word、PDF、Markdown、TXT、Excel、CSV 和 PNG/JPEG/WebP 图片")
 
     folder = Path(settings.DATA_DIR) / "synced_prds" / "uploads"
     folder.mkdir(parents=True, exist_ok=True)
     saved_path = folder / f"{uuid4().hex}{ext_name}"
-    saved_path.write_bytes(data)
-
-    caption, extracted = doc_parser.parse_file(str(saved_path), filename, mime or "")
-    clean_text = (extracted or "").replace("\x00", "").strip()
-    if not clean_text:
-        saved_path.unlink(missing_ok=True)
-        raise HTTPException(422, caption or "未能从文件中提取出有效文字内容")
+    caption, extracted = "", ""
+    if ext_name not in pictures:
+        saved_path.write_bytes(data)
+        try:
+            caption, extracted = doc_parser.parse_file(str(saved_path), filename, "", embedded_ocr=False)
+        finally:
+            saved_path.unlink(missing_ok=True)
+    clean_text, assets = visual_review.extract_upload(data, filename, (extracted or "").replace("\x00","").strip())
+    if not extracted.strip() and not assets:
+        raise HTTPException(422, caption or "未能从文件中提取出有效文字或图片")
 
     title = Path(filename).stem.strip() or "上传文档"
     file_hash = hashlib.sha256(data).hexdigest()[:24]
@@ -1883,7 +1951,8 @@ def upload_archive_file(
         library_id=library_id,
         actor=actor,
         can_promote=can_promote,
-        auto_promote=auto_promote,
+        auto_promote=auto_promote and not assets,
+        assets=assets,
         source_key=f"upload:{file_hash}",
         source_type="manual",
         repo="本地上传",
@@ -1895,6 +1964,10 @@ def upload_archive_file(
         module_names_override=module_names,
         project_override=project,
     )
+    if assets:
+        doc = db.get(ArchiveDocument, item["doc_id"])
+        item["reading"] = visual_review.enqueue(db,[doc],actor)
+        item["kb_result"] = "含图片，待核对后由管理员同步"
     record(db, actor, "上传本地知识文档", f"#{item['doc_id']} · {title[:48]}", f"{len(clean_text)} 字 · kb={item['kb_synced']}")
     db.commit()
     return item

@@ -42,7 +42,7 @@
       </div>`
   }
   const ReviewDocument = {
-    props:['doc'], components:{Snapshot},
+    props:['doc'], components:{Snapshot,PrdPublication:window.PrdPublication},
     setup(p) {
       const {api} = inject('deliveryReview')
       const loaded=ref(null), busy=ref(false), error=ref(''), show=ref(false)
@@ -68,6 +68,7 @@
         <div class="rd-bar">
           <span class="rd-tag">PRD · R{{ doc.revision_id }}</span>
           <b>{{ doc.name }}</b>
+          <prd-publication v-if="doc.publication_status" :status="doc.publication_status"/>
           <span v-if="doc.updated" class="rd-tag warn">与现行 PRD 不同</span>
           <button type="button" class="rd-link" @click="toggle" :aria-expanded="show" :disabled="busy">{{ busy ? '读取中…' : show ? '收起正文' : '查看正文' }}</button>
           <slot/>
@@ -87,8 +88,9 @@
       const feature=ref(0), revision=ref(0), chosen=ref([])
       const available=computed(()=>(options.value?.items || []).filter(doc=>!chosen.value.some(x=>x.feature_id===doc.feature_id)))
       const selected=computed(()=>available.value.find(x=>x.feature_id===feature.value))
+      const outdated=(doc,id)=>id < (doc?.published_revision_id || 0)
       const changed=doc=>!options.value?.items.some(item=>item.feature_id===doc.feature_id &&
-        item.updated_at===doc.updated_at && item.revisions.some(r=>r.id===doc.revision_id))
+        item.updated_at===doc.updated_at && !outdated(item,doc.revision_id) && item.revisions.some(r=>r.id===doc.revision_id))
       async function load() {
         feature.value=0
         error.value=''
@@ -102,13 +104,13 @@
       watch(feature,()=>{revision.value=0})
       watch(()=>loading.value || !!feature.value || chosen.value.some(changed),blocked=>emit('pending',blocked))
       function add() {
-        if(!selected.value || !revision.value)return
+        if(!selected.value || !revision.value || outdated(selected.value,revision.value))return
         chosen.value.push({...selected.value,revision_id:revision.value,library_id:options.value.library_id})
         feature.value=0
       }
       watch(chosen,items=>emit('selection',items.map(({feature_id,revision_id,updated_at,library_id})=>
         ({feature_id,revision_id,expected_updated_at:updated_at,library_id}))),{deep:true})
-      return {options,loading,error,feature,revision,chosen,available,selected,load,add,stamp,changed}
+      return {options,loading,error,feature,revision,chosen,available,selected,load,add,stamp,changed,outdated}
     },
     template:`
       <section class="rd-wide rdr-panel">
@@ -120,7 +122,8 @@
           </template>
         </div>
         <div v-if="error" role="alert" class="rdr-error">{{ error }}</div>
-        <p class="rd-muted">添加版本后，点「查看正文」可核对随附的 Figma 快照。技术评审通过后可委派小卡生成测试覆盖矩阵。</p>
+        <p>产品评审通过后，系统会将所选版本同步到 AI 知识库。仅手填的正文和链接不会同步。</p>
+        <p class="rd-muted">添加版本后，点「查看正文」核对正文和 Figma 快照。技术评审通过后可委派小卡生成测试覆盖矩阵。</p>
         <template v-if="options">
           <p v-if="!options.items.length">暂无可选版本。请先在产品知识库保存相应产品的 PRD。</p>
           <div v-else-if="available.length && chosen.length<10" class="rdr-picker">
@@ -133,11 +136,12 @@
             <label>评审版本
               <select aria-label="评审版本" v-model="revision" :disabled="!feature">
                 <option :value="0">选择版本</option>
-                <option v-for="r in selected?.revisions" :key="r.id" :value="r.id">R{{ r.id }} · {{ stamp(r.created_at) }} · {{ r.actor }} · {{ r.chars }} 字</option>
+                <option v-for="r in selected?.revisions" :key="r.id" :value="r.id" :disabled="outdated(selected,r.id)">R{{ r.id }} · {{ stamp(r.created_at) }} · {{ r.actor }} · {{ r.chars }} 字</option>
               </select>
             </label>
             <button class="rd-btn" type="button" :disabled="!revision" @click="add">添加版本</button>
           </div>
+          <p v-if="selected?.published_revision_id" class="rd-muted">已发布 R{{ selected.published_revision_id }}，更早版本不能再送审。</p>
           <p v-if="feature" class="rd-muted">请选好版本后点「添加版本」，或将文档重置为「选择文档」。</p>
           <template v-for="(doc,index) in chosen" :key="doc.revision_id">
             <p v-if="changed(doc)" class="rdr-error" role="alert">《{{ doc.name }}》已更新或不可用，请移除后重新选择。<button type="button" class="rd-link" @click="chosen.splice(index,1)">移除</button></p>

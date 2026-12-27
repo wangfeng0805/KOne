@@ -12,13 +12,15 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fastapi import HTTPException
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.ai_platform.spaces import bind as bind_space
 from app.db import SessionLocal, ensure_schema
 from app.domain.product_catalog import PRODUCT_CATEGORY
 from app.models import ArchiveDocument, EnterpriseSource
-from app.services import enterprise as ek, external_docs as ext
+from app.services import archive_knowledge as archive, enterprise as ek, external_docs as ext
 from app.services.audit import record
 
 
@@ -60,14 +62,43 @@ def main() -> None:
     for start in range(0, total, batch_size):
         chunk_ids = doc_ids[start : start + batch_size]
         with SessionLocal() as db:
-            docs = (
-                db.query(ArchiveDocument)
-                .filter(ArchiveDocument.id.in_(chunk_ids))
-                .order_by(ArchiveDocument.id)
-                .all()
+            # Selection and publication run in separate sessions. A PRD may have been
+            # approved in between. Recheck and lock just this batch before writing.
+            query = db.query(ArchiveDocument).filter(
+                ArchiveDocument.id.in_(chunk_ids), ArchiveDocument.library_id == library_id,
+                ArchiveDocument.status != "deprecated", ArchiveDocument.is_release_log.is_(False),
             )
+            if db.get_bind().dialect.name == "sqlite":
+                query.update({ArchiveDocument.status: ArchiveDocument.status}, synchronize_session=False)
+            docs = query.order_by(ArchiveDocument.id).with_for_update().all()
+            skipped += len(chunk_ids) - len(docs)
+            retired_ids = archive.retired_origin_ids(db, library_id, chunk_ids)
+            retired_urls = {url for url, in db.query(EnterpriseSource.url).filter_by(
+                library_id=library_id, reason=archive.RETIRED_PRD_REASON)}
             now = datetime.now(timezone.utc)
             for doc in docs:
+                if doc.id in retired_ids:
+                    skipped += 1
+                    continue
+                try:
+                    archive._check_archive_url(doc.url)
+                    source = archive._archive_source(db, doc) if doc.promoted_source_id else None
+                except HTTPException:
+                    skipped += 1
+                    continue
+                canonical = ""
+                if doc.url:
+                    try:
+                        canonical = ek.canonical_url(doc.url)
+                    except ValueError:
+                        pass
+                local_url = f"https://www.yuque.com/archive/doc/{doc.id}"
+                if not canonical:
+                    canonical = local_url
+                if (canonical in retired_urls or local_url in retired_urls
+                        or (source is not None and source.reason == archive.RETIRED_PRD_REASON)):
+                    skipped += 1
+                    continue
                 # Mark as verified
                 if doc.status != "verified":
                     doc.status = "verified"
@@ -99,21 +130,11 @@ def main() -> None:
                         skipped += 1
                         continue
 
-                canonical = ""
-                if doc.url:
-                    try:
-                        canonical = ek.canonical_url(doc.url)
-                    except ValueError:
-                        canonical = ""
-                if not canonical:
-                    canonical = f"https://www.yuque.com/archive/doc/{doc.id}"
-
-                source = db.get(EnterpriseSource, doc.promoted_source_id) if doc.promoted_source_id else None
                 if source is None:
                     existing_sid = used_urls.get(canonical)
                     if existing_sid is not None:
                         # Another archive doc already owns this URL -> use stable archive doc URL
-                        canonical = f"https://www.yuque.com/archive/doc/{doc.id}"
+                        canonical = local_url
                         existing_sid = used_urls.get(canonical)
                     if existing_sid is not None:
                         source = db.get(EnterpriseSource, existing_sid)

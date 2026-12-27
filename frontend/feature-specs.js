@@ -1,3 +1,18 @@
+// Review history and the editor both refer to PRD revision IDs, never the search index revision.
+window.PrdPublication = {
+  props: ['status', 'revision'],
+  setup() {
+    const labels = {
+      current: ['success', 'AI 知识库生效中'],
+      archived: ['info', 'AI 知识库已归档'],
+      restricted: ['warning', '仅限人工查阅'],
+      revoked: ['danger', 'AI 知识库已撤回'],
+    };
+    return { labels };
+  },
+  template: `<el-tag v-if="labels[status]" class="prd-publication" size="small" :type="labels[status][0]" effect="plain">{{ labels[status][1] }}<template v-if="revision"> · R{{ revision }}</template></el-tag>`,
+};
+
 /* 企业知识中心 · 左侧产品-模块-功能点目录树 + 右侧四维 PRD 澄清工作区 */
 window.FeatureTreeNav = {
   name: 'FeatureTreeNav',
@@ -153,8 +168,9 @@ window.FeatureWorkspace = {
   name: 'FeatureWorkspace',
   components: {
     PrdTemplates: window.PrdTemplates,
+    PrdPublication: window.PrdPublication,
     PrdEditor: Vue.defineAsyncComponent({
-      loader: () => import('/static/prd-editor.js?v=feishu-1').then(m => m.default),
+      loader: () => import('/static/prd-editor.js?v=feishu-5').then(m => m.default),
       loadingComponent: { template: '<p>正在加载编辑器…</p>' },
       errorComponent: { template: '<p role="alert">编辑器加载失败，请刷新后重试。</p>' },
     }),
@@ -191,6 +207,8 @@ window.FeatureWorkspace = {
     const extracting = ref(false);
     const scopeList = ref([]);
     const detail = ref(null);
+    const publication = computed(() => detail.value?.review_publication);
+    const canRestore = computed(() => ['restricted', 'revoked'].includes(publication.value?.status));
     const tab = ref('prd');
     const uploading = ref(false);
     const draftKey = props.libraryId + ':' + props.featureId;
@@ -210,6 +228,8 @@ window.FeatureWorkspace = {
       current_prd: '',
       clarification_notes: '',
     });
+    const canPromote = computed(() => props.canManage && form.status !== 'deprecated' &&
+      (!publication.value || canRestore.value));
 
     // AI synthesis state
     const synOpen = ref(false);
@@ -474,20 +494,21 @@ window.FeatureWorkspace = {
     }
 
     function openPromote() {
-      if (!detail.value) return;
+      if (!detail.value || !canPromote.value) return;
       Object.assign(promoteForm, {
-        folder: [detail.value.product, detail.value.module_name].filter(Boolean).join(' / ') || '功能点PRD',
-        version: form.version || '',
+        folder: publication.value ? detail.value.promoted_source?.folder || '功能点PRD'
+          : [detail.value.product, detail.value.module_name].filter(Boolean).join(' / ') || '功能点PRD',
+        version: publication.value ? '' : form.version || '',
         domain: '',
         allow_ai: true,
-        allow_product: true,
+        allow_product: !publication.value,
         team_confirmed: false,
       });
       promoteOpen.value = true;
     }
 
     async function runPromote() {
-      if (!detail.value || dirty.value || uploading.value || conflicted.value) return;
+      if (!detail.value || !canPromote.value || dirty.value || uploading.value || saving.value || conflicted.value) return;
       promoting.value = true;
       try {
         const res = await props.api(`${base}/${detail.value.id}/promote`, {
@@ -497,7 +518,8 @@ window.FeatureWorkspace = {
         detail.value = res.feature;
         form.status = res.feature.status;
         promoteOpen.value = false;
-        ElMessage.success(`已同步至 AI 知识库（#${res.source.id} · ${res.source.parts} 段）`);
+        ElMessage.success(publication.value ? `已恢复评审版 R${publication.value.revision_id} 的授权`
+          : `已同步至 AI 知识库（#${res.source.id} · ${res.source.parts} 段）`);
         emit('promoted', res.source);
         emit('changed');
       } catch (e) {
@@ -548,7 +570,7 @@ window.FeatureWorkspace = {
       applyTemplate, applyingTemplate, fmtTime, saveFeature, removeFeature, bindDocIds, unbindDoc, openScopePrd,
       bindOpen, bindQ, bindLoading, bindHits, openBindDialog, searchBindDocs,
       synOpen, synLoading, synInstruction, synResult, openSynthesize, runSynthesize, applySynthesized,
-      promoteOpen, promoting, promoteForm, openPromote, runPromote, loadDetail,
+      publication, canRestore, canPromote, promoteOpen, promoting, promoteForm, openPromote, runPromote, loadDetail,
     };
   },
   template: `
@@ -590,17 +612,22 @@ window.FeatureWorkspace = {
               <el-tag :type="statusMeta[detail.status]?.tag || 'info'">{{ statusMeta[detail.status]?.label }}</el-tag>
               <el-tag v-if="detail.version" effect="plain">{{ detail.version }}</el-tag>
               <el-tag v-if="detail.project" type="warning" effect="plain">{{ detail.project }}</el-tag>
-              <el-tag v-if="detail.promoted_source" :type="dirty || detail.promoted_source.content_current === false ? 'warning':'success'" effect="plain">{{ dirty || detail.promoted_source.content_current === false ? 'AI 知识库待更新' : '已同步 AI 知识库' }} · R{{ detail.promoted_source.revision }}</el-tag>
+              <prd-publication v-if="publication" :status="publication.status" :revision="publication.revision_id"/>
+              <el-tag v-else-if="detail.promoted_source" :type="dirty || detail.promoted_source.content_current === false ? 'warning':'success'" effect="plain">{{ dirty || detail.promoted_source.content_current === false ? 'AI 知识库待更新' : '已同步 AI 知识库' }} · R{{ detail.promoted_source.revision }}</el-tag>
+            </div>
+            <div v-if="publication" class="ek-muted">
+              {{ fmtTime(publication.published_at) }} 评审发布。保存草稿不影响已发布版本，新版需重新提交产品评审。
+              <template v-if="canRestore">小卡暂时不能引用。{{ canPromote ? '可恢复评审版授权。' : '请联系管理员恢复授权。' }}</template>
             </div>
           </div>
           <div class="fw-actions">
             <el-button :disabled="uploading || saving" @click="$emit('create-feature', {product: form.product, module_name: form.module_name, project: form.project})">＋ 新建 PRD</el-button>
             <el-button type="primary" plain v-if="!authorOnly" @click="openSynthesize" :disabled="uploading || !detail.docs.length">AI 合成现行 PRD</el-button>
             <el-button type="primary" :loading="saving" :disabled="uploading || conflicted" @click="saveFeature">{{ detail.is_file ? '保存 PRD' : '保存现行口径' }}</el-button>
-            <el-button v-if="canManage && form.status!=='deprecated'" type="success" plain :disabled="dirty||uploading||saving||conflicted" :title="dirty?'请先保存现行口径':''" @click="openPromote">
-              {{ detail.promoted_source ? '重新同步 AI 知识库' : '同步至 AI 知识库' }}
+            <el-button v-if="canPromote" type="success" plain :disabled="dirty||uploading||saving||conflicted" :title="dirty?'请先保存文档':''" @click="openPromote">
+              {{ canRestore ? '恢复评审版授权' : detail.promoted_source ? '重新同步 AI 知识库' : '同步至 AI 知识库' }}
             </el-button>
-            <el-button v-if="!authorOnly" link type="danger" @click="removeFeature">删除</el-button>
+            <el-button v-if="!authorOnly && !publication" link type="danger" @click="removeFeature">删除</el-button>
           </div>
         </header>
 
@@ -622,13 +649,16 @@ window.FeatureWorkspace = {
             </div>
             <prd-editor v-model="form.current_prd" :api="api" :feature="detail.id" :title="form.name" :is-file="detail.is_file"
               :library="libraryId" :dirty="dirty" :saving="saving||conflicted" @busy="uploading=$event" @save="saveFeature($event)">
+              <template #revision="{revision}">
+                <prd-publication :status="revision.publication_status"/>
+              </template>
               <template #templates>
                 <prd-templates :api="api" :can-manage="canManage" :disabled="applyingTemplate||uploading||saving||conflicted"
                   @apply="applyTemplate"></prd-templates>
               </template>
             </prd-editor>
             <div class="pd-notice" v-if="dirty">
-              修改仅保留在当前页面，保存后可由管理员同步至 AI 知识库。
+              修改尚未保存。{{ publication ? '保存后仍需通过产品评审才能更新知识库。' : '保存后可由管理员同步至 AI 知识库。' }}
               <el-button link :disabled="uploading || saving" @click="discard">放弃修改</el-button>
             </div>
             <div style="margin-top:12px">
@@ -738,23 +768,24 @@ window.FeatureWorkspace = {
       </el-dialog>
 
       <!-- 同步至 AI 知识库弹窗（仅管理员） -->
-      <el-dialog v-model="promoteOpen" title="同步现行 PRD 至 AI 知识库" width="min(94vw, 540px)" append-to-body>
-        <p class="ek-muted" style="margin-top:0">同步后该现行 PRD 口径将切块进入 BGE 向量库，供小卡自动查证与产品知识问答引用，并标记为「现行有效」。</p>
+      <el-dialog v-model="promoteOpen" :title="publication ? '恢复评审版授权' : '同步现行 PRD 至 AI 知识库'" width="min(94vw, 540px)" append-to-body>
+        <p v-if="publication">仅恢复已通过产品评审的 R{{ publication.revision_id }}，不包含编辑区的草稿。恢复后，小卡可将相关片段提交给所选模型。</p>
+        <p v-else class="ek-muted" style="margin-top:0">同步后该现行 PRD 口径将切块进入 BGE 向量库，供小卡自动查证与产品知识问答引用，并标记为「现行有效」。</p>
         <el-form label-position="top">
-          <el-form-item label="AI 知识库目录" required><el-input v-model="promoteForm.folder" maxlength="128"/></el-form-item>
-          <div class="ek-fields ek-meta">
+          <el-form-item v-if="!publication" label="AI 知识库目录" required><el-input v-model="promoteForm.folder" maxlength="128"/></el-form-item>
+          <div v-if="!publication" class="ek-fields ek-meta">
             <el-form-item label="版本"><el-input v-model="promoteForm.version" maxlength="64" placeholder="如 V2.5"/></el-form-item>
             <el-form-item label="业务领域"><el-input v-model="promoteForm.domain" maxlength="128" placeholder="选填"/></el-form-item>
           </div>
           <div class="ek-permissions">
-            <el-checkbox v-model="promoteForm.team_confirmed">确认该现行 PRD 口径已核验无误，允许进入团队 AI 知识库</el-checkbox>
-            <el-checkbox v-model="promoteForm.allow_ai">允许小卡在需求分析与查证时自动召回引用</el-checkbox>
+            <el-checkbox v-model="promoteForm.team_confirmed">{{ publication ? '确认恢复团队共享并允许小卡引用该评审版' : '确认该现行 PRD 口径已核验无误，允许进入团队 AI 知识库' }}</el-checkbox>
+            <el-checkbox v-if="!publication" v-model="promoteForm.allow_ai">允许小卡在需求分析与查证时自动召回引用</el-checkbox>
             <el-checkbox v-model="promoteForm.allow_product" :disabled="!promoteForm.allow_ai">同时允许产品知识助手引用</el-checkbox>
           </div>
         </el-form>
         <template #footer>
           <el-button @click="promoteOpen=false">取消</el-button>
-          <el-button type="primary" :loading="promoting" :disabled="!promoteForm.team_confirmed || !promoteForm.folder.trim()" @click="runPromote">确认进入 AI 知识库</el-button>
+          <el-button type="primary" :loading="promoting" :disabled="!promoteForm.team_confirmed || !promoteForm.folder.trim()" @click="runPromote">{{ publication ? '确认恢复授权' : '确认进入 AI 知识库' }}</el-button>
         </template>
       </el-dialog>
     </section>

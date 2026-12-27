@@ -40,7 +40,7 @@ from ..models import (
     TestCase,
     UserRequirement,
 )
-from . import enterprise as ek, feature_prd, figma, llm
+from . import enterprise as ek, feature_prd, figma, llm, prd_publication
 from ..domain.errors import SourceError
 from .archive_knowledge import STATUS_LABELS as ARCHIVE_STATUS_LABELS
 from .audit import record
@@ -429,8 +429,9 @@ def get_feature_detail(db: Session, library_id: int, feature_id: int, *, author_
         raise HTTPException(404, "找不到该功能点")
 
     designs = feature_prd.designs(db, library_id, feature_id, feat.current_prd)
+    review_publication = prd_publication.summary(db, feat)
     if author_only:
-        return {**_brief(feat), "designs": designs, "is_file": True, "current_prd": feat.current_prd, "clarification_notes": feat.clarification_notes,
+        return {**_brief(feat), "review_publication": review_publication, "designs": designs, "is_file": True, "current_prd": feat.current_prd, "clarification_notes": feat.clarification_notes,
                 "docs": [], "suggested_docs": [], "cases": [], "stories": []}
 
     # 1. Bound archive documents
@@ -594,6 +595,7 @@ def get_feature_detail(db: Session, library_id: int, feature_id: int, *, author_
         "designs": designs,
         "clarification_notes": feat.clarification_notes or "",
         "promoted_source": promoted_source,
+        "review_publication": review_publication,
         "docs": docs,
         "suggested_docs": suggested_docs,
         "stories": stories,
@@ -741,11 +743,8 @@ def synthesize_prd(
         .filter(FeatureSpecDocument.feature_id == feat.id)
         .all()
     )
-    if doc_ids:
-        wanted = set(doc_ids)
-        docs = [d for d in bound if d.id in wanted]
-    else:
-        docs = [d for d in bound if d.status != "deprecated"]
+    wanted = set(doc_ids or ())
+    docs = [d for d in bound if d.status != "deprecated" and (not wanted or d.id in wanted)]
     if not docs:
         raise HTTPException(422, "请先为该功能点关联至少 1 篇未废弃的语雀或飞书文档")
 
@@ -756,6 +755,8 @@ def synthesize_prd(
             d.id,
         )
     )
+    from .archive_knowledge import combined_notes
+    from . import visual_review
     docs = docs[:6]
     per_doc_budget = min(10000, max(3500, 36000 // len(docs)))
     warnings: list[str] = []
@@ -777,11 +778,9 @@ def synthesize_prd(
             lines.append(f"【警告：该文档已废弃，仅作历史背景对照】{doc.deprecation_note or ''}")
             warnings.append(f"[文档{idx}]《{doc.title}》已标记废弃")
 
-        body = (doc.body_text or "").strip()
-        if doc.image_notes:
-            body += "\n\n【本文图片/流程图解析补充】\n" + doc.image_notes.strip()
-        if len(body) > per_doc_budget:
-            body = body[:per_doc_budget] + "\n[...正文较长已截断...]"
+        body, truncated = visual_review.prompt_excerpt((doc.body_text or "").strip(), combined_notes(db, doc), per_doc_budget)
+        if truncated:
+            body += "\n[...正文或配图内容已截断...]"
             warnings.append(f"[文档{idx}]《{doc.title}》超过 {per_doc_budget} 字已截断")
         blocks.append("\n".join(lines) + "\n\n" + body)
         doc_refs.append({"index": idx, "id": doc.id, "title": doc.title, "doc_updated_at": updated, "status": doc.status})
@@ -808,7 +807,8 @@ def synthesize_prd(
     if instruction.strip():
         user_prompt += f"\n用户补充要求：{instruction.strip()}\n"
     if (feat.current_prd or "").strip():
-        user_prompt += f"\n当前已有现行口径供参考增量更新：\n{feature_prd.for_ai(feat.current_prd)[:3000]}\n"
+        current, _ = visual_review.prompt_excerpt(feature_prd.for_ai(feat.current_prd), visual_review.notes(db, feat), 3000)
+        user_prompt += f"\n当前已有现行口径供参考增量更新：\n{current}\n"
     user_prompt += "\n" + "\n\n".join(blocks)
 
     record(db, actor, "AI合成功能点现行PRD", f"#{feat.id} · {feat.name}", f"基于 {len(docs)} 篇文档")
@@ -864,13 +864,29 @@ def promote_feature(
     feat = feature_prd.feature(db, library_id, feature_id, lock=True, expected_updated_at=expected_updated_at)
     if feat.status == "deprecated":
         raise HTTPException(409, "已废弃功能点不能同步至权威知识库")
-    if not (feat.current_prd or "").strip():
-        raise HTTPException(422, "功能点现行 PRD 正文为空，请先编写或由 AI 合成并保存")
+    pub = prd_publication.latest_publication(db, feat.id)
+    source = prd_publication.source_for(db, feat)
+    if pub:
+        result = prd_publication.restore(db, feat, pub, source, actor, allow_ai, allow_product)
+    else:
+        if not (feat.current_prd or "").strip():
+            raise HTTPException(422, "功能点现行 PRD 正文为空，请先编写或由 AI 合成并保存")
+        source, result = _manual_sync(db, feat, source, actor, folder, version, domain, allow_ai, allow_product)
+    db.commit()
+    return {
+        "result": result,
+        "feature": get_feature_detail(db, library_id, feat.id),
+        "source": {
+            "id": source.id, "title": source.title, "status": source.status,
+            "revision": source.revision, "parts": source.parts,
+            "allow_ai": source.allow_ai, "allow_product": source.allow_product, "folder": source.folder,
+        },
+    }
 
-    canonical = f"https://www.yuque.com/feature-spec/lib-{library_id}/f-{feat.id}"
-    source = db.get(EnterpriseSource, feat.promoted_source_id) if feat.promoted_source_id else None
-    if source is None:
-        source = db.query(EnterpriseSource).filter_by(library_id=library_id, url=canonical).first()
+
+def _manual_sync(db, feat, source, actor, folder, version, domain, allow_ai, allow_product):
+    library_id = feat.library_id
+    canonical = prd_publication.canonical(feat)
     if source is None:
         source = EnterpriseSource(
             library_id=library_id,
@@ -902,7 +918,10 @@ def promote_feature(
 
     source.space_id = bind_space(db, library_id).id
     full_title, body = feature_prd.publication(feat)
-    result = ek.promote_text(db, source, full_title, body, actor)
+    from . import design_graph
+    result = ek.promote_text(db, source, full_title, body, actor,
+                             refresh=design_graph.feature_changes(db, feat, source))
+    design_graph.publish_feature(db, feat, source)
     feat.status = "verified"
     feat.promoted_source_id = source.id
     feat.updated_by = actor
@@ -914,21 +933,7 @@ def promote_feature(
         f"功能点 #{feat.id} → 权威 #{source.id}",
         f"{result} · allow_ai={allow_ai} · allow_product={allow_product}",
     )
-    db.commit()
-    return {
-        "result": result,
-        "feature": get_feature_detail(db, library_id, feat.id),
-        "source": {
-            "id": source.id,
-            "title": source.title,
-            "status": source.status,
-            "revision": source.revision,
-            "parts": source.parts,
-            "allow_ai": source.allow_ai,
-            "allow_product": source.allow_product,
-            "folder": source.folder,
-        },
-    }
+    return source, result
 
 
 def ensure_scope_feature(

@@ -1,5 +1,6 @@
 """Versioned delivery reviews. Only the round number goes into the shared project ledger."""
 from datetime import datetime
+import json
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -12,7 +13,7 @@ from ..db import Base
 from ..domain.product_catalog import canonical_product
 from ..models import FeaturePrdRevision, FeatureSpec, GenerationJob, Library, Profile, User
 from ..models.knowledge import PrdFile
-from . import feature_prd
+from . import design_graph, feature_prd, prd_publication, visual_review
 from .delivery import Context, Entry, Project, check, require_access
 
 
@@ -94,6 +95,9 @@ def options(db: Session, user: User, project_id: int, library_id: int) -> dict:
     items = {row.feature_id: dict(row._asdict(), revisions=[]) for row in features
              if canonical_product(row.product) in products}
     if items:
+        published = prd_publication.published_revisions(db, items)
+        for key, item in items.items():
+            item['published_revision_id'] = published.get(key)
         history = (db.query(r.feature_id, r.id, r.actor, r.created_at, func.length(r.current_prd).label('chars'))
                    .filter(r.feature_id.in_(items), func.length(func.trim(r.current_prd)) > 0)
                    .order_by(r.id.desc()))
@@ -184,6 +188,7 @@ def history(db: Session, user: User, project_id: int, story_id: int) -> dict:
     rev = FeaturePrdRevision
     latest = dict(db.query(rev.feature_id, func.max(rev.id)).filter(rev.feature_id.in_(ids))
                   .group_by(rev.feature_id).all()) if ids else {}
+    statuses = prd_publication.statuses(db, ids, by_review=True)
     items = []
     for row in rows:
         item = dict(round_id=row.round_id, status=row.status, restricted=row.id not in allowed,
@@ -195,7 +200,11 @@ def history(db: Session, user: User, project_id: int, story_id: int) -> dict:
                 feat = allowed[row.id][doc.feature_id]
                 changed = (doc.revision_id != latest.get(doc.feature_id) or
                            doc.snapshot['updated_at'] != feat.updated_at.isoformat())
-                item['documents'].append(dict(doc.snapshot, updated=changed))
+                # Private structured evidence is consumed by the approved analysis only.
+                public = {k: v for k, v in doc.snapshot.items() if not k.startswith('_')}
+                pub_id = row.material.get('publications', {}).get(str(doc.feature_id))
+                item['documents'].append(dict(public, updated=changed, publication_status=statuses.get(pub_id)))
+            item.pop('publications', None)
         items.append(item)
     return dict(items=items)
 
@@ -253,6 +262,52 @@ def _next(c: Context, story: dict, lid: int, material: dict, documents: list[Rev
     return row
 
 
+def _freeze_analysis(db, feat, body, designs):
+    """Pin evidence with the PRD revision. Never derive edges from OCR or from the caption."""
+    approved = visual_review.approved_graphs(db, feat.library_id, 'feature', feat.id, body)
+    flows, candidates, warnings = [], [], []
+    # Each round holds at most ten PRDs. Count serialized bytes, excluding existing notes.
+    remaining = 128 * 1024
+    for graph in approved:
+        if not graph.get("edges"):
+            continue
+        data = dict(label=graph["label"],
+                    nodes=[dict(id=n["id"], label=n["label"]) for n in graph["nodes"]],
+                    edges=[dict(source=e["source"], target=e["target"], condition=e.get("condition", ""))
+                           for e in graph["edges"]])
+        size = len(json.dumps(data))
+        if size > remaining:
+            warnings.append("配图流程超出快照容量，部分连线未计入覆盖，请对照评审原文。")
+            continue  # Never keep a partial graph that could change the meaning of a branch.
+        flows.append(data)
+        remaining -= size
+
+    remaining = 32 * 1024
+    if len(designs) > 10:
+        warnings.append("仅核对本篇前 10 份原型快照。")
+    for design in designs[:10]:
+        report = design_graph.report(db, feat.library_id, image_id=design["image_id"], include_shared=False)
+        if not report["version"] or report["version"] != design["version"]:
+            warnings.append("部分原型没有同版交互数据，请对照本轮快照。")
+            continue
+        if len(report["candidates"]) > 16:
+            warnings.append("每份原型仅保留前 16 项关联建议。")
+        for item in report["candidates"][:16]:
+            candidate = {key: item[key] for key in ("module", "kind", "reason", "source", "point")}
+            candidate["source"] = f"{design['title'][:100]} · {candidate['source']}"
+            size = len(json.dumps(candidate))
+            if size > remaining:
+                warnings.append("原型建议超出快照容量，部分关联未列出。")
+                break
+            candidates.append(candidate)
+            remaining -= size
+    if designs:
+        warnings.append("原型仅核对本轮单份快照内可见的画框，不跨文件或版本推断。")
+    return dict(visual_evidence=visual_review.format_notes(approved),
+                _regression_snapshot=dict(flows=flows, candidates=candidates,
+                                          warnings=list(dict.fromkeys(warnings))))
+
+
 def submit(c: Context, story: dict, prototype: str) -> None:
     raw = c.b.get('prd_revisions', [])
     check(isinstance(raw, list) and len(raw) <= 10, '每轮最多选择 10 篇 PRD')
@@ -279,6 +334,9 @@ def submit(c: Context, story: dict, prototype: str) -> None:
                 for ref in sorted(refs, key=lambda r: r.feature_id)}
     products = _products(c.p)
     require_access(all(canonical_product(f.product) in products for f in features.values()))
+    published = prd_publication.published_revisions(c.db, ids)
+    for ref in refs:
+        prd_publication.check_version(ref.revision_id, published.get(ref.feature_id))
     rev = FeaturePrdRevision
     revisions = c.db.query(rev).filter(rev.feature_id.in_(ids), rev.id.in_([r.revision_id for r in refs]))
     bodies = {(r.feature_id, r.id): r.current_prd for r in revisions}
@@ -290,8 +348,10 @@ def submit(c: Context, story: dict, prototype: str) -> None:
         designs = feature_prd.designs(c.db, lid, feat.id, body)
         for design in designs:
             design['image_id'] = design['url'].split('?')[0].rsplit('/', 1)[1]
-        snapshot = dict(library_id=lid, feature_id=feat.id, name=feat.name, product=feat.product,
-                        version=feat.version, module_name=feat.module_name, revision_id=ref.revision_id,
+        snapshot = dict(**_freeze_analysis(c.db, feat, body, designs),
+                        library_id=lid, feature_id=feat.id, name=feat.name, product=feat.product,
+                        project=feat.project, version=feat.version, module_name=feat.module_name,
+                        _design_bindings=design_graph.freeze_bindings(c.db, feat, body), revision_id=ref.revision_id,
                         updated_at=feat.updated_at.isoformat(), designs=jsonable_encoder(designs))
         documents.append(ReviewDocument(feature_id=feat.id, revision_id=ref.revision_id,
                                         position=position, snapshot=snapshot))
@@ -322,6 +382,9 @@ def decide(c: Context, story: dict, status: str, passed: bool, note: str) -> Non
     row = _current(c, story, read=passed)
     check(row.status == story['status'], '当前评审阶段已变更')
     technical = c.op == 'story_tech'
+    if passed and c.op == 'story_review':
+        publications = prd_publication.publish_round(c.db, row, c.user.username)
+        row.material = dict(row.material, publications=publications)
     row.status = '已通过' if technical and passed else status
     decision = dict(by=c.uid, at=c.now, passed=passed, note=note)
     row.material = dict(row.material, **{'technical_review' if technical else 'product_review': decision},

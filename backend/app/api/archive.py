@@ -182,7 +182,7 @@ def import_links(body: ArchiveImportLinks, db: Session = Depends(get_db), user: 
 
 
 @router.post("/upload-file")
-async def upload_file(
+def upload_file(
     file: UploadFile = File(...),
     library_id: int = Form(1, ge=1),
     product: str = Form(""),
@@ -193,7 +193,7 @@ async def upload_file(
     db: Session = Depends(get_db),
     user: User = Depends(require_qa),
 ):
-    data = await file.read()
+    data = file.file.read(ak.max_upload_bytes()+1)
     try:
         parsed_mods = json.loads(module_names_json) if module_names_json else []
         mods = [str(x).strip()[:128] for x in parsed_mods if str(x).strip()] if isinstance(parsed_mods, list) else []

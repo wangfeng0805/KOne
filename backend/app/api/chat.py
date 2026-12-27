@@ -26,7 +26,7 @@ from ..db import SessionLocal, get_db
 from ..models import GenerationJob, DraftReceipt, RatingImage, User, TestCase
 from ..services import delivery_review, matrix, matrix_batches, refinement
 from ..schemas import ChatRequest
-from ..services import jobs, yuque_agent
+from ..services import jobs, regression_suggestions, yuque_agent
 from ..services.auth import current_user, require_qa
 from ..services.uploads import max_upload_mb, read_screenshot
 
@@ -269,6 +269,23 @@ def review_matrix(job_id: str, body: Review, user: User = Depends(require_qa)):
         record(db,user.username,"核对覆盖矩阵",job_id,f"修订 {card['revision']}")
         db.commit()
         return matrix.display(db,job,card)
+
+
+class RegressionQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1, strict=True)
+    source_id: int | None = Field(None, gt=0, strict=True)
+    query: str = Field("", max_length=128)
+
+
+@router.post("/jobs/{job_id}/matrix/regression")
+def regression_matrix(job_id: str, body: RegressionQuery, user: User = Depends(require_qa)):
+    with SessionLocal() as db:
+        job = jobs.load(db, user.username, job_id)
+        card = jobs.card_of(job, "coverage")
+        if not card or card.get("revision", 1) != body.revision:
+            raise HTTPException(409, "矩阵已更新，请重新打开任务")
+        return regression_suggestions.preview(db, job, card, source_id=body.source_id, query=body.query)
 
 
 class RefineMatrix(BaseModel):

@@ -73,7 +73,7 @@ def _names(db, ids):
 
 
 def _event(db, flow, at, summary, recipient=0, reminder=None, *, message=""):
-    subject = "研发需求" if flow.kind == "stories" else "版本"
+    subject = {"stories":"研发需求", "versions":"版本", "bugs":"线上 Bug", "iterations":"迭代"}[flow.kind]
     db.add(Event(flow_id=flow.id, created_at=at.strftime("%Y-%m-%d %H:%M:%S"),
                  summary=summary, text=f"{subject} #{flow.target_id} {flow.title} · {message or summary}" if recipient else "",
                  recipient=recipient, reminder=reminder))

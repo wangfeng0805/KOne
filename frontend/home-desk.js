@@ -288,6 +288,7 @@ window.HomeDesk = (() => {
               <svg viewBox="0 0 24 24"><path :d="icons[key]"/></svg>{{name}}
             </button>
             </template>
+            <button v-if="desk.story?.enabled" type="button" class="sp-entry" :disabled="busy" @click="desk.story.show()">需求全景</button>
             <button v-if="desk.collab.enabled" type="button" class="wc-entry" :disabled="busy" @click="desk.collab.show()">
               <svg viewBox="0 0 24 24"><path :d="icons.collaboration"/></svg>任务协作
               <strong v-if="desk.collab.s.unread" :aria-label="desk.collab.s.unread+' 条未读消息'">{{desk.collab.s.unread}}</strong>

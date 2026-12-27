@@ -18,7 +18,7 @@ from ..domain.text_rules import (
     split_lines,
 )
 from ..models import GenerationJob, TestCase
-from . import advice, coverage, decision_scope, enterprise
+from . import advice, coverage, decision_scope, enterprise, regression_suggestions
 
 ACTIONS = MATRIX_ACTIONS
 _conflicts = find_rule_conflicts
@@ -108,6 +108,14 @@ def analysis_of(db, job, card):
     return stats
 
 
+def _retired(row):
+    """Keep the matrix IDs stable after revocation without reusing obsolete evidence."""
+    return dict(id=row["id"], rule_id=row.get("rule_id"), point="回归建议来源已变化，请重新查询",
+                source="引用已失效", dimension="回归建议", selected=False, unclear=True,
+                exclusion="依据已失效", action="待确认", candidates=[], suggestions=[], references=[],
+                case_ids=[], evidence_ids=[], sources=[], conflicts=[])
+
+
 def display(db, job, card):
     """Hydrate text only after checking access. Never keep passage bodies in job snapshots."""
     view = deepcopy(card)
@@ -116,6 +124,18 @@ def display(db, job, card):
     visible = suggested_sources(db, job, view["items"])
     for p in view["items"]:
         p.pop("_before_refine", None)
+        if proof := p.pop("_regression", None):
+            try:
+                regression_suggestions.check(db, job, proof)
+            except HTTPException:
+                view.pop("scenarios", None)
+                if view.get("refinement"):
+                    view["refinement"]["stale"] = True
+                hidden = _retired(p)
+                p.clear()
+                p.update(hidden, stale_evidence=True)
+                continue
+            p["regression"] = True
         p["sources"] = [visible[key] for key in p.get("suggestions", []) if key in visible]
         p["conflicts"] = point_conflicts(p, visible)
         p["stale_evidence"] = any(key not in visible for key in p.get("evidence_ids", []))
@@ -298,12 +318,21 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
         confirmed["shortlist"] = list(evidence(db, job, confirmed["shortlist"], strict=False))
     ignored = decision_scope.terms(job.state.get("confirmed") or {})
     saved = {p["id"]: p for p in card["items"]}
+    picks = regression_suggestions.resolve(db, job, card, rows) if refresh else {}
     result = []
     seq = len(saved)
     for raw in rows:
         if not isinstance(raw, dict) or not isinstance(raw.get("id"), str):
             raise HTTPException(422, "测试点格式不正确")
         old = saved.pop(raw["id"], None)
+        if old and old.get("_regression"):
+            try:
+                regression_suggestions.check(db, job, old["_regression"])
+            except HTTPException:
+                if raw.get("selected"):
+                    raise
+                result.append(_retired(old))
+                continue
         if not old:
             if not refresh or not raw["id"].startswith("new-"):
                 raise HTTPException(409, "请重新加载当前任务的覆盖矩阵")
@@ -311,10 +340,17 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
             old = dict(
                 id=f"T{seq:02}", rule_id=f"R{seq:02}", source="人工补录", dimension="人工补录", point=""
             )
+            if item := picks.get(raw["id"]):
+                old.update(source=item["source"], dimension=item["kind"], unclear=True,
+                           requires_clarification=True, _regression=item["_regression"])
+                raw = dict(raw, clarification="")
             if raw.get("split_from"):
                 parent = next((p for p in card["items"] if p["id"] == raw["split_from"]), None)
                 if not parent:
                     raise HTTPException(422, "找不到拆分前的测试点，请先保存矩阵")
+                if parent.get("_regression"):
+                    regression_suggestions.check(db, job, parent["_regression"])
+                    old["_regression"] = parent["_regression"]
                 old.update(
                     source=parent["source"],
                     rule_id=parent.get("rule_id", "R" + parent["id"][1:]),
@@ -346,6 +382,9 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
             row["case_ids"] = [row["case_id"]] if row.get("case_id") else []
             if changed:
                 row.update(evidence_ids=[], references=[])
+        if raw["id"] in picks:
+            row.update(action="待确认", selected=False, unclear=True,
+                       reason="回归建议，需核对适用范围并确认预期")
         options = {c["id"]: c for c in row.get("candidates", [])}
         choices = raw.get("case_ids", []) if not changed else row["case_ids"]
         if refresh and not changed and isinstance(choices, list):
@@ -440,7 +479,9 @@ def attach_context(db, job, batch):
     available = evidence(db, job, [key for p in batch for key in p.get("evidence_ids", [])])
     enriched = []
     for p in batch:
+        regression_suggestions.check(db, job, p.get("_regression"))
         item = dict(p, evidence=[available[k] for k in p.get("evidence_ids", [])])
+        item.pop("_regression", None)
         item["references"] = []
         for ref in p.get("references", []):
             case = check_reference(db, job, ref)
@@ -459,11 +500,12 @@ def validate_acceptance(db, job, draft, data):
     ids = [i for p in points for i in p.get("evidence_ids", [])]
     if project and data["projects"] != [project]:
         raise HTTPException(409, "请保留本轮生成任务的项目范围")
-    if ids:
+    if ids or any(p.get("_regression") for p in points):
         for key in ("version", "product"):
             if context(job.state)[key] and context(job.state)[key] != data.get(key):
                 raise HTTPException(409, "引用规则的产品或版本已变化，请重新分析")
         evidence(db, job, ids)
     for p in points:
+        regression_suggestions.check(db, job, p.get("_regression"))
         for ref in p.get("references", []):
             check_reference(db, job, ref)

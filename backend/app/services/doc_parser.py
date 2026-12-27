@@ -6,11 +6,15 @@ import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
+from collections.abc import Iterator
+from xml.etree.ElementTree import iterparse
 
 from openpyxl import load_workbook
+from openpyxl.utils.cell import range_boundaries
 
 from ..config import BACKEND_DIR
 from .llm import caption_image
+from .document_flow import check_office
 
 log = logging.getLogger(__name__)
 _MAC_OCR_BIN = BACKEND_DIR / "bin" / "mac_ocr"
@@ -43,10 +47,29 @@ def parse_image(path: str, mime: str) -> tuple[str, str]:
     return short, full
 
 
-def parse_docx(path: str) -> str:
+def _cell(value: object) -> str:
+    if value is None:
+        return ""
+    return " ".join(str(value).splitlines()).strip().replace("|", r"\|")
+
+
+def _word_cell(cell, depth: int = 0) -> str:
+    value = [_cell(cell.text)]
+    for nested in cell.tables:
+        if depth >= 4:
+            value.append("【嵌套表格过深，需核对原文】")
+            break
+        for row in nested.rows:
+            value.append(" / ".join(_word_cell(c, depth + 1) for c in row.cells))
+    return "；".join(v for v in value if v)
+
+
+def parse_docx(path: str, *, embedded_ocr: bool = True) -> str:
     from docx import Document
     from docx.oxml.ns import qn
 
+    with zipfile.ZipFile(path) as archive:
+        check_office(archive)
     doc = Document(path)
     para_map = {p._element: p for p in doc.paragraphs}
     tbl_map = {t._element: t for t in doc.tables}
@@ -72,42 +95,40 @@ def parse_docx(path: str) -> str:
             if not t:
                 continue
             rows_md = []
-            for r_idx, row in enumerate(t.rows):
-                cells = []
-                last_tc = None
-                for cell in row.cells:
-                    if cell._tc is last_tc:  # 合并单元格去重
-                        cells.append("")
-                    else:
-                        last_tc = cell._tc
-                        cells.append(cell.text.strip().replace("\n", " "))
+            for row in t.rows:
+                # python-docx expands row/column spans to the originating cell.
+                # Keep each column's parent label when a long table splits.
+                cells = [_word_cell(cell) for cell in row.cells]
                 if any(cells):
+                    first = not rows_md
                     rows_md.append("| " + " | ".join(cells) + " |")
-                    if r_idx == 0:
+                    if first:
                         rows_md.append("| " + " | ".join("---" for _ in cells) + " |")
             if rows_md:
                 blocks.append("\n" + "\n".join(rows_md) + "\n")
 
     # 提取 Word 内嵌的原型/UI截图（最多前 8 张）做 OCR
-    embedded_ocr: list[str] = []
-    if _MAC_OCR_BIN.exists():
+    image_lines: list[str] = []
+    if embedded_ocr and _MAC_OCR_BIN.exists():
         try:
             with zipfile.ZipFile(path) as zf:
                 media = [n for n in zf.namelist()
-                         if n.startswith("word/media/") and Path(n).suffix.lower() in _IMG_EXTS][:8]
-                for idx, mname in enumerate(media, 1):
+                         if n.startswith("word/media/") and Path(n).suffix.lower() in _IMG_EXTS]
+                if len(media) > 8:
+                    image_lines.append("【预览只识别前 8 张图片，其余请在文档归档中解析】")
+                for idx, mname in enumerate(media[:8], 1):
                     suffix = Path(mname).suffix.lower()
                     with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
                         tmp.write(zf.read(mname))
                         tmp.flush()
                         txt = ocr_image(tmp.name)
                         if txt and len(txt) >= 4:
-                            embedded_ocr.append(f"#### Word内嵌截图 {idx} ({Path(mname).name})\n{txt}")
+                            image_lines.append(f"#### Word内嵌截图 {idx} ({Path(mname).name})\n{txt}")
         except Exception as e:  # noqa: BLE001
             log.warning("docx embedded media ocr skipped: %s", e)
 
-    if embedded_ocr:
-        blocks.append("\n## 文档内嵌 UI 图文字识别\n" + "\n\n".join(embedded_ocr))
+    if image_lines:
+        blocks.append("\n## 文档内嵌 UI 图文字识别\n" + "\n\n".join(image_lines))
     return "\n".join(blocks).strip()
 
 
@@ -122,28 +143,78 @@ def _parse_pdf(path: str) -> str:
         txt = (page.extract_text() or "").strip()
         if txt:
             pages.append(f"--- 第 {idx} 页 ---\n{txt}")
+    if pages and len(reader.pages) > 80:
+        pages.append("【正文已截断，仅提取前 80 页，请分拆文档】")
     return "\n\n".join(pages).strip()
 
 
+def _spans(archive: zipfile.ZipFile, sheet) -> dict:
+    """Read only merge ranges, keeping streaming workbooks out of memory."""
+    spans = {}
+    with archive.open(sheet._worksheet_path) as stream:
+        for _, element in iterparse(stream):
+            if element.tag.endswith("}mergeCell"):
+                left, top, right, bottom = range_boundaries(element.attrib["ref"])
+                if len(spans) + (right - left + 1) * (bottom - top + 1) > 100_000:
+                    raise ValueError("合并范围过大，请分拆工作表")
+                for y in range(top, bottom + 1):
+                    for x in range(left, right + 1):
+                        spans[y, x] = (top, left)
+            element.clear()
+    return spans
+
+
+def excel_rows(path: str | Path) -> Iterator[tuple[str, int, list[str]]]:
+    with zipfile.ZipFile(path) as archive:
+        check_office(archive)
+        wb = load_workbook(path, read_only=True, data_only=True)
+        try:
+            for sheet in wb:
+                spans = _spans(archive, sheet)
+                anchors = {}
+                for y, row in enumerate(sheet.iter_rows(values_only=True), 1):
+                    cells = []
+                    for x, value in enumerate(row, 1):
+                        label = _cell(value)
+                        if anchor := spans.get((y, x)):
+                            if anchor == (y, x):
+                                anchors[anchor] = label
+                            label = anchors.get(anchor, label)
+                        cells.append(label)
+                    if any(cells):
+                        yield sheet.title, y, cells
+        finally:
+            wb.close()
+
+
 def _parse_xlsx(path: str) -> str:
-    wb = load_workbook(path, read_only=True, data_only=True)
-    out = []
-    for name in wb.sheetnames[:10]:
-        ws = wb[name]
-        lines = [f"## 工作表：{name}"]
-        for idx, r in enumerate(ws.iter_rows(values_only=True)):
-            if idx >= 200:
-                lines.append("…（后续行省略）")
-                break
-            vals = ["" if c is None else str(c).strip().replace("\n", " ") for c in r]
-            if any(vals):
-                lines.append(" | ".join(vals))
-        if len(lines) > 1:
-            out.append("\n".join(lines))
-    return "\n\n".join(out).strip()
+    title = ""
+    lines = []
+    size = 0
+    for name, _, cells in excel_rows(path):
+        row = "| " + " | ".join(cells) + " |"
+        if title != name:
+            title = name
+            lines.extend([f"## 工作表：{title}", row, "| " + " | ".join("---" for _ in cells) + " |"])
+        else:
+            lines.append(row)
+        size += len(row) + 1
+        if size > MAX_TEXT:
+            break
+    return "\n".join(lines).strip()
 
 
-def parse_file(path: str, filename: str, mime: str) -> tuple[str, str]:
+MAX_TEXT = 240_000
+
+
+def _preview(kind: str, txt: str) -> tuple[str, str]:
+    if len(txt) <= MAX_TEXT:
+        return f"{kind}（{len(txt)} 字）", txt
+    note = f"正文已截断，仅保留前 {MAX_TEXT} 字，请分拆文档"
+    return f"{kind}（{note}）", f"{txt[:MAX_TEXT]}\n【{note}】"
+
+
+def parse_file(path: str, filename: str, mime: str, *, embedded_ocr: bool = True) -> tuple[str, str]:
     """解析任意上传文件，返回 (caption 简短摘要, extracted_text 完整文本)。"""
     ext = Path(filename or path).suffix.lower()
     try:
@@ -152,7 +223,7 @@ def parse_file(path: str, filename: str, mime: str) -> tuple[str, str]:
         if ext == ".doc":
             import shutil
             if zipfile.is_zipfile(path):
-                txt = _parse_docx(path)
+                txt = _parse_docx(path, embedded_ocr=embedded_ocr)
             elif shutil.which("textutil"):
                 result = subprocess.run(["textutil", "-convert", "txt", "-format", "doc",
                                          "-noload", "-stdout", path], timeout=35, check=True,
@@ -163,19 +234,20 @@ def parse_file(path: str, filename: str, mime: str) -> tuple[str, str]:
                 txt = result.stdout.decode("utf-8", errors="replace").strip()
             else:
                 return "请将 DOC 转换为 DOCX 后上传", ""
-            return f"Word文档（{len(txt)} 字）", txt[:60000]
+            return _preview("Word文档", txt)
         if ext == ".docx":
-            txt = _parse_docx(path)
-            return f"Word文档（{len(txt)} 字）", txt[:60000]
+            txt = _parse_docx(path, embedded_ocr=embedded_ocr)
+            return _preview("Word文档", txt)
         if ext == ".pdf":
             txt = _parse_pdf(path)
-            return f"PDF文档（{len(txt)} 字）", txt[:60000]
+            return _preview("PDF文档", txt)
         if ext == ".xlsx":
             txt = _parse_xlsx(path)
-            return f"Excel表格（{len(txt)} 字）", txt[:40000]
+            return _preview("Excel表格", txt)
         if ext == ".csv":
             raw = Path(path).read_bytes().decode("utf-8-sig", errors="replace")
-            rows = [" | ".join(r) for r in list(csv.reader(io.StringIO(raw)))[:200] if any(r)]
+            rows = ["| " + " | ".join(_cell(c) for c in r) + " |"
+                    for r in csv.reader(io.StringIO(raw)) if any(r)]
             txt = "\n".join(rows)
             return f"CSV表格（{len(rows)} 行）", txt[:40000]
         if ext in {".md", ".txt", ".json", ".yaml", ".yml", ".html", ".htm"} or mime.startswith("text/"):
@@ -186,7 +258,7 @@ def parse_file(path: str, filename: str, mime: str) -> tuple[str, str]:
                     break
                 except UnicodeDecodeError:
                     txt = raw.decode("utf-8", errors="replace")
-            return f"文本文档（{len(txt)} 字）", txt[:60000]
+            return _preview("文本文档", txt)
     except Exception as e:  # noqa: BLE001
         log.warning("parse_file failed (%s): %s", filename, e)
         return f"解析异常：{e}", ""

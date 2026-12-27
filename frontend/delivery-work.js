@@ -313,7 +313,12 @@ window.DeliveryWork = {
       if (operation === 'task_finish' && testNotPassed.value) { error.value = '请先完成关联测试计划的全部用例。'; return }
       submitting.value = true
       try {
-        const result = await p.act(payload, project.value, refreshed => {
+        error.value = ''
+        const result = await p.act(payload, project.value, (refreshed,reason) => {
+          if (refreshed && operation === 'story_review' && reason) {
+            error.value = reason
+            return
+          }
           if (refreshed && payload.prd_revisions) {
             error.value = '工作区已刷新，请点「刷新版本」，核对关联文档后再次提交。'
             return
@@ -744,6 +749,11 @@ window.DeliveryWork = {
             <select v-model="form.passed"><option :value="true">通过</option><option :value="false">退回修改</option></select>
           </label>
           <label class="rd-wide">评审意见<textarea v-model.trim="form.note" required rows="3" maxlength="4000" placeholder="请说明结论或需要修改的内容"></textarea></label>
+          <div v-if="op==='story_review' && (!record.review_round_id || reviewAccess || !form.passed)" class="rd-wide rd-context" role="status">
+            <template v-if="!record.review_round_id">本轮未关联 PRD 版本，手填的正文和链接不会同步到 AI 知识库。</template>
+            <template v-else-if="!form.passed">退回修改不会更新 AI 知识库。</template>
+            <template v-else>点击「确认通过」后，本轮锁定的 PRD 正文将同步到团队 AI 知识库，旧版自动归档。新来源默认允许小卡引用，已有来源沿用原授权。已撤回的文档需管理员先恢复授权。</template>
+          </div>
         </template>
 
         <template v-if="op==='version_create'">

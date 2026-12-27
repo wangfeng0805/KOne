@@ -31,10 +31,21 @@ def test_manual(client):
     assert "数字人管理 → 测试 → 我的待办" in md.text
     assert "「系统操作指引」右侧的「提意见」" in md.text
     assert "预览生效预期" in md.text and "仅模拟退款" in md.text
+    assert "批量解析" in md.text and "流程覆盖与回归建议" in md.text
+    for key in ("prd_editor", "archive_purify"):
+        assert "visual_docs" in guide.BY_ID[key]["related"]
+    for key in ("figma", "impact"):
+        assert "flow_review" in guide.BY_ID[key]["related"]
     assert "FIGMA_TOKEN" in md.text and "file_content:read" in md.text
     for source in ("prd_editor", "archive_purify", "sources"):
         assert "figma" in guide.BY_ID[source]["related"]
     assert "关联 PRD 评审版本" in md.text and "打开小卡任务" in md.text
+    assert "评审和委派都不会自动发布" not in md.text
+    assert "产品评审通过后自动同步" in md.text and "旧版归档" in md.text
+    for source in ("rd_review", "rd_delegate", "knowledge", "prd_editor", "prd_files", "feature_prd",
+                   "visual_docs", "product", "archive_purify", "figma"):
+        assert "prd_publish" in guide.BY_ID[source]["related"]
+    assert {"rd_review", "rd_delegate", "prd_editor", "knowledge"} <= set(guide.BY_ID["prd_publish"]["related"])
     delegation = guide.excerpt(guide.BY_ID["rd_delegate"])
     assert "待你决策" not in delegation and "确认范围并分析测试点" not in delegation
     assert delegation.index("生成前测试范围审核") < delegation.index("澄清结果及依据")
@@ -69,6 +80,14 @@ def test_manual(client):
     assert {"rd_request", "rd_story", "rd_task", "rd_qa", "rd_release"} <= set(guide.BY_ID["rd_iteration"]["related"])
     assert "rd_project" in guide.BY_ID["roles"]["related"]
     assert "desk_assistant" in guide.BY_ID["navigation"]["related"]
+    for new, sources in [
+        ("story_desk", ("desk_assistant", "rd_matrix")),
+        ("story_impact", ("story_desk", "rd_review", "scene_models")),
+        ("story_checks", ("story_desk", "rd_qa", "story_impact")),
+        ("risk_followup", ("rd_patrol", "collaboration", "rd_risk")),
+    ]:
+        assert all(new in guide.BY_ID[key]["related"] for key in sources)
+        assert guide.BY_ID[new]["steps"][-1] in md.text
     for entry in ("desk_assistant", "rd_task", "rd_risk"):
         assert "collaboration" in guide.BY_ID[entry]["related"]
     assert {"desk_assistant", "rd_task", "rd_qa", "rd_release"} <= set(guide.BY_ID["collaboration"]["related"])
@@ -99,6 +118,18 @@ def test_chapter_questions(client):
         ("routing", "首页只输入编号为什么还要选择？", "查研发进度"),
         ("desk_assistant", "在首页怎么查需求进展和上线时间？", "目标发布日期"),
         ("desk_assistant", "首页怎么写 PRD？", "新建 PRD"),
+        ("story_desk", "需求全景能用禅道编号查吗？", "本地编号"),
+        ("story_desk", "传统工作台哪些功能是演示？", "查看流程演示"),
+        ("story_desk", "产品 Agent 和测试工作台在哪里看真实需求？", "研发需求与验收"),
+        ("story_desk", "切到测试视角能看到用例详情吗？", "平台测试权限"),
+        ("story_impact", "AI 评审会自动通过产品评审吗？", "不会"),
+        ("story_impact", "PRD 变更后为什么没有文字差异？", "快照"),
+        ("story_impact", "匹配到变更文字的用例一定要重测吗？", "5 条"),
+        ("story_checks", "测试计划都通过了为什么还有缺少证据？", "候选证据"),
+        ("story_checks", "复核待办能让管理员代答吗？", "本人"),
+        ("risk_followup", "为什么已决策的风险还没解除？", "已执行"),
+        ("risk_followup", "巡检风险解除后会自动发版吗？", "发版人"),
+        ("risk_followup", "为什么把需求移出版本后还显示待核实？", "移出版本"),
         ("desk_assistant", "首页发版风险里的近一周怎么算？", "北京时间"),
         ("desk_assistant", "怎么从首页组织用例评审？", "发起在线评审"),
         ("desk_assistant", "首页查与我相关的 Bug 包括哪些？", "修复人"),
@@ -174,6 +205,28 @@ def test_chapter_questions(client):
         ("rd_review", "一次评审能关联几篇 PRD？", "10 篇"),
         ("rd_review", "在哪里看历次评审的技术设计？", "历次评审"),
         ("rd_review", "没有权限看评审资料怎么办？", "退回"),
+        ("prd_publish", "PRD 评审通过后会自动同步到 AI 知识库吗？", "产品评审"),
+        ("prd_publish", "评审中又保存了新版 PRD，小卡会用哪一版？", "第 8 版"),
+        ("prd_publish", "旧版 PRD 归档后在哪里查看？", "历次评审"),
+        ("prd_publish", "产品评审同步失败了怎么办？", "重试"),
+        ("prd_publish", "已经发布过新版，还能通过旧版的产品评审吗？", "退回"),
+        ("prd_publish", "技术评审退回会撤销已同步的 PRD 吗？", "不会撤销"),
+        ("prd_publish", "怎么确认哪一版 PRD 正在生效？", "AI 知识库生效中"),
+        ("prd_publish", "如何避免小卡引用过期的业务规则？", "其他"),
+        ("prd_publish", "如何避免小卡引用过期的业务规则？", "只引用"),
+        ("prd_publish", "为什么已评审的 PRD 不能手动同步？", "手动同步"),
+        ("prd_publish", "以前通过评审的 PRD 会补发到知识库吗？", "不会补发"),
+        ("prd_publish", "已撤回的 PRD 怎样恢复评审版授权？", "确认恢复授权"),
+        ("prd_publish", "如何恢复已归档的 PRD 旧版规则？", "恢复至编辑区"),
+        ("archive_purify", "归档编辑为 PRD 后，小卡还会引用归档原文吗？", "撤回"),
+        ("archive_purify", "PRD 评审后找不到原归档，怎样回查？", "显示已废弃文档"),
+        ("prd_publish", "评审提示同一知识来源关联多篇文档怎么办？", "管理员"),
+        ("prd_publish", "PRD 智能评审会自动发布到 AI 知识库吗？", "确认通过"),
+        ("figma", "怎么让其他模块引用 PRD 中的 Figma 画框？", "重新送审"),
+        ("product", "为什么 PRD 评审通过了，产品助手还是搜不到？", "不会自动"),
+        ("rd_story", "只填 PRD 链接还能提交产品评审吗？", "不会同步"),
+        ("rd_delegate", "委派小卡会再次发布 PRD 吗？", "不会再次发布"),
+        ("knowledge", "小卡检索知识库时还会引用已归档的 PRD 旧版吗？", "旧版"),
         ("rd_delegate", "如何从研发需求直接委派小卡？", "委派小卡分析测试点并生成覆盖矩阵"),
         ("rd_delegate", "为什么不能从研发需求委派小卡？", "平台测试权限"),
         ("rd_delegate", "重复委派同一轮评审会新建任务吗？", "原任务"),
@@ -317,6 +370,10 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
     queries = [
         ("如何查看常见问题？", "guide"),
         ("如何开启跨角色协作？", "collaboration"),
+        ("在工作台怎么打开需求全景？", "story_desk"),
+        ("如何查看 PRD 变更影响？", "story_impact"),
+        ("如何处理我的复核待办？", "story_checks"),
+        ("怎么查看巡检的执行与复核？", "risk_followup"),
         ("协作任务如何提交结果？", "collaboration"),
         ("逾期任务怎么自动催办？", "collaboration"),
         ("研发管理里怎么新建产品？", "rd_product"),
@@ -414,6 +471,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("需求评审超期怎么办？", "rd_request"),
         ("怎么把一条用户需求拆分成多个研发需求？", "rd_story"),
         ("如何关联 PRD 评审版本和 Figma 设计稿？", "rd_review"),
+        ("产品评审后 PRD 怎么自动同步到 AI 知识库？", "prd_publish"),
         ("研发需求怎么一键分析测试点并生成测试覆盖矩阵？", "rd_delegate"),
         ("技术评审退回后怎么办？", "rd_story"),
         ("怎么在产品计划总览查看承诺交付日期？", "rd_iteration"),
@@ -610,6 +668,8 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("产品如何新建 PRD 文件？", "prd_files"),
         ("现行 PRD 怎么粘贴截图和插入表格？", "prd_editor"),
         ("如何把 Figma 链接插入 PRD？", "figma"),
+        ("PRD 大图怎么解析？", "visual_docs"),
+        ("怎么查看跨模块回归建议？", "flow_review"),
         ("知识中心怎么导入 Figma？", "figma"),
         ("无编号导入会覆盖定制预期吗？", "case_import"),
         ("导入换文件后为什么要重新预览？", "case_import"),
@@ -706,6 +766,13 @@ def test_guide_current_paths_and_discovery():
     ("跨项目研发大盘怎么查逾期？", "rd_dashboard", "有逾期"),
     ("在哪看版本发布风险评估？", "rd_risk", "迭代 Bug"),
     ("怎么处理巡检待办？", "rd_patrol", "我的待办"),
+    ("本地需求上下文在哪里看？", "story_desk", "交付进度"),
+    ("如何对比评审版和现行 PRD？", "story_impact", "评审版本"),
+    ("怎么做 PRD 智能评审？", "story_impact", "不调用模型"),
+    ("如何逐条核对验收依据？", "story_checks", "缺少证据"),
+    ("变更后怎么发起协同复核？", "story_checks", "500 字"),
+    ("巡检决策后怎么关联协作？", "risk_followup", "预览协作"),
+    ("生产 Bug 已验证就能解除风险吗？", "risk_followup", "线上验证"),
     ("传统风格在哪里看巡检待办？", "rd_patrol", "工作台 → 我的待办"),
     ("为什么巡检问题没有进入我的待办？", "rd_patrol", "指定责任人"),
     ("小卡巡检会自动发版吗？", "rd_patrol", "不会代替"),
@@ -805,7 +872,15 @@ def test_guide_current_paths_and_discovery():
     ("怎么在 PRD 里粘贴截图？", "prd_editor", "关键规则"),
     ("如何用 Markdown 编辑 PRD？", "prd_editor", "预览"),
     ("Mermaid 流程图无法预览怎么办？", "prd_editor", "flowchart"),
-    ("现行 PRD 图片大小限制", "prd_editor", "5 MB"),
+    ("现行 PRD 图片大小限制", "prd_editor", "32 MB"),
+    ("如何解析 PRD 长图？", "visual_docs", "开始解析"),
+    ("怎么批量解析历史文档图片？", "visual_docs", "200"),
+    ("能跨页勾选批量解析吗，和送入 AI 对比的篇数一样吗？", "visual_docs", "1 至 5 篇"),
+    ("如何修正图片连线或撤回确认？", "visual_docs", "撤回确认"),
+    ("怎样把回归建议加入待确认？", "flow_review", "保存并重新匹配"),
+    ("怎么让其他模块引用 PRD 中的 Figma 画框？", "figma", "重新同步"),
+    ("怎么核对 Figma 影响范围？", "flow_review", "组件"),
+    ("分支覆盖率在哪里看？", "flow_review", "待确认"),
     ("PRD 图片过期怎么办？", "prd_editor", "重新上传"),
     ("现行 PRD 版本冲突怎么办？", "prd_editor", "复制"),
     ("怎么在 PRD 里插入表格？", "prd_editor", "工具栏"),
@@ -821,6 +896,19 @@ def test_guide_current_paths_and_discovery():
     ("Figma 返回 429 怎么办？", "figma", "限流"),
     ("Figma 没有权限怎么办？", "figma", "服务账号"),
     ("怎么在研发需求里关联多个 PRD 版本？", "rd_review", "10 篇"),
+    ("PRD 评审通过后自动入库吗？", "prd_publish", "本轮"),
+    ("PRD 评审后会自动同步到 AI 知识库吗？", "prd_publish", "产品评审"),
+    ("PRD 通过评审后会自动归档旧版本吗？", "prd_publish", "旧版归档"),
+    ("小卡还能检索旧版 PRD 吗？", "prd_publish", "当前"),
+    ("PRD 评审版授权在哪里恢复？", "prd_publish", "确认恢复授权"),
+    ("产品评审通过后会自动同步到 AI 知识库吗？", "prd_publish", "确认通过"),
+    ("PRD 产品评审通过后同步的是哪个版本？", "prd_publish", "第 8 版"),
+    ("小卡还会引用旧版本的 PRD 吗？", "prd_publish", "AI 知识库已归档"),
+    ("为什么不能手动同步已评审的 PRD？", "prd_publish", "重新"),
+    ("如何恢复评审版授权？", "prd_publish", "确认恢复授权"),
+    ("小卡还会引用旧版 PRD 吗？", "prd_publish", "版本历史"),
+    ("技术评审通过会同步 PRD 到知识库吗？", "prd_publish", "技术评审"),
+    ("PRD 同步到 AI 知识库失败怎么重试？", "prd_publish", "重试"),
     ("怎么把技术设计和 PRD 评审版本关联起来？", "rd_review", "技术评审"),
     ("评审资料里的 Figma 会自动更新吗？", "rd_review", "快照"),
     ("研发需求怎么委派小卡？", "rd_delegate", "打开小卡任务"),
@@ -863,6 +951,9 @@ def test_no_confident_answer_for_unknown_or_task_specific_questions():
               "帮我把 Figma 改成深色主题", "禅道 #1234 里的 Figma 为什么读取失败？",
               "帮我通过研发需求 #23 的技术评审", "替我把 SR #9 委派给小卡",
               "研发需求 #205 这轮评审用的是哪一版 PRD？",
+              "需求 #36 的验收依据还有什么缺口？", "请替我回复 #8 的复核待办",
+              "版本 V8.4 的巡检风险解除了吗？", "现在对我的 PRD 做 AI 评审并确认通过",
+              "研发需求 #205 的 PRD 是否已经同步到 AI 知识库？",
               "需求 #123 的协作任务交给谁了？", "帮我催办版本 V3.2 的研发任务",
               "按策略预选后如何自动发布到生产环境？"):
         assert guide.direct_match(q) is None
@@ -888,6 +979,20 @@ def test_screenshot_context_with_expanded_handbook(client, monkeypatch):
         assert payload["question"] == question and payload["current_chapter"] == "work_counts"
         assert guide.BY_ID["work_counts"]["steps"][-1] in payload["manual"]["work_counts"]
         assert guide.BY_ID["trace"]["title"] in payload["manual"]["trace"]
+
+    publication = guide.BY_ID["prd_publish"]
+    question = "这次评审为什么不能同步到 AI 知识库？".ljust(2000, "。")
+    response = client.post("/api/guide/ask", data={"article_id": "prd_publish", "question": question},
+                           files=screenshot(), headers={"X-AI-Mode": "hybrid"})
+    assert response.json()["route"] == "model"
+    assert sent[-1]["question"] == question
+    assert all(step in sent[-1]["manual"]["prd_publish"] for step in publication["steps"])
+
+    for key in ("story_desk", "story_impact", "story_checks", "risk_followup"):
+        response = client.post("/api/guide/ask", data={"article_id": key, "question": question},
+                               files=screenshot(), headers={"X-AI-Mode": "hybrid"})
+        assert response.json()["route"] == "model" and sent[-1]["question"] == question
+        assert all(step in sent[-1]["manual"][key] for step in guide.BY_ID[key]["steps"])
 
 
 @pytest.mark.parametrize("question, key, label", [

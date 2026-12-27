@@ -171,6 +171,7 @@ const workbenchApp = createApp({
   components: {
     ModelModePicker,
     OperationGuide: window.OperationGuide,
+    StoryDeskCenter: window.StoryDesk.Center,
     DeskPanel: window.WorkspaceAssistant.DeskPanel,
     CollaborationCenter: window.WorkspaceCollaboration.Center,
     DeliveryHub: window.DeliveryHub,
@@ -1452,9 +1453,24 @@ const workbenchApp = createApp({
         { role: 'user', text: recovery ? '继续生成剩余测试点' : '继续上次分析', cards: [] });
     }
 
+    async function openSharedPrd() {
+      const qs = new URLSearchParams(window.location.search);
+      const prdId = Number(qs.get('prd'));
+      if (!prdId || !Number.isInteger(prdId) || prdId <= 0) return;
+      const lib = Number(qs.get('lib'));
+      if (lib && Number.isInteger(lib) && lib > 0) libraryId.value = lib;
+      inHub.value = false;
+      area.value = 'knowledge';
+      workspace.value = 'knowledge';
+      featureState.id = prdId;
+    }
+
     async function init() {
       inHub.value = !!user.value.agents && (uiStyle.value==='ai' || user.value.role==='admin' || !canQA.value || Object.keys(user.value.agents).length>1);
-      if(!canQA.value) return;
+      if(!canQA.value) {
+        await openSharedPrd();
+        return;
+      }
       meta.value = await api('/api/meta');
       const libs = await api('/api/libraries');
       libraryId.value = libs[0]?.id || 1;
@@ -1463,6 +1479,7 @@ const workbenchApp = createApp({
       await refreshTotalAll();
       loadGovBanner();
       await openGuideImpact();
+      await openSharedPrd();
     }
 
     async function openGuideImpact() {
@@ -2561,7 +2578,7 @@ const workbenchApp = createApp({
       return card.items.map((row)=>{
         const {id,split_from,point,business_object,precondition,operation,expected,clarification,exclusion,gap,selected,
                               case_ids,evidence_ids,action}=row;
-        return {confirm_new:!!needsNewConfirmation(row),id,split_from,point,business_object,precondition,operation,expected,
+        return {regression_pick:row._regressionPick,confirm_new:!!needsNewConfirmation(row),id,split_from,point,business_object,precondition,operation,expected,
                                 clarification,exclusion,gap,selected:!!selected && !exclusion,case_ids,evidence_ids,action};
       });
     }
@@ -3431,6 +3448,8 @@ const workbenchApp = createApp({
       user,page:deskPage,home:aiHome,api,libraryId,parse:parseTestSource,
       handoff:handoffHome,openView:openAssistantView,goHome
     });
+    Vue.provide('openRiskCollaboration',flow=>desk.collab.show(flow));
+    Vue.provide('storyDesk',desk.story);
     watch(()=>reviewsViewRef.value?.activeReview?.id,id=>{
       if(deskPage.value==='review') desk.changeScope({kind:'review',id});
     });
@@ -3554,4 +3573,5 @@ workbenchApp.config.globalProperties.$enter = (event, action) => {
 };
 workbenchApp.config.errorHandler = error => { window.reportVueError?.(error); console.error(error); };
 workbenchApp.directive('ghost',window.AssistMemory.ghost);
+workbenchApp.component('visual-reading',window.VisualReview);
 workbenchApp.mount('#app');

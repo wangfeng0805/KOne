@@ -14,11 +14,13 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .api import archive, case_reviews, deletions, features, platform, enterprise, bugs, operations, knowledge, auth, cases, catalog, chat, test_plans, zentao
-from .api import collaboration, workspace_assistant, home_documents, home_shelf, delivery, delivery_delegate, export_templates, delegation, support, guide, traces, runtime_logs, memory
+from .api import story_impact, collaboration, workspace_assistant, home_documents, home_shelf, delivery, delivery_delegate, export_templates, delegation, support, guide, traces, runtime_logs, memory
 from .ai_platform import dispatch, model_settings, tracing, gateway
 from .api.model_settings import router as model_router
 from .ai_platform.model_mode import MODES, use_mode
-from .config import settings
+from .api import reading
+from .services import visual_review
+from .config import settings, running_tests
 from .db import Base, SessionLocal, engine, ensure_schema
 from .models import Library
 from .services.auth import ensure_admin
@@ -73,9 +75,13 @@ async def lifespan(_: FastAPI):
     cleanup = asyncio.create_task(_trace_cleanup())
     inspection = asyncio.create_task(delivery_patrol.schedule())
     handoffs = asyncio.create_task(team_work.schedule())
+    readings = None if running_tests() else asyncio.create_task(visual_review.schedule())
     try:
         yield
     finally:
+        if readings:
+            readings.cancel()
+            await asyncio.gather(readings, return_exceptions=True)
         cleanup.cancel()
         inspection.cancel()
         handoffs.cancel()
@@ -97,6 +103,7 @@ async def collect_model_calls(request: HTTPConnection):
 
 
 app = FastAPI(dependencies=[Depends(collect_model_calls)], title="KASI ONE · AI NATIVE WORKSPACE", version="1.2.0", lifespan=lifespan)
+app.include_router(reading.router)
 for r in (deletions.router, platform.router, enterprise.router, archive.router, features.router, test_plans.router, case_reviews.router, bugs.router, operations.router, auth.router, catalog.router, knowledge.router, cases.router, chat.router, zentao.router):
     app.include_router(r)
 app.include_router(export_templates.router)
@@ -107,6 +114,7 @@ app.include_router(guide.router)
 app.include_router(home_documents.router)
 app.include_router(home_shelf.router)
 app.include_router(workspace_assistant.router)
+app.include_router(story_impact.router)
 app.include_router(collaboration.router)
 app.include_router(delivery.router)
 app.include_router(delivery_delegate.router)

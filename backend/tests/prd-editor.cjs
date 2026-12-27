@@ -13,7 +13,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
   try {
     const page = await browser.newPage({ viewport:{width:1440,height:960} });
     page.setDefaultTimeout(5000);
-    const errors = [], writes = [];
+    const errors = [], writes = [], authorizations = [];
     let pm = false, file;
     const header = {id:'header-202701',name:'202701抬头样式',builtin:true,
       body:'# 次卡退款\n\n| 文档信息 | | | |\n|---|---|---|---|\n| 产品名称： | 会员卡 | 文档版本号： | 1.0 |\n| 产品负责： | 产品甲 | 文档创建日期： | 2027-01-01 |\n| 产品评审通过日期： | | 技术评审通过日期： | |\n| 禅道迭代链接 | | | |\n| 设计链接 | | | |\n| 参考交互链接 | | | |\n\n| 修订信息 | | | | |\n|---|---|---|---|---|\n| 版本编号 | 时间 | 修改者 | 修订内容 | 备注 |\n| 1.0 | 2027-01-01 | 产品甲 | 文档创建 | |\n| | | | | |\n| | | | | |'};
@@ -69,8 +69,17 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
         if(req.headers().authorization!=='Bearer fixture')errors.push('unprotected read');
         return route.fulfill({contentType:'image/png',body:png});
       }
-      if(p===base+'/501/revisions')return ok({items:[{id:1,created_at:time,actor:'test',chars:5}]});
-      if(p===base+'/501/revisions/1')return ok({current_prd:'## 旧版正文'});
+      if(p===base+'/501/revisions')return ok({items:[
+        {id:7,created_at:time,actor:'test',chars:6,publication_status:'current'},
+        {id:1,created_at:time,actor:'test',chars:5,publication_status:'archived'}
+      ]});
+      if(p===base+'/501/revisions/7')return ok({id:7,current_prd:'## 评审版正文',created_at:time,actor:'test'});
+      if(p===base+'/501/revisions/1')return ok({id:1,current_prd:'## 旧版正文',created_at:time,actor:'test'});
+      if(p===base+'/501/promote'){
+        authorizations.push(req.postDataJSON());
+        doc.review_publication.status='current';
+        return ok({feature:doc,source:doc.promoted_source});
+      }
       if(p.endsWith('/engagement'))return ok({likes_count:0,liked:false,likers:[],comments:[]});
       if(p.endsWith('/like'))return ok({likes_count:1,liked:true,likers:['admin']});
       if(p.endsWith('/comments') && req.method()==='POST')return ok({id:99,actor:'admin',actor_name:'管理员',content:req.postDataJSON().content,images:[],created_at:time});
@@ -136,16 +145,22 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     const saved=writes[0].current_prd;
     assert.equal(writes[0].expected_updated_at,time);
     assert(saved.includes('## 验收条件') && saved.includes(img) && saved.includes("![转赠入口]") && !/blob:|token=/.test(saved));
+    // The approved PRD version differs from both the working copy and the search index revision.
+    doc.review_publication={status:'current',revision_id:7,published_at:time};
+    doc.promoted_source={id:10,revision:22,folder:'会员卡',content_current:false,parts:1};
     await open();
+    assert.match(await page.locator('.fw-title-row').innerText(),/AI 知识库生效中 · R7/);
+    assert.doesNotMatch(await page.locator('.fw-head').innerText(),/R22|重新同步|待更新/);
+    assert.match(await page.locator('.fw-head').innerText(),/保存草稿不影响已发布版本/);
     await body.locator('img[src^="blob:"]').waitFor();
     assert.equal(await body.locator('table').count(),2);
     await button('Markdown').click();
     await source.fill(original+'\n\n~~~mermaid\nflowchart LR\n A[提交] --> B[审核]\n~~~\n\n![外部图片](https://external.invalid/a.png)\n\n<img src=x onerror=alert(1)>');
     await button('预览').click();
     await body.locator('img[alt="流程图"]').waitFor();
-    // Exercise Feishu-style whiteboard (floating rail, 8 preset templates, theme switcher)
+    // Exercise Feishu-style whiteboard (dblclick diagram image, floating rail, 8 preset templates, theme switcher)
     await button('编辑').click();
-    await body.getByRole('button',{name:'可视化编辑（拖拉拽）'}).click();
+    await body.locator('.pd-diagram').first().dblclick();
     const dg = page.getByRole('dialog',{name:'可视化画板（支持拖拉拽）'});
     await dg.waitFor();
     assert.equal(await dg.locator('.dg-node').count(), 2);
@@ -177,6 +192,16 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     await page.locator('.pd-ai-panel').getByText('补充并发锁异常边界').waitFor();
     await page.locator('.pd-ai-panel').getByRole('button',{name:'关闭小卡'}).click();
     await button('版本历史').click();
+    const history=page.locator('.pd-history');
+    await history.getByRole('button',{name:/R7.*AI 知识库生效中/}).waitFor();
+    await page.setViewportSize({width:320,height:568});
+    assert.ok(await history.locator('.pd-hist-tabs').evaluate(el=>el.clientHeight<40));
+    await history.getByRole('button',{name:/R1.*AI 知识库已归档/}).click();
+    await page.locator('.pd-hist-preview h2').getByText('旧版正文').waitFor();
+    assert.match(await history.locator('.pd-hist-topbar').innerText(),/历史版本 R1/);
+    assert.ok(await history.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await page.setViewportSize({width:1440,height:960});
+    await page.locator('.pd-hist-tabs').getByRole('button',{name:'差异对比'}).click();
     await page.getByText('## 旧版正文',{exact:false}).first().waitFor();
     await button('恢复至编辑区').click();
     await page.getByRole('button',{name:'确认恢复'}).click();
@@ -192,6 +217,27 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     await page.setViewportSize({width:390,height:800});
     assert(await page.locator('.prd-editor').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     await page.keyboard.press('Escape');
+    await page.setViewportSize({width:1440,height:960});
+    for(const [status,label] of [['restricted','仅限人工查阅'],['revoked','AI 知识库已撤回']]) {
+      doc.review_publication.status=status;
+      await open();
+      await page.locator('.fw-title-row').getByText(label,{exact:false}).waitFor();
+      assert.equal(await button('重新同步 AI 知识库').count(),0);
+      await button('恢复评审版授权').click();
+      const auth=page.getByRole('dialog',{name:'恢复评审版授权'});
+      assert.match(await auth.innerText(),/R7.*草稿/);
+      const confirm=auth.getByRole('button',{name:'确认恢复授权'});
+      assert.ok(await confirm.isDisabled());
+      await auth.getByText('确认恢复团队共享并允许小卡引用该评审版').click();
+      if(status==='revoked')await auth.getByText('同时允许产品知识助手引用').click();
+      await confirm.click();
+      await auth.waitFor({state:'hidden'});
+      assert.equal(authorizations.at(-1).allow_ai,true);
+      assert.equal(authorizations.at(-1).allow_product,status==='revoked');
+      assert.ok(!('current_prd' in authorizations.at(-1)));
+      assert.match(await page.locator('.fw-title-row').innerText(),/AI 知识库生效中 · R7/);
+    }
+    assert.equal(authorizations.length,2);
     for (const productOnly of [false, true]) {
       pm = productOnly;
       file = null;
@@ -280,8 +326,13 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
       await dialog.getByText('次卡',{exact:true}).waitFor();
       await dialog.getByRole('button',{name:'取消'}).click();
       await button('← 返回文档列表').click();
+      if(pm)file.review_publication={status:'revoked',revision_id:31,published_at:time};
       await page.locator('.prd-file-list').getByText('次卡退款').click();
       await body.getByText('退款规则').waitFor();
+      if(pm) {
+        assert.match(await page.locator('.fw-head').innerText(),/AI 知识库已撤回 · R31/);
+        assert.equal(await button('恢复评审版授权').count(),0);
+      }
     }
     pm=false;
     await page.goto(origin);

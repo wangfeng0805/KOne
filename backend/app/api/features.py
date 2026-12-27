@@ -280,9 +280,9 @@ def import_figma(feature_id: int, body: FigmaImport, library_id: int = Query(1, 
 
 
 @router.post("/{feature_id}/images", status_code=201)
-def upload_image(feature_id: int, file: UploadFile, library_id: int = Query(1, ge=1),
+def upload_image(feature_id: int, file: UploadFile, library_id: int = Query(1, ge=1), diagram: bool = False,
                  db: Session = Depends(get_db), user: User = Depends(document_user)):
-    return feature_prd.upload(db, library_id, feature_id, user.username, file)
+    return feature_prd.upload(db, library_id, feature_id, user.username, file, diagram=diagram)
 
 
 @router.get("/{feature_id}/images/{image_id}")

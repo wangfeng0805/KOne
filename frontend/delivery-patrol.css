@@ -27,3 +27,8 @@
  .rd-inspect .rd-bar>div{flex:1 1 140px}
  .rd-inspect .rd-bar small{font-size:12px}
 }
+.rd-inspect .rdi-steps{background:#f4f8fb;padding:10px 14px;border-radius:8px;margin:10px 0}
+.rd-inspect .rdi-steps b,.rd-inspect .rdi-followup summary{font-size:13px}
+.rd-inspect .rdi-followup summary{display:list-item;margin-bottom:8px}
+.rdi-followup .rdi-log{font-size:13px;line-height:1.7;padding:8px 0}
+.rdi-dialog .rdi-log{overflow-wrap:anywhere;line-height:1.65}

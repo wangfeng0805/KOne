@@ -221,7 +221,7 @@ window.ArchiveKnowledge = {
         .filter(Boolean).length
     );
 
-    // Multi-select up to 5 docs for manual AI understanding / comparison
+    // Up to 50 for batch reading, 5 for summarization and comparison.
     const selectedMap = reactive({});
     const selectedDocs = computed(() => Object.values(selectedMap));
     const selectedIds = computed(() => selectedDocs.value.map(d => d.id));
@@ -232,8 +232,9 @@ window.ArchiveKnowledge = {
         delete selectedMap[doc.id];
         return;
       }
-      if (selectedIds.value.length >= 5) {
-        ElMessage.warning('单次最多勾选 5 篇文档送入 AI 对比分析');
+      if (doc.retired_by_prd) return;
+      if (selectedIds.value.length >= 50) {
+        ElMessage.warning('单次批量解析最多勾选 50 篇文档');
         return;
       }
       selectedMap[doc.id] = {
@@ -253,7 +254,6 @@ window.ArchiveKnowledge = {
     const detailLoading = ref(false);
     const detail = ref(null);
     const bodyViewMode = ref('rich');
-    const parsingImages = ref(false);
     const savingStatus = ref(false);
     const statusForm = reactive({
       status: 'unverified',
@@ -393,6 +393,7 @@ window.ArchiveKnowledge = {
         const data = await props.api(`${base}/search`, { method: 'POST', json: payload });
         if (seq !== reqSeq) return;
         items.value = data.items || [];
+        for (const doc of items.value) if (doc.retired_by_prd) delete selectedMap[doc.id];
         total.value = data.total || 0;
         if (data.status_counts) {
           Object.assign(scopeCounts, { ready: true, ...data.status_counts });
@@ -454,6 +455,12 @@ window.ArchiveKnowledge = {
       try {
         const data = await props.api(`${base}/${id}?library_id=${props.libraryId}`);
         detail.value = data;
+        if (data.retired_by_prd) {
+          delete selectedMap[id];
+          const card = items.value.find(row => row.id === id);
+          if (card) Object.assign(card, { retired_by_prd: true, status: data.status,
+            deprecation_note: data.deprecation_note, promoted_source_id: null });
+        }
         Object.assign(statusForm, {
           status: data.status,
           deprecation_note: data.deprecation_note || '',
@@ -468,23 +475,6 @@ window.ArchiveKnowledge = {
         detailOpen.value = false;
       } finally {
         detailLoading.value = false;
-      }
-    }
-
-    async function parseImages() {
-      if (!detail.value) return;
-      parsingImages.value = true;
-      try {
-        const updated = await props.api(`${base}/${detail.value.id}/parse-images`, {
-          method: 'POST',
-          json: { library_id: props.libraryId, limit: 6 },
-        });
-        detail.value = updated;
-        ElMessage.success('图片与流程图视觉解析已保存，后续喂 AI 与进入 AI 知识库将自动附带');
-      } catch (e) {
-        ElMessage.error(e.message || '视觉解析失败');
-      } finally {
-        parsingImages.value = false;
       }
     }
 
@@ -782,6 +772,7 @@ window.ArchiveKnowledge = {
         const res = await props.api(`${base}/upload-file`, { method: 'POST', body: fd });
         if (!saveDestination()) return;
         ElMessage.success(`已上传《${res.title}》（${res.char_count} 字）` + (res.kb_synced ? ' 并进入 AI 知识库' : ''));
+        if (res.reading) ElMessage.info('请在文档的「图文与影响」中核对配图，再同步到 AI 知识库');
         if (res.kb_synced) emit('promoted', null);
         emit('feature-bound', res.doc_id);
         createOpen.value = false;
@@ -836,7 +827,7 @@ window.ArchiveKnowledge = {
     }
 
     function openAiAnalyze(mode) {
-      if (!selectedIds.value.length) {
+      if (!selectedIds.value.length || selectedIds.value.length > 5) {
         ElMessage.warning('请先勾选 1 至 5 篇文档');
         return;
       }
@@ -921,8 +912,8 @@ window.ArchiveKnowledge = {
       statusMeta, sourceLabels, sortOptions, stats, viewCounts, docModules, filters, productGroups, moduleOptions, onProductFilterChange, items, total, page, size, loading, error,
       showFilters, activeFilterCount,
       selectedDocs, selectedIds, isSelected, toggleSelect, clearSelected,
-      detailOpen, detailLoading, detail, bodyViewMode, parsingImages, existingLocalImageCount, renderedDetailBody, savingStatus, statusForm, statusModuleOptions, onStatusProductChange, jumpScope,
-      bindFeatOpen, bindFeatDoc, featureChoices, chosenFeatureId, bindingFeat, openBindFeature, submitBindFeature, parseImages,
+      detailOpen, detailLoading, detail, bodyViewMode, existingLocalImageCount, renderedDetailBody, savingStatus, statusForm, statusModuleOptions, onStatusProductChange, jumpScope,
+      bindFeatOpen, bindFeatDoc, featureChoices, chosenFeatureId, bindingFeat, openBindFeature, submitBindFeature,
       promoteOpen, promoting, promoteTarget, promoteForm,
       createOpen, createTab, creating, linkForm, linkResults, linkModuleOptions, onLinkProductChange, uploadFileObj, onPickUploadFile, createForm,
       aiOpen, aiLoading, aiMode, aiQuestion, aiResult, aiError,
@@ -1010,16 +1001,17 @@ window.ArchiveKnowledge = {
 
       <div v-if="selectedDocs.length" class="ak-pickbar" role="region" aria-label="已勾选喂 AI 的文档">
         <div class="ak-pick-list">
-          <strong>已勾选 {{ selectedDocs.length }} / 5 篇：</strong>
+          <strong>已勾选 {{ selectedDocs.length }} / 50 篇 · AI 对比和提问限 5 篇</strong>
           <el-tag v-for="d in selectedDocs" :key="d.id" closable size="small" @close="toggleSelect(d)">
             {{ d.title.slice(0, 26) }}{{ d.title.length > 26 ? '…' : '' }} · {{ fmtTime(d.doc_updated_at).slice(0, 10) }}
           </el-tag>
         </div>
         <div class="ak-pick-actions">
-          <el-button type="primary" size="small" @click="openAiAnalyze(selectedDocs.length > 1 ? 'compare' : 'summarize')">
+          <visual-reading :api="api" :library="libraryId" :ids="selectedIds"></visual-reading>
+          <el-button :disabled="selectedIds.length>5" type="primary" size="small" @click="openAiAnalyze(selectedDocs.length > 1 ? 'compare' : 'summarize')">
             {{ selectedDocs.length > 1 ? '送入 AI 对比版本差异' : '送入 AI 总结规则' }}
           </el-button>
-          <el-button size="small" @click="openAiAnalyze('qa')">围绕所选提问</el-button>
+          <el-button :disabled="selectedIds.length>5" size="small" @click="openAiAnalyze('qa')">围绕所选提问</el-button>
           <el-button size="small" link @click="clearSelected">清空</el-button>
         </div>
       </div>
@@ -1035,8 +1027,9 @@ window.ArchiveKnowledge = {
         </el-empty>
         <article v-for="doc in items" :key="doc.id" class="ak-card" :class="{'is-selected': isSelected(doc.id), 'is-dep': doc.status==='deprecated'}">
           <div class="ak-card-top">
-            <el-checkbox :model-value="isSelected(doc.id)" @change="toggleSelect(doc)" :aria-label="'勾选 ' + doc.title"/>
+            <el-checkbox :model-value="isSelected(doc.id)" :disabled="doc.retired_by_prd" @change="toggleSelect(doc)" :aria-label="'勾选 ' + doc.title"/>
             <el-tag size="small" :type="statusMeta[doc.status]?.tag || 'info'">{{ statusMeta[doc.status]?.label || doc.status }}</el-tag>
+            <span v-if="doc.retired_by_prd" class="ek-muted">已由评审版 PRD 取代</span>
             <el-tag v-if="doc.suspect_deprecated && doc.status==='unverified'" size="small" type="warning" effect="plain">关联需求已取消 · 疑似废弃</el-tag>
             <el-tag v-if="doc.promoted_source_id" size="small" type="success" effect="plain">已进入AI知识库</el-tag>
             <button type="button" class="ak-doc-title" @click="openDetail(doc)">{{ doc.title }}</button>
@@ -1070,7 +1063,8 @@ window.ArchiveKnowledge = {
           </div>
           <div class="ak-card-ops">
             <el-button link size="small" type="primary" @click="openDetail(doc)">{{doc.status==='unverified'?'去核验':'查看全文'}}</el-button>
-            <el-dropdown trigger="click">
+            <el-button v-if="doc.retired_by_prd" link size="small" @click="$emit('edit-prd',doc)">编辑为 PRD</el-button>
+            <el-dropdown v-else trigger="click">
               <el-button link size="small">更多</el-button>
               <template #dropdown>
                 <el-dropdown-menu>
@@ -1113,7 +1107,11 @@ window.ArchiveKnowledge = {
               已进入 AI 知识库 · <b>#{{ detail.promoted_source.id }}</b>（{{ detail.promoted_source.folder }} · R{{ detail.promoted_source.revision }} · {{ detail.promoted_source.allow_ai ? '小卡可自动查证' : '仅供人工查阅' }}）
             </div>
 
-            <section class="ak-purify-box">
+            <div v-if="detail.retired_by_prd" class="ak-note-callout">
+              <strong>已由评审版 PRD 取代。</strong>原文仅供查阅。如需更新，请打开对应的 PRD 重新送审。
+              <div v-if="detail.deprecation_note">{{ detail.deprecation_note }}</div>
+            </div>
+            <section v-else class="ak-purify-box">
               <h3>纯化标定与产品/模块归属</h3>
               <div class="ak-purify-grid">
                 <el-radio-group v-model="statusForm.status">
@@ -1158,6 +1156,7 @@ window.ArchiveKnowledge = {
             <section class="ak-detail-body">
               <div class="fw-editor-bar">
                 <h3>文档正文（{{ detail.char_count }} 字）</h3>
+                <visual-reading v-if="!detail.retired_by_prd" :api="api" :library="libraryId" :archive="detail.id" @reviewed="openDetail(detail)"></visual-reading>
                 <el-button size="small" type="primary" plain title="打开可编辑的 PRD 副本，保留归档原文"
                   @click="detailOpen=false; $emit('edit-prd',detail)">编辑为 PRD</el-button>
                 <el-radio-group v-model="bodyViewMode" size="small">
@@ -1167,12 +1166,10 @@ window.ArchiveKnowledge = {
               </div>
               <div v-if="existingLocalImageCount" class="ak-img-bar">
                 <span>本文含 <b>{{ existingLocalImageCount }}</b> 张本地内嵌图片（流程图 / 原型图），图文预览已就地渲染。</span>
-                <el-button size="small" type="primary" plain :loading="parsingImages" @click="parseImages">
-                  {{ detail.image_notes ? '重新视觉解析图片与流程图' : '视觉解析图片与流程图（转文字入AI）' }}
-                </el-button>
+                <span v-if="!detail.retired_by_prd">视觉解析图片与流程图请打开「图文与影响」，核对后确认。</span>
               </div>
               <details v-if="detail.image_notes" open class="ak-img-notes">
-                <summary><strong>图片与流程图解析补充</strong>（人工喂 AI、AI 合成现行 PRD 及进入 AI 知识库时自动附带）</summary>
+                <summary><strong>图片与流程图解析补充</strong><template v-if="!detail.retired_by_prd">（人工喂 AI、AI 合成现行 PRD 及进入 AI 知识库时自动附带）</template></summary>
                 <pre>{{ detail.image_notes }}</pre>
               </details>
               <div v-if="bodyViewMode==='rich'" class="ak-md-view" v-html="renderedDetailBody"></div>
@@ -1320,10 +1317,10 @@ window.ArchiveKnowledge = {
         </template>
 
         <template v-else-if="createTab==='file'">
-          <p class="ek-muted" style="margin:0 0 10px">上传本地 Word（.docx/.doc）、PDF、Markdown（.md）、TXT 或 Excel/CSV 文档，自动提取全文进入文档库。</p>
+          <p class="ek-muted" style="margin:0 0 10px">上传本地 Word（.docx/.doc）、PDF、Markdown（.md）、TXT、Excel/CSV 或 PNG、JPEG、WebP。配图先在本机识别，请在「图文与影响」核对后再同步知识。</p>
           <el-form label-position="top">
             <el-form-item label="选择本地文件" required>
-              <input type="file" accept=".md,.txt,.docx,.doc,.pdf,.xlsx,.csv" @change="onPickUploadFile"/>
+              <input type="file" accept=".md,.txt,.docx,.doc,.pdf,.xlsx,.csv,.png,.jpg,.jpeg,.webp" @change="onPickUploadFile"/>
             </el-form-item>
             <div class="ek-fields ek-meta">
               <el-form-item label="所属产品（留空自动识别）">

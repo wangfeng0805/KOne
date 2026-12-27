@@ -337,6 +337,10 @@
   color: #64748b;
 }
 .fw-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prd-publication.el-tag--success { color: #087563; }
+.prd-publication.el-tag--warning { color: #96590d; }
+.prd-publication.el-tag--danger { color: #ae3b3c; }
+.prd-publication.el-tag--info { color: #475c77; }
 .fw-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .fw-grid {
   display: grid;

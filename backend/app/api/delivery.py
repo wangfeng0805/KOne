@@ -9,7 +9,7 @@ from ..db import get_db
 from ..models import User
 from ..services.auth import current_user
 from ..services import delivery as rd, delivery_patrol as patrol
-from ..services import delivery_review, collaboration
+from ..services import delivery_review, collaboration, delivery_followup
 from ..services.audit import record
 from ..services.delivery_products import case_module, create_product, portfolio
 
@@ -178,3 +178,28 @@ def patrol_decision(body: DecisionInput, db: Session = Depends(get_db), user: Us
     result = patrol.decide(db, project, user, body)
     _save_patrol(db)
     return result
+
+
+
+class FollowInput(PatrolScope):
+    decision_id: int = Field(gt=0, lt=2**31)
+
+
+class LinkInput(FollowInput):
+    token: str = Field(min_length=1,max_length=64)
+
+
+@router.post('/patrol/preview')
+def preview_patrol(body: FollowInput, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    return delivery_followup.collaboration_for(db,user,body.project_id,body.decision_id)
+
+
+@router.post('/patrol/link')
+def link_patrol(body: LinkInput, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    try:
+        answer = delivery_followup.collaboration_for(db,user,body.project_id,body.decision_id,body.token)
+        db.commit()
+        return answer
+    except (IntegrityError, StaleDataError) as exc:
+        db.rollback()
+        raise HTTPException(409, "协作记录有更新，请重新预览") from exc

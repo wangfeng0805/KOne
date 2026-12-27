@@ -12,7 +12,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from ..db import Base, engine
 from ..models import TestPlan
-from . import delivery as rd
+from . import delivery as rd, delivery_followup as followup
 from .audit import record
 from .delivery_products import OPEN_PROJECT_STATES
 from .delivery_risk import assess
@@ -187,12 +187,20 @@ def inspect(db, projects, uid, *, current=None, persist=False, automatic=False):
     at = now()
     data, counts, states = _read(db, projects, current, lock=persist)
     results, times = [], []
+    tracked = set()
+    if persist and projects:
+        tracked = {pid for pid, in db.query(followup.FollowUp.project_id).filter(
+            followup.FollowUp.project_id.in_([p['id'] for p in projects])).distinct()}
     for p in projects:
         pid = p["id"]
         state = states.get(pid)
         result = _evaluate(p, data[pid], counts, state, at)
         if persist:
             state = _save(db, result, state, at, automatic)
+        if current is not None or pid in tracked:
+            progress = followup.reconcile(db,p,data[pid],result,at,uid if current is not None else 0,persist)
+            if current is not None:
+                result['followups'] = progress
         last_auto = state.last_auto_at if state else ""
         if last_auto:
             times.append(last_auto)
@@ -244,6 +252,8 @@ def decide(db, project, user, body):
     db.add(action)
     db.flush()
     item.update(status="已暂缓" if defer else "已决策")
+    if not defer:
+        followup.begin(db,p,data[p["id"]],result,item,action.id,at)
     state = _save(db, result, states.get(p["id"]), at)
     state.reminders = {**state.reminders, body.key:dict(id=action.id, fingerprint=item["fingerprint"],
                                                       until=until, status=item["status"])}
@@ -254,7 +264,8 @@ def decide(db, project, user, body):
 def refresh_decided(db, project):
     """Retire old reminders in the same transaction as a change to the source records."""
     state = db.get(PatrolState, project.id)
-    if state and any(r.get("until") for r in state.reminders.values()):
+    if state and (any(r.get("until") for r in state.reminders.values()) or
+                  db.query(followup.FollowUp.key).filter_by(project_id=project.id).first()):
         db.flush()
         inspect(db, [project.data()], 0, persist=True)
 

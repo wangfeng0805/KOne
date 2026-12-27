@@ -95,6 +95,16 @@ class _Handoffs:
         elif status in ("待产品澄清", "待分流"):
             role = "产品" if status == "待产品澄清" else "研发负责人"
             self.add("route", "bugs", bug, role, owner, action=status)
+        elif status in ("待产品验证","待项目验证","待线上验证","待发版") and bug.get("category")=="线上生产":
+            if status == "待发版":
+                self.add("release-bug","bugs",bug,"发版",owner,action=status)
+            elif bug.get("source") == "项目组":
+                self.issues.append(f"Bug #{bug['id']} 请由公共账号在原业务页完成{status[1:]}。")
+            elif owner != bug.get("reporter"):
+                self.issues.append(f"Bug #{bug['id']} 请核对产品验证人。")
+            else:
+                step = "online-bug" if status == "待线上验证" else "confirm-bug"
+                self.add(step,"bugs",bug,"产品",owner,action=status)
         else:
             self.issues.append(f"请在 Bug 管理核对 #{bug['id']} 当前处理阶段。")
 
@@ -183,8 +193,8 @@ class _Handoffs:
         elif not bugs:
             self.issues.append(f"请核对需求 #{sid} 和关联任务的状态。")
 
-    def version(self, version):
-        sprints = self.by_version[version["id"]]
+    def version(self, version, iteration_only=False):
+        sprints = [version] if iteration_only else self.by_version[version["id"]]
         if not sprints:
             self.issues.append("版本尚未关联迭代。")
             self.add("link", "versions", version, "产品", self.team.get("pm"), action="关联迭代", due=version.get("date"))
@@ -208,12 +218,19 @@ class _Handoffs:
                     self.issues.append(f"需求 #{sid} 仍有未关闭的迭代 Bug 或未完成的任务。")
                     accepted = False
                 elif not self.plan_passed(story, story.get("plan_id")):
+                    # A failed bound plan can outlive a completed iteration. Never guess the reviewer.
+                    qa = next((t for t in self.related["tasks", sid] if t.get("type") == "测试"), None)
+                    member = self.members.get(qa.get("assignee")) if qa else None
+                    if member and rd.can_qa(self.db,member):
+                        self.add("retest","tasks",qa,"测试",member.id,action="复核正式测试计划",due=version.get("date"))
+                    else:
+                        self.issues.append(f"需求 #{sid} 请核对测试执行人及用例库权限。")
                     accepted = False
             if accepted and sprint.get("status") == "进行中":
                 self.add("finish", "iterations", sprint, "研发负责人", self.team.get("lead"), action="完成迭代复盘")
             if not accepted or sprint.get("status") != "已完成":
                 ready = False
-        if ready:
+        if ready and not iteration_only:
             self.add("release", "versions", version, "发版", self.team.get("release"),
                      action="确认发布", due=version.get("date"))
 
@@ -221,9 +238,17 @@ class _Handoffs:
         target = self.rows[kind][target_id]
         self.steps, self.issues = {}, []
         complete = target.get("status") == "已发布" or (kind == "stories" and target.get("status") == "已验收")
+        if kind == "bugs":
+            complete = target.get("status") == "已关闭"
+        elif kind == "iterations":
+            complete = target.get("status") == "已完成"
         if not complete:
             if self.team.get("project_status") == "已关闭":
                 self.issues.append("项目已关闭，停止跟进。")
+            elif kind == "bugs":
+                self.defect(target)
+            elif kind == "iterations":
+                self.version(target, iteration_only=True)
             elif kind == "stories":
                 self.story(target, self.rows["iterations"].get(target.get("iteration_id")))
             elif target.get("status") == "计划中":
@@ -234,21 +259,22 @@ class _Handoffs:
 
 
 def plan_many(db, project: rd.Project, targets) -> dict:
-    """Reconcile all watched stories and versions using a single project snapshot."""
+    """Reconcile active collaborations using a single project snapshot."""
     requested = dict.fromkeys(targets)
     if not requested:
         return {}
     snapshot = _Handoffs(db, project)
     return {(kind, eid): snapshot.derive(kind, eid) for kind, eid in requested
-            if kind in ("stories", "versions") and eid in snapshot.rows[kind]}
+            if kind in ("stories", "versions", "bugs", "iterations") and eid in snapshot.rows[kind]
+            and (kind != "bugs" or snapshot.rows[kind][eid].get("category")=="线上生产")}
 
 
 def plan(db, project: rd.Project, kind: str, target_id: int) -> dict:
     """Call after checking project access. Reads no records outside its delivery workspace."""
-    if kind not in ("stories", "versions"):
-        raise HTTPException(422, "请选择研发需求或版本")
+    if kind not in ("stories", "versions", "bugs", "iterations"):
+        raise HTTPException(422, "请选择有效的协作目标")
     target = (kind, target_id)
     result = plan_many(db, project, [target])
     if not result:
-        raise HTTPException(404, "当前工作区未找到指定的研发需求或版本")
+        raise HTTPException(404, "当前工作区未找到指定的协作目标")
     return result[target]

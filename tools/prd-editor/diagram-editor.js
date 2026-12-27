@@ -17,7 +17,12 @@ export const DiagramEditor = {
   setup(props, { emit }) {
     const visible = ref(true)
     const model = reactive(parseDiagramSource(props.source || ''))
-    const selectedNodeId = ref(null)
+    const selectedNodeIds = ref([])
+    const selectedNodeId = computed({
+      get: () => selectedNodeIds.value.length === 1 ? selectedNodeIds.value[0] : null,
+      set: v => { selectedNodeIds.value = v ? [v] : [] },
+    })
+    const isNodeSelected = id => selectedNodeIds.value.includes(id)
     const selectedEdgeId = ref(null)
     const hoveredNodeId = ref(null)
     const connectMode = ref(false)
@@ -44,7 +49,7 @@ export const DiagramEditor = {
       model.dir = st.dir
       model.nodes.splice(0, model.nodes.length, ...st.nodes)
       model.edges.splice(0, model.edges.length, ...st.edges)
-      if (selectedNodeId.value && !model.nodes.some(n => n.id === selectedNodeId.value)) selectedNodeId.value = null
+      selectedNodeIds.value = selectedNodeIds.value.filter(id => model.nodes.some(n => n.id === id))
       if (selectedEdgeId.value && !model.edges.some(e => e.id === selectedEdgeId.value)) selectedEdgeId.value = null
     }
     function undo() {
@@ -58,12 +63,11 @@ export const DiagramEditor = {
       applyState(redoStack.value.pop())
     }
 
-    const selectedNode = computed(() => model.nodes.find(n => n.id === selectedNodeId.value) || null)
+    const selectedNode = computed(() => selectedNodeIds.value.length === 1 ? (model.nodes.find(n => n.id === selectedNodeIds.value[0]) || null) : null)
     const selectedEdge = computed(() => model.edges.find(e => e.id === selectedEdgeId.value) || null)
-    const orderedNodes = computed(() => [
-      ...model.nodes.filter(n => isContainerType(n.type)),
-      ...model.nodes.filter(n => !isContainerType(n.type)),
-    ])
+    const containerNodes = computed(() => model.nodes.filter(n => isContainerType(n.type)))
+    const regularNodes = computed(() => model.nodes.filter(n => !isContainerType(n.type)))
+    const orderedNodes = computed(() => [...containerNodes.value, ...regularNodes.value])
     const nodeById = computed(() => new Map(model.nodes.map(n => [n.id, n])))
     const renderedEdges = computed(() => {
       const map = nodeById.value
@@ -161,14 +165,19 @@ export const DiagramEditor = {
 
     function svgPoint(e) {
       const el = canvasRef.value
-      const rect = el.getBoundingClientRect()
+      const svgEl = el.querySelector('.dg-svg')
+      const rect = svgEl ? svgEl.getBoundingClientRect() : el.getBoundingClientRect()
       return {
-        x: (e.clientX - rect.left + el.scrollLeft) / zoom.value,
-        y: (e.clientY - rect.top + el.scrollTop) / zoom.value,
+        x: (e.clientX - rect.left) / zoom.value,
+        y: (e.clientY - rect.top) / zoom.value,
       }
     }
 
     const drag = ref(null)
+    function selectAllNodes() {
+      selectedNodeIds.value = model.nodes.map(n => n.id)
+      selectedEdgeId.value = null
+    }
     function startMove(n, e) {
       if (e.button !== 0) return
       e.stopPropagation()
@@ -176,7 +185,7 @@ export const DiagramEditor = {
       if (connectMode.value) {
         if (!connectFrom.value) {
           connectFrom.value = n.id
-          selectedNodeId.value = n.id
+          selectedNodeIds.value = [n.id]
           selectedEdgeId.value = null
         } else if (connectFrom.value === n.id) {
           connectFrom.value = null
@@ -186,10 +195,26 @@ export const DiagramEditor = {
         }
         return
       }
-      selectedNodeId.value = n.id
+      if (e.shiftKey) {
+        if (selectedNodeIds.value.includes(n.id)) {
+          selectedNodeIds.value = selectedNodeIds.value.filter(id => id !== n.id)
+        } else {
+          selectedNodeIds.value = [...selectedNodeIds.value, n.id]
+        }
+        selectedEdgeId.value = null
+        return
+      }
+      if (!selectedNodeIds.value.includes(n.id)) {
+        selectedNodeIds.value = [n.id]
+      }
       selectedEdgeId.value = null
       const pt = svgPoint(e)
-      drag.value = { kind: 'move', id: n.id, startX: pt.x, startY: pt.y, origX: n.x, origY: n.y, moved: false }
+      const movingIds = selectedNodeIds.value.slice()
+      const origins = new Map(movingIds.map(id => {
+        const node = nodeById.value.get(id)
+        return [id, node ? { x: node.x, y: node.y } : { x: 0, y: 0 }]
+      }))
+      drag.value = { kind: 'move', ids: movingIds, origins, startX: pt.x, startY: pt.y, moved: false }
     }
 
     function startResize(n, corner, e) {
@@ -214,14 +239,22 @@ export const DiagramEditor = {
       if (!d) return
       const pt = svgPoint(e)
       if (d.kind === 'move') {
-        const n = nodeById.value.get(d.id)
-        if (!n) return
         const dx = pt.x - d.startX, dy = pt.y - d.startY
         if (!d.moved && Math.hypot(dx, dy) > 3) { snapshot(); d.moved = true }
         if (d.moved) {
-          n.x = Math.max(10, snap(d.origX + dx))
-          n.y = Math.max(10, snap(d.origY + dy))
+          const sdx = snap(dx), sdy = snap(dy)
+          for (const id of d.ids) {
+            const n = nodeById.value.get(id)
+            const orig = d.origins.get(id)
+            if (n && orig) {
+              n.x = Math.max(10, orig.x + sdx)
+              n.y = Math.max(10, orig.y + sdy)
+            }
+          }
         }
+      } else if (d.kind === 'marquee') {
+        d.x2 = pt.x
+        d.y2 = pt.y
       } else if (d.kind === 'resize') {
         const n = nodeById.value.get(d.id)
         if (!n) return
@@ -257,6 +290,14 @@ export const DiagramEditor = {
           n.id !== d.from && pt.x >= n.x - 6 && pt.x <= n.x + n.w + 6 && pt.y >= n.y - 6 && pt.y <= n.y + n.h + 6
         )
         if (hit) createEdge(d.from, hit.id)
+      } else if (d.kind === 'marquee') {
+        const x1 = Math.min(d.x1, d.x2), x2 = Math.max(d.x1, d.x2)
+        const y1 = Math.min(d.y1, d.y2), y2 = Math.max(d.y1, d.y2)
+        if (x2 - x1 > 6 || y2 - y1 > 6) {
+          selectedNodeIds.value = model.nodes
+            .filter(n => n.x + n.w >= x1 && n.x <= x2 && n.y + n.h >= y1 && n.y <= y2)
+            .map(n => n.id)
+        }
       }
       drag.value = null
     }
@@ -271,12 +312,16 @@ export const DiagramEditor = {
       addShape(raw.slice(6), svgPoint(e))
     }
 
-    function selectCanvas() {
-      selectedNodeId.value = null
+    function selectCanvas(e) {
+      selectedNodeIds.value = []
       selectedEdgeId.value = null
       connectFrom.value = null
       railPanel.value = ''
       commitInline()
+      if (e && e.button === 0) {
+        const pt = svgPoint(e)
+        drag.value = { kind: 'marquee', x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y }
+      }
     }
     function selectEdge(e, ev) {
       ev.stopPropagation()
@@ -319,15 +364,16 @@ export const DiagramEditor = {
       selectedNodeId.value = id
     }
     function deleteSelected() {
-      if (selectedNodeId.value) {
+      if (selectedNodeIds.value.length) {
         snapshot()
-        const id = selectedNodeId.value
-        const idx = model.nodes.findIndex(n => n.id === id)
-        if (idx >= 0) model.nodes.splice(idx, 1)
-        for (let i = model.edges.length - 1; i >= 0; i--) {
-          if (model.edges[i].from === id || model.edges[i].to === id) model.edges.splice(i, 1)
+        const idSet = new Set(selectedNodeIds.value)
+        for (let i = model.nodes.length - 1; i >= 0; i--) {
+          if (idSet.has(model.nodes[i].id)) model.nodes.splice(i, 1)
         }
-        selectedNodeId.value = null
+        for (let i = model.edges.length - 1; i >= 0; i--) {
+          if (idSet.has(model.edges[i].from) || idSet.has(model.edges[i].to)) model.edges.splice(i, 1)
+        }
+        selectedNodeIds.value = []
       } else if (selectedEdgeId.value) {
         snapshot()
         const idx = model.edges.findIndex(e => e.id === selectedEdgeId.value)
@@ -366,12 +412,15 @@ export const DiagramEditor = {
     function onKeyDown(e) {
       const tag = (e.target?.tagName || '').toLowerCase()
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        selectAllNodes()
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault()
         if (e.shiftKey) redo()
         else undo()
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedNodeId.value || selectedEdgeId.value) {
+        if (selectedNodeIds.value.length || selectedEdgeId.value) {
           e.preventDefault()
           deleteSelected()
         }
@@ -416,9 +465,9 @@ export const DiagramEditor = {
     return {
       visible, model, SHAPE_DEFS, STICKY_COLORS, COLOR_PRESETS, EDGE_COLORS, DIAGRAM_THEMES,
       basicShapes, shapeGroups, templateThumbs, galleryOpen, railPanel, showAllShapes, activeTheme,
-      selectedNodeId, selectedEdgeId, selectedNode, selectedEdge, hoveredNodeId,
-      connectMode, connectFrom, zoom, canvasRef, canvasSize, drag,
-      orderedNodes, renderedEdges, markerColors, undoStack, redoStack,
+      selectedNodeId, selectedNodeIds, isNodeSelected, selectedEdgeId, selectedNode, selectedEdge, hoveredNodeId,
+      connectMode, connectFrom, zoom, canvasRef, canvasSize, drag, selectAllNodes,
+      containerNodes, regularNodes, orderedNodes, renderedEdges, markerColors, undoStack, redoStack,
       inlineEdit, inlineInput, ports, corners,
       addShape, addSticky, pickLineTool, pickTheme, toggleRail, usePresetTemplate,
       startMove, startResize, startConnect, onPaletteDragStart, onCanvasDrop,
@@ -530,18 +579,21 @@ export const DiagramEditor = {
 
       <!-- Top subtle bar on canvas -->
       <div class="dg-float-top" @mousedown.stop>
+        <button type="button" @click="selectAllNodes" title="全选所有图形整体拖动 (Ctrl/Cmd+A)">全选</button>
         <button type="button" @click="runAutoLayout('LR')">横向自动排版</button>
         <button type="button" @click="runAutoLayout('TD')">纵向自动排版</button>
         <span v-if="connectMode" class="dg-conn-badge">连线模式：依次点击起点和终点节点（Esc 退出）</span>
+        <span v-else-if="selectedNodeIds.length > 1" class="dg-conn-badge">已选 {{ selectedNodeIds.length }} 项 · 拖拽任意节点可整体移动</span>
         <template v-if="selectedNode">
           <button type="button" @click="duplicateSelected">复制节点</button>
           <button type="button" class="dg-danger" @click="deleteSelected">删除</button>
         </template>
+        <button v-else-if="selectedNodeIds.length > 1" type="button" class="dg-danger" @click="deleteSelected">删除所选 ({{ selectedNodeIds.length }})</button>
         <button v-else-if="selectedEdge" type="button" class="dg-danger" @click="deleteSelected">删除连线</button>
       </div>
 
       <!-- Canvas -->
-      <div ref="canvasRef" class="dg-canvas-wrap" @dragover.prevent @drop.prevent="onCanvasDrop" @mousedown="selectCanvas">
+      <div ref="canvasRef" class="dg-canvas-wrap" @dragover.prevent @drop.prevent="onCanvasDrop" @mousedown="selectCanvas($event)">
         <div class="dg-stage" :style="{width:canvasSize.w*zoom+'px',height:canvasSize.h*zoom+'px'}">
           <svg :width="canvasSize.w" :height="canvasSize.h" :viewBox="'0 0 '+canvasSize.w+' '+canvasSize.h"
             :style="{transform:'scale('+zoom+')',transformOrigin:'0 0'}" class="dg-svg">
@@ -551,6 +603,23 @@ export const DiagramEditor = {
                 <path d="M 0 1 L 10 5 L 0 9 z" :fill="c"/>
               </marker>
             </defs>
+            <!-- Layer 1: Swimlanes & Groups (bottom layer so edges remain visible on top) -->
+            <g v-for="n in containerNodes" :key="n.id" class="dg-node"
+              :class="{selected:isNodeSelected(n.id), connecting:connectFrom===n.id}"
+              @mouseenter="hoveredNodeId=n.id" @mouseleave="hoveredNodeId===n.id && (hoveredNodeId=null)"
+              @mousedown="startMove(n,$event)" @dblclick="openInlineNode(n,$event)">
+              <g v-html="nodeShapeSvg(n)"></g>
+              <text v-if="n.type==='group'" :x="n.x+12" :y="n.y+20" :fill="n.color" :font-size="n.fontSize" font-weight="600">{{ n.text }}</text>
+              <text v-else-if="n.type==='lane_h'" :x="n.x+Math.min(54,Math.max(36,Math.round(n.w*0.08)))/2" :y="n.y+n.h/2+4" text-anchor="middle" :fill="n.color" :font-size="n.fontSize" font-weight="600">{{ n.text }}</text>
+              <text v-else-if="n.type==='lane_v'" :x="n.x+n.w/2" :y="n.y+Math.min(40,Math.max(30,Math.round(n.h*0.1)))/2+5" text-anchor="middle" :fill="n.color" :font-size="n.fontSize" font-weight="600">{{ n.text }}</text>
+              <rect v-if="isNodeSelected(n.id) || connectFrom===n.id" :x="n.x-3" :y="n.y-3" :width="n.w+6" :height="n.h+6"
+                rx="4" fill="none" stroke="#2563eb" stroke-width="1.4" stroke-dasharray="4 3" pointer-events="none"/>
+              <template v-if="selectedNodeId===n.id">
+                <rect v-for="c in corners" :key="c" :x="cornerPos(n,c).x" :y="cornerPos(n,c).y" width="8" height="8"
+                  class="dg-handle" :class="'dg-c-'+c" @mousedown="startResize(n,c,$event)"/>
+              </template>
+            </g>
+            <!-- Layer 2: Edges & Labels (always above swimlanes!) -->
             <g v-for="e in renderedEdges" :key="e.id" class="dg-edge" :class="{selected:selectedEdgeId===e.id}"
               @mousedown="selectEdge(e,$event)" @dblclick="openInlineEdge(e,$event)">
               <path :d="e.geom.d" fill="none" stroke="transparent" stroke-width="14"/>
@@ -566,23 +635,21 @@ export const DiagramEditor = {
                 <text :x="e.geom.mx" :y="e.geom.my + 4" text-anchor="middle" font-size="11.5" fill="#334155">{{ e.label }}</text>
               </g>
             </g>
-            <g v-for="n in orderedNodes" :key="n.id" class="dg-node"
-              :class="{selected:selectedNodeId===n.id, connecting:connectFrom===n.id}"
+            <!-- Layer 3: Regular Nodes -->
+            <g v-for="n in regularNodes" :key="n.id" class="dg-node"
+              :class="{selected:isNodeSelected(n.id), connecting:connectFrom===n.id}"
               @mouseenter="hoveredNodeId=n.id" @mouseleave="hoveredNodeId===n.id && (hoveredNodeId=null)"
               @mousedown="startMove(n,$event)" @dblclick="openInlineNode(n,$event)">
               <g v-html="nodeShapeSvg(n)"></g>
               <template v-if="n.type!=='state_start' && n.type!=='state_end'">
-                <text v-if="n.type==='group'" :x="n.x+12" :y="n.y+20" :fill="n.color" :font-size="n.fontSize" font-weight="600">{{ n.text }}</text>
-                <text v-else-if="n.type==='lane_h'" :x="n.x+Math.min(54,Math.max(36,Math.round(n.w*0.08)))/2" :y="n.y+n.h/2+4" text-anchor="middle" :fill="n.color" :font-size="n.fontSize" font-weight="600">{{ n.text }}</text>
-                <text v-else-if="n.type==='lane_v'" :x="n.x+n.w/2" :y="n.y+Math.min(40,Math.max(30,Math.round(n.h*0.1)))/2+5" text-anchor="middle" :fill="n.color" :font-size="n.fontSize" font-weight="600">{{ n.text }}</text>
-                <text v-else-if="n.type==='lifeline'" :x="n.x+n.w/2" :y="n.y+23" text-anchor="middle" :fill="n.color" :font-size="n.fontSize" font-weight="600">{{ n.text }}</text>
+                <text v-if="n.type==='lifeline'" :x="n.x+n.w/2" :y="n.y+23" text-anchor="middle" :fill="n.color" :font-size="n.fontSize" font-weight="600">{{ n.text }}</text>
                 <text v-else-if="n.type==='actor'" :x="n.x+n.w/2" :y="n.y+n.h-1" text-anchor="middle" :fill="n.color" font-size="12">{{ n.text }}</text>
                 <text v-else v-for="(line,i) in nodeLines(n)" :key="i"
                   :x="n.x + n.w/2"
                   :y="n.y + (n.type==='cylinder'?n.h*0.56:n.h/2) - ((nodeLines(n).length-1)*n.fontSize*1.35)/2 + i*n.fontSize*1.35 + n.fontSize*0.35"
                   text-anchor="middle" :fill="n.color" :font-size="n.fontSize">{{ line }}</text>
               </template>
-              <rect v-if="selectedNodeId===n.id || connectFrom===n.id" :x="n.x-3" :y="n.y-3" :width="n.w+6" :height="n.h+6"
+              <rect v-if="isNodeSelected(n.id) || connectFrom===n.id" :x="n.x-3" :y="n.y-3" :width="n.w+6" :height="n.h+6"
                 rx="4" fill="none" stroke="#2563eb" stroke-width="1.4" stroke-dasharray="4 3" pointer-events="none"/>
               <template v-if="selectedNodeId===n.id">
                 <rect v-for="c in corners" :key="c" :x="cornerPos(n,c).x" :y="cornerPos(n,c).y" width="8" height="8"
@@ -595,6 +662,9 @@ export const DiagramEditor = {
             </g>
             <line v-if="drag && drag.kind==='connect'" :x1="drag.x1" :y1="drag.y1" :x2="drag.x2" :y2="drag.y2"
               stroke="#2563eb" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#dg_arr_3b82f6)"/>
+            <rect v-if="drag && drag.kind==='marquee'"
+              :x="Math.min(drag.x1,drag.x2)" :y="Math.min(drag.y1,drag.y2)"
+              :width="Math.abs(drag.x2-drag.x1)" :height="Math.abs(drag.y2-drag.y1)" class="dg-marquee"/>
           </svg>
           <textarea v-if="inlineEdit" ref="inlineInput" v-model="inlineEdit.value" class="dg-inline-input"
             :style="{left:inlineEdit.x*zoom+'px',top:inlineEdit.y*zoom+'px',width:Math.max(100,inlineEdit.w*zoom)+'px',height:Math.max(32,inlineEdit.h*zoom)+'px'}"

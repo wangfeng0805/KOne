@@ -67,40 +67,67 @@ export function createCodeBlock(onEditDiagram) {
           dom.append(pre)
           return {dom,contentDOM}
         }
+        let scale=100, currentSvgUrl=''
         const bar=document.createElement('div')
-        bar.className='pd-flow-bar'
+        bar.className='pd-flow-float'
         bar.contentEditable='false'
-        const label=document.createElement('span')
-        label.className='pd-flow-title'
-        label.textContent='流程图'
-        const editBtn=document.createElement('button')
-        editBtn.type='button'
-        editBtn.className='pd-flow-edit'
-        editBtn.textContent='可视化编辑（拖拉拽）'
-        editBtn.addEventListener('mousedown',e=>{e.preventDefault();e.stopPropagation()})
-        editBtn.addEventListener('click',e=>{
-          e.stopPropagation()
+
+        const mkBtn=(text, title, cls, onClick)=>{
+          const b=document.createElement('button')
+          b.type='button'
+          b.className=cls||''
+          b.textContent=text
+          if(title){b.title=title;b.setAttribute('aria-label',title)}
+          b.addEventListener('mousedown',e=>{e.preventDefault();e.stopPropagation()})
+          b.addEventListener('click',e=>{e.stopPropagation();onClick(b)})
+          return b
+        }
+
+        const editBtn=mkBtn('✎ 编辑','可视化编辑（拖拉拽）','pd-ff-primary',()=>{
           if(typeof onEditDiagram==='function' && typeof getPos==='function'){
-            onEditDiagram(getPos(), node.textContent)
+            onEditDiagram(getPos(), node.textContent, false)
           }
         })
-        const toggleBtn=document.createElement('button')
-        toggleBtn.type='button'
-        toggleBtn.className='pd-flow-toggle'
-        const isVisualInit=node.textContent.includes('%% @kone-diagram ')
-        if(isVisualInit)dom.classList.add('pd-flow-hide-code')
-        toggleBtn.textContent=isVisualInit?'显示源码':'隐藏源码'
-        toggleBtn.addEventListener('mousedown',e=>{e.preventDefault();e.stopPropagation()})
-        toggleBtn.addEventListener('click',e=>{
-          e.stopPropagation()
-          const hidden=dom.classList.toggle('pd-flow-hide-code')
-          toggleBtn.textContent=hidden?'显示源码':'隐藏源码'
+        const tplBtn=mkBtn('模板','切换研发制图模板','',()=>{
+          if(typeof onEditDiagram==='function' && typeof getPos==='function'){
+            onEditDiagram(getPos(), node.textContent, true)
+          }
         })
-        bar.append(label, editBtn, toggleBtn)
+        const dlBtn=mkBtn('下载','下载流程图 SVG','',()=>{
+          if(!currentSvgUrl)return
+          const a=document.createElement('a')
+          a.href=currentSvgUrl
+          a.download='flowchart.svg'
+          a.click()
+        })
+        const sep1=document.createElement('span');sep1.className='pd-ff-sep'
+        const zoomLbl=document.createElement('span');zoomLbl.className='pd-ff-zoom';zoomLbl.textContent='100%'
+        const applyScale=()=>{
+          zoomLbl.textContent=scale+'%'
+          const img=chart.querySelector('img')
+          if(img)img.style.width=scale===100?'':scale+'%'
+        }
+        const zoomOut=mkBtn('−','缩小','',()=>{scale=Math.max(50,scale-15);applyScale()})
+        const zoomIn=mkBtn('+','放大','',()=>{scale=Math.min(150,scale+15);applyScale()})
+        const sep2=document.createElement('span');sep2.className='pd-ff-sep'
+        dom.classList.add('pd-flow-hide-code')
+        const toggleBtn=mkBtn('源码','显示/隐藏源码','',b=>{
+          const hidden=dom.classList.toggle('pd-flow-hide-code')
+          b.textContent=hidden?'源码':'隐藏源码'
+        })
+
+        bar.append(editBtn, dlBtn, tplBtn, sep1, zoomOut, zoomLbl, zoomIn, sep2, toggleBtn)
         pre.append(contentDOM)
         const chart=document.createElement('div')
         chart.contentEditable='false'
         chart.className='pd-diagram'
+        chart.title='双击进入可视化画板编辑'
+        chart.addEventListener('dblclick',e=>{
+          e.preventDefault();e.stopPropagation()
+          if(typeof onEditDiagram==='function' && typeof getPos==='function'){
+            onEditDiagram(getPos(), node.textContent, false)
+          }
+        })
         dom.classList.add('pd-flow')
         dom.append(bar, pre, chart)
         let timer, url, seq=0
@@ -114,28 +141,23 @@ export function createCodeBlock(onEditDiagram) {
               const image=new window.Image()
               image.alt='流程图'
               if(url)URL.revokeObjectURL(url)
-              image.src=url=diagram(text)
+              image.src=url=currentSvgUrl=diagram(text)
+              if(scale!==100)image.style.width=scale+'%'
               chart.replaceChildren(image)
               dom.classList.add('pd-rendered')
             }catch{
-              chart.textContent='无法预览此流程图。请检查 Mermaid 语法，或点击「可视化编辑」重新绘制。'
+              chart.textContent='无法预览此流程图。请检查 Mermaid 语法，或双击进入画板重新绘制。'
               dom.classList.remove('pd-rendered')
             }
           },220)
         }
         draw(node.textContent)
         return {dom,contentDOM,
-          stopEvent:e=>bar.contains(e.target),
+          stopEvent:e=>bar.contains(e.target) || (e.type==='dblclick' && chart.contains(e.target)),
           ignoreMutation:m=>m.type!=='selection' && !contentDOM.contains(m.target),
           update(next){
             if(next.type!==node.type||next.attrs.language!=='mermaid')return false
-            if(next.textContent!==node.textContent){
-              draw(next.textContent)
-              if(next.textContent.includes('%% @kone-diagram ') && !dom.classList.contains('pd-flow-hide-code')){
-                dom.classList.add('pd-flow-hide-code')
-                toggleBtn.textContent='显示源码'
-              }
-            }
+            if(next.textContent!==node.textContent) draw(next.textContent)
             node=next
             return true
           },

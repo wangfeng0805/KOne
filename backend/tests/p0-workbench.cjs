@@ -98,6 +98,9 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       const watch=r=>{if(r.method()!=='GET') writes.push(r.method()+' '+r.url())};
       page.on('request',watch);
       await button('项目 Agent').click();
+      await page.locator('.kw .sp-live').getByRole('button',{name:'需求全景',exact:true}).waitFor();
+      assert.equal(await page.locator('.kw-project:visible,.sr-panel:visible').count(),0);
+      await button('查看流程演示').click();
       assert.doesNotMatch(await page.locator('.kw').innerText(), /版本计划|交付风险|版本管理|风险跟进/);
       const ur=page.locator('.kw-project');
       assert.doesNotMatch(await ur.innerText(),/西九|WestK|马会/);
@@ -187,6 +190,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await button('返回工作台').click();
       for (const role of ['研发','运维']){
         await button(role+' Agent').click();
+        await button('查看流程演示').click();
         if(role==='研发')await button('影响分析').click();
         await button('下一步 →').click();
         await button('下一步 →').click();
@@ -310,6 +314,9 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       assert.match(prd,/未激活/);
       await button('返回工作台').click();
       await button('研发 Agent').click();
+      await page.locator('.kw .sp-live').getByRole('button',{name:'需求全景',exact:true}).waitFor();
+      assert.equal(await page.locator('.kw-project:visible,.sr-panel:visible').count(),0);
+      await button('查看流程演示').click();
       page.on('request',watch);
       assert.deepEqual(await sr.locator('.sr-row .sr-id').allTextContents(),productIds);
       assert.equal(await sr.getByText('提研发需求').count(),0);

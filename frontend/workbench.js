@@ -1,4 +1,4 @@
-// Preview content stays in the browser. Only the two live workspaces use business APIs.
+// Role desks read authorized delivery records. Demo drafts stay in the browser.
 const agentViews={
   project:{color:'#3364ca',icon:'M3 4h18v13H9l-6 4z M7 9h10M7 13h6',desc:'整理用户需求，记录客户沟通与待澄清事项',
     menus:['用户需求','客户沟通']},
@@ -420,15 +420,35 @@ window.PatrolInbox = {
 
 window.AgentHub={
   components:{StoryPreview,ProjectPreview,TestRail:window.TestRail,PlatformPanel:window.PlatformPanel,PatrolInbox:window.PatrolInbox},
-  props:['user','api','jobs','labels','busy','patrol'], emits:['workspace','navigate','refresh','resume','patrol'],
+  props:['activePage','user','api','jobs','labels','busy','patrol'], emits:['workspace','navigate','refresh','resume','patrol'],
   setup(props,{emit}){
     const {computed,ref}=Vue;
 
     const list=Object.entries(props.user.agents).filter(([id])=>agentViews[id])
       .map(([id,item])=>({id,...item,...agentViews[id]}));
     const selected=ref(list.length===1?list[0].id:'home');
+    const storyDesk=Vue.inject('storyDesk',null)
+    const live=computed(()=>!!storyDesk?.enabled)
+    const demo=ref(false), latest=ref([]), loadError=ref(''), fetching=ref(false)
+    const previewRole=computed(()=>['project','development','devops'].includes(selected.value))
+    const realPage=computed(()=>live.value && !demo.value && previewRole.value)
+    const showStories=computed(()=>realPage.value || (live.value && selected.value==='product' && productTab.value==='delivery'))
+    let serial=0
+    async function recentStories(){
+      const request=++serial
+      latest.value=[];loadError.value=''
+      if(!props.activePage || !showStories.value)return
+      fetching.value=true
+      try{
+        const rows=await props.api('/api/home/stories',{quiet:true,cache:'no-store'})
+        if(request===serial)latest.value=rows.items.slice(0,6)
+      }catch(e){if(request===serial)loadError.value=e.message}
+      finally{if(request===serial)fetching.value=false}
+    }
     const productVisited=ref(selected.value==='product');
     const stage=ref(0), root=ref(null), lens=ref(0), productTab=ref('qa'), notes=ref([]);
+    Vue.watch([selected,showStories,()=>props.activePage],recentStories,{immediate:true})
+    Vue.onBeforeUnmount(()=>{serial++})
     const projectItem=Vue.shallowRef(null);
     function projectSection(n,item=n===0 ? null : projectItem.value){
       stage.value=n;
@@ -455,11 +475,11 @@ window.AgentHub={
       if(props.user.agents.kasiqa && id!=='recent') emit('refresh');
     }
     function pick(id){
-      personal.value='home';
+      demo.value=false;personal.value='home';
       projectItem.value=null;
       if(id!=='home')recent.value=[id,...recent.value.filter(k=>k!==id)];
       if(id==='product')productVisited.value=true;productTab.value='qa';devTab.value='stories';selected.value=id; stage.value=0; if(root.value)root.value.scrollTop=0;}
-    return {devTab,devPanel,selectDev,personal,panels,recent,pending,mine,productVisited,projectItem,projectSection,list,selected,active,stage,detail,pick,root,lens,productTab,notes,questions};
+    return {storyDesk,live,previewRole,demo,realPage,showStories,latest,loadError,fetching,recentStories,devTab,devPanel,selectDev,personal,panels,recent,pending,mine,productVisited,projectItem,projectSection,list,selected,active,stage,detail,pick,root,lens,productTab,notes,questions};
   },
   template:`
   <section class="kw">
@@ -470,10 +490,19 @@ window.AgentHub={
         <strong>{{active.name}}</strong>
         <template v-if="selected==='product'">
           <button :class="{current:productTab==='qa'}" @click="productTab='qa'">产品知识问答</button>
+          <button v-if="live" :class="{current:productTab==='delivery'}" @click="productTab='delivery'">需求全景</button>
+          <button v-if="live" @click="storyDesk.show(null,'changes','product')">变更与评审</button>
+          <small v-if="live">流程演示</small>
           <button aria-label="研发需求列表" :class="{current:productTab==='stories'}" @click="productTab='stories'">研发需求列表 <em>演示</em></button>
-          <button aria-label="AI 需求评审" :class="{current:productTab==='review'}" @click="productTab='review'">AI 需求评审 <em>规划中</em></button>
+          <button aria-label="AI 需求评审" :class="{current:productTab==='review'}" @click="productTab='review'">AI 需求评审 <em>演示</em></button>
           <small>规划中</small>
-          <button v-for="name in ['需求分析','PRD 编写','业务规则提取','产品变更影响分析']" disabled>{{name}}</button>
+          <button v-for="name in ['需求分析','业务规则提取']" disabled>{{name}}</button>
+        </template>
+        <template v-else-if="realPage">
+          <button class="current" @click="recentStories">关联研发需求</button>
+          <button @click="storyDesk.show(null,'changes',selected)">变更与评审</button>
+          <button @click="storyDesk.show(null,'criteria',selected)">验收依据</button>
+          <button @click="storyDesk.show(null,'inbox')">我的复核待办</button>
         </template>
         <template v-else-if="selected==='project'">
           <small>客户需求</small>
@@ -503,6 +532,7 @@ window.AgentHub={
       <div class="kw-content">
         <div v-if="personal!=='home'">
           <h1>{{panels[personal]}}</h1>
+          <button v-if="personal==='todo' && live" class="ks-task" @click="storyDesk.show(null,'inbox')">我的复核待办 →</button>
           <patrol-inbox v-if="personal==='todo'" :items="patrol" :busy="busy" @patrol="$emit('patrol',$event)"/>
           <template v-if="personal==='recent'">
             <p>本次登录打开过的 Agent，按最近使用顺序排列。</p>
@@ -524,7 +554,7 @@ window.AgentHub={
           <div class="kw-hero">
             <div class="kw-kicker">KASI ONE · AI NATIVE WORKSPACE</div>
             <h1>你好，{{user.display_name || user.username}}</h1>
-            <p>你的工作台有 {{list.length}} 个研发协作 Agent，{{list.filter(a=>!a.planned).length}} 个已启用。</p>
+            <p>你的工作台有 {{list.length}} 个研发协作 Agent，{{live?list.length:list.filter(a=>!a.planned).length}} 个已启用。</p>
             <div class="kw-stack" aria-hidden="true"><i></i><i></i><i></i><b>K</b></div>
           </div>
         </div>
@@ -534,8 +564,8 @@ window.AgentHub={
           <div class="kw-grid">
             <button class="kw-card" v-for="a in list" :key="a.id" :style="{'--tone':a.color}" @click="pick(a.id)">
               <div class="kw-row"><i class="kw-icon"><svg viewBox="0 0 24 24"><path :d="a.icon"/></svg></i><b>{{a.name}}</b>
-              <span :class="['kw-tag',{ready:!a.planned}]">{{a.planned?'规划中':a.id==='product'?'只读':'已启用'}}</span></div>
-              <p>{{a.desc}}</p><strong>{{a.id==='project'?'查看用户需求':a.id==='development'?'查看研发需求':a.planned?'查看预览':a.id==='product'?'查询产品知识':'进入测试工作台'}}　→</strong>
+              <span :class="['kw-tag',{ready:live||!a.planned}]">{{live&&a.id!=='kasiqa'?'已接入研发管理':a.planned?'规划中':a.id==='product'?'只读':'已启用'}}</span></div>
+              <p>{{a.desc}}</p><strong>{{live&&a.planned?'查看交付进度':a.id==='project'?'查看用户需求':a.id==='development'?'查看研发需求':a.planned?'查看预览':a.id==='product'?'查询产品知识':'进入测试工作台'}}　→</strong>
             </button>
           </div>
           <p v-if="!list.length">当前账号暂无研发协作角色，请联系管理员分配。</p>
@@ -549,17 +579,33 @@ window.AgentHub={
         <div v-if="active" :style="{'--tone':active.color}">
           <div class="kw-crumb"><button @click="pick('home')">工作台总览</button>　/　{{active.name}}</div>
           <div class="kw-row kw-title"><i class="kw-icon"><svg viewBox="0 0 24 24"><path :d="active.icon"/></svg></i>
-            <h1>{{active.name}}</h1><span v-if="selected==='product' && productTab!=='qa'" class="kw-tag">演示 · 示例数据</span><span v-else :class="['kw-tag',{ready:!active.planned}]">{{active.planned?'规划中 · 示例数据':active.id==='product'?'已启用 · 只读':'已启用'}}</span>
+            <h1>{{active.name}}</h1><span v-if="showStories" class="kw-tag ready">已接入研发管理</span><span v-else-if="demo || (selected==='product' && productTab!=='qa')" class="kw-tag">演示 · 示例数据</span><span v-else :class="['kw-tag',{ready:!active.planned}]">{{active.planned?'规划中 · 示例数据':active.id==='product'?'已启用 · 只读':'已启用'}}</span>
           </div>
           <p v-if="selected==='product' && productTab==='stories'">从用户需求拆分研发需求，编写 PRD 和验收标准，交给开发团队评审。</p>
           <p v-else-if="selected==='development' && !devTab">售后政策调整 · 开发流程示例</p>
           <p v-else>{{active.desc}}</p>
+          <section class="sp-live" v-if="live && (showStories||selected==='kasiqa')">
+            <div class="sp-flex"><b>{{showStories?'近期研发需求':'研发需求与验收'}}</b><i></i>
+              <button class="sp-primary" @click="storyDesk.show(null,'overview',selected)">需求全景</button>
+              <button v-if="selected==='kasiqa'" @click="storyDesk.show(null,'criteria',selected)">验收依据</button>
+              <button v-if="selected==='product'||selected==='kasiqa'" @click="storyDesk.show(null,'inbox')">我的复核待办</button>
+              <button v-if="showStories" @click="recentStories" :disabled="fetching">刷新需求</button>
+            </div>
+            <template v-if="showStories">
+              <p v-if="loadError" role="alert">{{loadError}}</p>
+              <p v-else-if="!latest.length">{{fetching?'正在读取…':'暂无可见研发需求，请核对团队权限或到研发管理创建。'}}</p>
+              <button class="sp-row" v-for="item in latest" :key="item.id" @click="storyDesk.show(item,'overview',selected)">
+                <span><small>{{item.project}} · #{{item.id}}</small><b>{{item.title}}</b></span><span>{{item.detail}}　→</span>
+              </button>
+            </template>
+          </section>
+          <el-button v-if="previewRole && live" link @click="demo=!demo">{{demo?'返回真实需求':'查看流程演示'}}</el-button>
           <div v-if="active.id==='kasiqa'" class="kw-grid kw-qa">
             <button class="kw-card" v-for="(label,id) in {cases:'用例管理',plans:'测试计划与执行',reviews:'用例评审与复核',analysis:'AI对话',matrix:'测试点覆盖矩阵'}" :key="id" @click="$emit('workspace',id)"><b>{{label}}</b><p>{{({cases:'查找、维护和导出团队测试用例',plans:'管理多测试计划独立执行结果，查看版本/模块/执行人统计',reviews:'在线评审用例并跟踪修改闭环，自动提醒复核长期未执行用例',analysis:'提问、分析需求，从文档或 Bug 生成测试用例',matrix:'查看生成前的范围审核及用例承接记录'})[id]}}</p><strong>进入 →</strong></button>
           </div>
-          <project-preview v-if="selected==='project'" :stage="stage" :item="projectItem"
+          <project-preview v-if="selected==='project' && !realPage" :stage="stage" :item="projectItem"
             @choose="projectSection(stage,$event)" @select="projectSection"/>
-          <section class="kw-plan" v-if="detail">
+          <section class="kw-plan" v-if="detail && !realPage">
             <div class="kw-stages">
               <button v-for="(s,n) in active.steps" :key="n" :class="{chosen:stage===n}" @click="stage=n">0{{n+1}}　{{s[0]}}</button>
             </div>
@@ -571,7 +617,7 @@ window.AgentHub={
             </article>
           </section>
         </div>
-        <story-preview v-if="selected==='development' && devTab" ref="devPanel" :key="devTab" development :documents="devTab==='documents'"
+        <story-preview v-if="selected==='development' && devTab && !realPage" ref="devPanel" :key="devTab" development :documents="devTab==='documents'"
           :user="user" @list="selectDev('stories')" @reset-scroll="root.scrollTop=0"/>
         <story-preview :user="user" v-if="selected==='product'" v-show="productTab==='stories'" @reset-scroll="root.scrollTop=0"/>
         <platform-panel v-if="productVisited" v-show="selected==='product' && productTab==='qa'"  :user="user" :api="api" :embedded="true"/>

@@ -4,7 +4,23 @@ window.DeliveryPatrol = {
   props:['d','page','focusId','open','go','busy','act'],
   setup(props){
     const {computed,ref,watch,inject}=Vue
-    const {inspect,decide}=inject('deliveryPatrol')
+    const {inspect,decide,preview,link}=inject('deliveryPatrol')
+    const openFlow=inject('openRiskCollaboration',null)
+    const plan=ref(null)
+    const flowLabel={active:'协作中',completed:'协作已完成',stopped:'协作已停止'}
+    async function checkFlow(item){
+      const project=props.d.project.id
+      const response=await preview(item.decision_id)
+      if(response && project===props.d.project?.id)plan.value={...response,item}
+    }
+    async function linkFlow(){
+      if(!plan.value||props.busy)return
+      await link(plan.value.item.decision_id,plan.value.token)
+      plan.value=null
+    }
+    function showFlow(item){
+      openFlow?.({id:item.flow_id,target_id:item.target_id})
+    }
     const notifyScope=inject('deliveryScope',()=>{})
     function selectVersion(id){
       selected.value=id
@@ -33,7 +49,7 @@ window.DeliveryPatrol = {
       .flatMap(k=>props.d[k].map(r=>[r.id,r]))))
     const name=id=>props.d.users.find(u=>u.id===id)?.name||'成员 #'+id
     const time=x=>x?.slice(0,16).replace('T',' ')||'等待首次巡检'
-    const tone=level=>({'受阻':'bad','就绪':'ok','关注':'warn','已决策':'ok','待决策':'bad'}[level]||'warn')
+    const tone=level=>({'受阻':'bad','就绪':'ok','关注':'warn','已决策':'warn','风险已解除':'ok','风险再次出现':'bad','停止跟进':'muted','待决策':'bad'}[level]||'warn')
     const editor=ref(null),choice=ref(''),note=ref('')
     function edit(item){
       choice.value='';note.value='';editor.value=item
@@ -43,7 +59,7 @@ window.DeliveryPatrol = {
       const ok=await decide({key:item.key,token:item.token,choice:defer?'明天提醒':choice.value,note:defer?'':note.value.trim()})
       if(ok)editor.value=null
     }
-    return {team,versions,selected,selectVersion,current,findings,pending,review,notices,rows,name,time,tone,inspect,editor,choice,note,edit,record}
+    return {team,plan,flowLabel,checkFlow,linkFlow,showFlow,openFlow,versions,selected,selectVersion,current,findings,pending,review,notices,rows,name,time,tone,inspect,editor,choice,note,edit,record}
   },
   template:`
   <div v-if="!team" class="rd-panel rd-empty">暂无巡检结果，请刷新后重试。</div>
@@ -129,6 +145,40 @@ window.DeliveryPatrol = {
         </div>
       </article>
     </section>
+    <section v-if="team.followups?.length" class="rd-panel rdi-followups">
+      <div class="rd-bar"><h3>执行与复核</h3><small>按最新业务记录核对 · {{time(d.patrol.checked_at)}}</small></div>
+      <p>每个风险跟进最近一次正式决策。关联协作可通知执行人，处理结果由原业务记录确认。</p>
+      <article v-for="r in team.followups" :key="r.key" class="rdi-row rdi-followup">
+        <div class="rd-bar">
+          <span class="rd-tag" :class="tone(r.stage)">{{r.stage}}</span>
+          <strong>{{r.title}}</strong>
+          <small>{{name(r.actor)}} · {{r.choice}}</small>
+          <span class="rd-spacer"></span>
+          <button v-if="r.kind==='project'" class="rd-link" @click="go('项目设置')">核对项目排期</button>
+          <button v-else-if="r.kind==='versions' && versions.some(v=>v.id===r.target_id)" class="rd-link"
+            @click="go('发布风险评估',r.target_id)">核对发布条件</button>
+          <button v-else-if="rows.has(r.target_id)" class="rd-link" @click="open(r.target_id)">查看原单</button>
+          <button v-if="r.can_link" class="rd-btn" :disabled="busy" @click="checkFlow(r)">预览协作</button>
+        </div>
+        <p>{{r.evidence}}</p>
+        <div class="rd-bar rdi-steps" v-if="r.flow_id">
+          <b>协作 #{{r.flow_id}} · {{flowLabel[r.flow_status]}}</b>
+          <button v-if="openFlow" class="rd-link" :disabled="busy" @click="showFlow(r)">查看协作</button>
+          <small v-if="r.flow_status==='stopped'">停止协作不改变原风险，仍须核对处理结果。</small>
+          <button v-for="s in r.steps" :key="s.id" class="rd-link" @click="open(s.id)">
+            {{name(s.owner_id)}} · {{s.title}} · {{s.due||'未排期'}}
+          </button>
+          <small v-for="msg in r.issues" :key="msg">{{msg}}</small>
+        </div>
+        <details v-if="r.history.length">
+          <summary>复核记录（{{r.history.length}}）</summary>
+          <div v-for="event in [...r.history].reverse()" class="rdi-log">
+            <small>{{time(event.at)}}　决策 #{{event.decision_id}}</small>
+            <div><b>{{event.stage}}</b> · {{event.evidence}}</div>
+          </div>
+        </details>
+      </article>
+    </section>
     <section v-if="team.metrics.late_tasks||notices.length" class="rd-panel">
       <h3>普通提醒</h3>
       <p>这些事项暂不进入巡检待办。</p>
@@ -140,13 +190,33 @@ window.DeliveryPatrol = {
     </section>
     <details class="rd-panel">
       <summary>处理记录（{{team.history.length}}）</summary>
-      <p>最近 50 条 · 决策仅作记录，排期、缺陷和发布状态请在原事项中更新。</p>
+      <p>最近 50 条 · 记录决策后仍需在原事项中更新排期、缺陷和发布状态。</p>
       <div v-for="h in team.history" :key="h.id" class="rdi-log">
         <div class="rd-bar"><strong>{{h.title}}</strong><span class="rd-tag">{{h.choice}}</span>
           <span class="rd-spacer"></span><small>{{name(h.actor)}} · {{time(h.action_at)}}</small></div>
         <p>{{h.reason}}</p><div v-if="h.note" class="rdi-note">{{h.note}}</div>
       </div>
     </details>
+    <el-dialog v-if="plan" :model-value="true" title="核对巡检协作" width="min(570px,94vw)" append-to-body
+      class="rd-dialog rdi-dialog" :show-close="!busy" :close-on-click-modal="false" :close-on-press-escape="!busy" @close="plan=null">
+      <strong>{{plan.item.title}} · {{plan.item.choice}}</strong>
+      <p v-if="plan.flow.id">已存在协作 #{{plan.flow.id}}，确认关联后沿用当前分工，不重复派发。</p>
+      <p v-else>请核对当前全部步骤。启动后向执行人发送站内待办，自动跟进后续交接，每天 9 点起提醒当日到期和逾期事项。</p>
+      <div style="max-height:42vh;overflow:auto">
+        <div v-for="step in plan.flow.steps" :key="step.key" class="rdi-log">
+          <b>{{step.role}} · {{step.owner}}</b>　{{step.due||'未设截止日期'}}
+          <div>{{step.title}}</div>
+        </div>
+        <p v-for="msg in plan.flow.issues" :key="msg">{{msg}}</p>
+      </div>
+      <p v-if="!plan.flow.can_start&&!plan.flow.id">暂无可交接步骤，请先核对原事项及经办人。</p>
+      <template #footer>
+        <button class="rd-btn" :disabled="busy" @click="plan=null">取消</button>
+        <button class="rd-btn primary" :disabled="busy||(!plan.flow.can_start&&!plan.flow.id)" @click="linkFlow">
+          {{plan.flow.id?'确认关联':'确认启动'}}
+        </button>
+      </template>
+    </el-dialog>
     <el-dialog v-if="editor" :model-value="true" title="记录决策" width="min(520px, 94vw)" class="rd-dialog rdi-dialog" append-to-body
       :show-close="!busy" :close-on-click-modal="false" :close-on-press-escape="!busy" @close="editor=null">
       <strong>{{editor.title}}</strong>
@@ -162,7 +232,7 @@ window.DeliveryPatrol = {
           <textarea aria-label="决策说明" v-model="note" maxlength="500" rows="4" placeholder="请记录处理依据和下一步安排，团队成员可查看"></textarea>
         </label>
       </div>
-      <p>记录后请在原事项中落实决策。风险不变且未消除时，7 天后再次提醒。</p>
+      <p>记录后可在「执行与复核」跟进处理结果，暂不通知执行人。风险不变且未消除时，7 天后再次提醒。</p>
       <template #footer>
         <button class="rd-btn" :disabled="busy" @click="editor=null">取消</button>
         <button class="rd-btn primary" :disabled="busy||!choice||!note.trim()" @click="record(editor)">确认记录</button>

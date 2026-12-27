@@ -313,10 +313,13 @@ def fetch_link(db: Session, user: str, url: str, kind: str, parent: str = "") ->
         return [source_brief(None, source_type=typ, title=url, url=url, status="failed", message=str(e), parent=parent)]
     out = []
     if typ == "figma":
+        from . import design_graph
         res["text"] = f"Figma 版本 {res['version']} · {res['fetched_at']}\n{res['text']}"
     att = save_source(db, user, source_type=typ, title=res["title"], url=url,
                       kind="design" if typ == "figma" else kind, text=res["text"]) if res["text"] or not res.get("files") else None
     out.append(source_brief(att, source_type=typ, title=res["title"], url=url, parent=parent))
+    if typ == "figma" and att and res.get("graph"):
+        design_graph.store_attachment(db, att.id, None, res)
     if res.get("files"):
         out[-1]["files"] = res["files"]
     if typ == "yuque" and res.get("scan"):

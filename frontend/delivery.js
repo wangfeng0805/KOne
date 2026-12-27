@@ -177,6 +177,16 @@
           return false
         }
       }
+      async function reportPublication(project_id,record){
+        const query=new URLSearchParams({project_id,story_id:record.id})
+        const history=await props.api('/api/delivery/reviews?'+query,{quiet:true}).catch(()=>null)
+        const documents=history?.items?.find(item=>item.round_id===record.review_round_id)?.documents
+        if(documents?.length && documents.every(doc=>doc.publication_status)){
+          ElementPlus.ElMessage.success('产品评审已通过，PRD 已同步到 AI 知识库')
+        }else{
+          ElementPlus.ElMessage.warning('产品评审已通过，未能确认同步结果。请在需求详情中核对评审资料。')
+        }
+      }
       async function act(data,scope=project.value,onConflict){
         if(busy.value)return null
         busy.value=true;serial++
@@ -189,12 +199,13 @@
             error.value='更改已保存，暂时无法载入最新数据。请重新加载。'
             return null
           }
-          ElementPlus.ElMessage.success({message:'已保存',duration:1600,grouping:true})
+          if(data.op==='story_review' && data.passed && record.review_round_id)await reportPublication(pid,record)
+          else ElementPlus.ElMessage.success({message:'已保存',duration:1600,grouping:true})
           return record
         }catch(e){
           if(e.status===409&&onConflict){
             await load(pid)
-            if(project.value?.id===pid)onConflict(!error.value)
+            if(project.value?.id===pid)onConflict(!error.value,e.message)
           }else if(e.status===409||e.status===403){
             draft.value=null;productForm.value=null;detail.value=0;reset.value++
             await load(atHome.value?0:pid)
@@ -202,15 +213,17 @@
           return null
         }finally{busy.value=false}
       }
-      async function patrolAction(decision){
+      async function patrolAction(decision,path=decision?'decision':'run'){
         if(busy.value||switching.value)return false
         busy.value=true;serial++
         const pid=atHome.value?0:project.value.id
         try{
-          const result=await props.api('/api/delivery/patrol/'+(decision?'decision':'run'),{
+          const result=await props.api('/api/delivery/patrol/'+path,{
             method:'POST',json:{project_id:pid,...decision}})
+          if(path==='preview')return result
           const refreshed=await load(pid)
           if(!refreshed)error.value='操作已完成，请重新加载最新巡检结果。'
+          else if(path==='link')ElementPlus.ElMessage.success('已关联任务协作，处理结果将在巡检中复核')
           else ElementPlus.ElMessage.success(decision?(decision.choice==='明天提醒'?'明天再提醒':'决策已记录'):'巡检完成，共 '+result.teams+' 个工作区')
           return true
         }catch(e){
@@ -222,7 +235,8 @@
         }finally{busy.value=false}
       }
       const inspect=()=>patrolAction()
-      Vue.provide('deliveryPatrol',{inspect,decide:patrolAction})
+      Vue.provide('deliveryPatrol',{inspect,decide:patrolAction,preview:id=>patrolAction({decision_id:id},'preview'),
+        link:(id,token)=>patrolAction({decision_id:id,token},'link')})
       function go(target,id=0,fromAssistant=false){
         if(target==='测试计划'){emit('plan',id,d.value.plans.find(x=>x.id===id)?.library_id);return}
         if(target==='产品知识库'||target==='测试用例库'){emit('asset',target,project.value);return}
@@ -326,7 +340,13 @@
         document.removeEventListener('visibilitychange',refreshVisible)
         clearInterval(timer);serial++
       })
-      return {reset,inspect,d,error,busy,updated,page,focusId,pane,groups,project,manager,screen,go,open,act,load,
+      const storyDesk=Vue.inject('storyDesk',null)
+      function panorama(){
+        const item={project_id:project.value.id,kind:'stories',id:chosen.value.id}
+        detail.value=0
+        storyDesk.show(item)
+      }
+      return {storyDesk,panorama,reset,inspect,d,error,busy,updated,page,focusId,pane,groups,project,manager,screen,go,open,act,load,
         configure,selectProject,openAssistantItem,draft,editing,person,config,directory,candidates,mods,saveProject,
         routes,labels,personName,stamp,detail,chosen,reviewed,links,fields,history,todos,todo,comment,reply,
         stateOf,options,others,atHome,tab,work,home,switching,productForm,catalog,newProduct,saveProduct,shortcut,
@@ -496,6 +516,7 @@
               <div class="rd-bar"><span class="rd-tag">{{labels[chosen.kind]}} #{{chosen.id}}</span><span class="rd-spacer"></span><button class="rd-link" @click="go(routes[chosen.kind],chosen.id)">前往{{routes[chosen.kind]}} →</button></div>
               <h2>{{chosen.title}}</h2>
               <template v-if="chosen.kind==='stories'">
+                <button v-if="storyDesk?.enabled" type="button" class="rd-btn" @click="panorama">需求全景</button>
                 <delivery-delegate v-if="reviewed(chosen)" :story="chosen" :key="chosen.review_round_id"/>
                 <delivery-review-materials v-if="chosen.review_round_id || chosen.has_review_history" :key="chosen.review_round_id+':'+chosen.status+':'+d.can_qa" :story="chosen" :history="true"/>
               </template>

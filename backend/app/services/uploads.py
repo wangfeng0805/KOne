@@ -51,8 +51,10 @@ def read_screenshot(file: UploadFile, maximum: int, max_pixels: int = MAX_PIXELS
     # Derive the response type from decoded content, never from a supplied filename or MIME type.
     try:
         with Image.open(BytesIO(data), formats=list(IMAGE_TYPES)) as image:
+            if max(image.size) > 65535:
+                raise HTTPException(422, "单边不能超过 65535 像素")
             if image.width * image.height > max_pixels:
-                raise HTTPException(422, "单张图片不能超过 2400 万像素")
+                raise HTTPException(422, f"单张图片不能超过 {max_pixels//10_000} 万像素")
             if getattr(image, "is_animated", False):
                 raise HTTPException(422, "请上传静态图片")
             media_type = IMAGE_TYPES[image.format]

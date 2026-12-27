@@ -15,7 +15,7 @@ async function main() {
     for (const file of ['vendor/index','app','delivery','delivery-work']) {
       await page.addStyleTag({path:path.join(root,file+'.css')})
     }
-    for (const file of ['vendor/vue.global.prod','vendor/index.full.min','delivery-review','delivery-work','delivery']) {
+    for (const file of ['vendor/vue.global.prod','vendor/index.full.min','feature-specs','delivery-review','delivery-work','delivery']) {
       const js = path.join(root,file+'.js')
       await page.addScriptTag({path:js})
     }
@@ -37,6 +37,8 @@ async function main() {
         if(pathname==='/api/delivery'){
           if(!json)return structuredClone(data)
           fixture.sent.push(json)
+          if(json.op==='story_review' && fixture.blockApproval)
+            throw Object.assign(Error('已有更新的评审版本，请退回后重新选版'),{status:409})
           return {record:story}
         }
         if(url===snapshot.url)return new Response(Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='),c=>c.charCodeAt(0)),{headers:{'Content-Type':'image/png'}})
@@ -48,7 +50,8 @@ async function main() {
         if(!json && q.get('story_id')!=='20')throw Error('需求不一致')
         if(pathname==='/api/delivery/reviews')
           return {items:[fixture.restricted?{round_id:90,status:story.status,restricted:true,documents:[]}:{...round,status:story.status==='待拆分'?'已通过':story.status},
-            {round_id:80,status:'技术退回',design:'上轮设计按元计算',technical_review:{by:1,passed:false,note:'退款金额需支持角分'},documents:[]}]}
+            {round_id:80,status:'技术退回',design:'上轮设计按元计算',technical_review:{by:1,passed:false,note:'退款金额需支持角分'},
+              documents:[{name:'订单退款',revision_id:7,publication_status:'archived'}]}]}
         if(pathname==='/api/delivery/delegate'){
           if(!json && fixture.expired)throw Error('请重新核对资料权限')
           if(json){
@@ -79,6 +82,7 @@ async function main() {
     await button('提交产品评审').click()
     await dialog.waitFor()
     assert.ok(await button('关联 PRD 评审版本', dialog).isVisible(),'产品可关联已保存的 PRD 评审版本')
+    assert.match(await dialog.innerText(),/产品评审通过.*AI 知识库/)
     await button('关联 PRD 评审版本', dialog).click()
     await dialog.getByLabel('PRD 文档',{exact:true}).selectOption('70')
     assert.ok(await submit.isDisabled())
@@ -114,6 +118,19 @@ async function main() {
     await dialog.waitFor({state:'hidden'})
     assert.equal((await latest()).prd,'传统正文')
     assert.equal((await latest()).prd_revisions,undefined)
+    await page.evaluate(()=>{fixture.doc.published_revision_id=13})
+    await button('提交产品评审').click()
+    await button('关联 PRD 评审版本',dialog).click()
+    await dialog.getByLabel('PRD 文档',{exact:true}).selectOption('70')
+    const versions=dialog.getByLabel('评审版本',{exact:true})
+    assert.equal(await versions.locator('option[value="11"]:disabled').count(),1)
+    assert.equal(await versions.locator('option[value="13"]:enabled').count(),1)
+    assert.match(await dialog.innerText(),/已发布.*R13.*更早版本/)
+    await close(dialog)
+    await change({review_round_id:0,status:'待产品评审',prd:'传统正文'})
+    await button('产品评审').click()
+    assert.match(await dialog.innerText(),/未关联 PRD 版本.*不会同步/)
+    await close(dialog)
 
     // Private supplements must never become the default contents of a public draft.
     await change({review_round_id:90,has_review_history:true,status:'产品退回',prd:'项目内受控资料',prototype:'https://example.invalid/private'})
@@ -132,10 +149,31 @@ async function main() {
     assert.ok(await submit.isEnabled())
     await close(dialog)
     await page.evaluate(()=>{fixture.restricted=false})
+    await button('产品评审').click()
+    await dialog.getByText('与现行 PRD 不同').waitFor()
+    assert.match(await dialog.innerText(),/确认通过.*锁定.*AI 知识库.*归档/)
+    assert.match(await dialog.innerText(),/新来源默认允许小卡引用.*已有来源沿用原授权/)
+    await page.evaluate(()=>{fixture.blockApproval=true})
+    await dialog.getByLabel('评审意见').fill('核对审批版本')
+    await submit.click()
+    await dialog.getByRole('alert').filter({hasText:'已有更新的评审版本'}).waitFor()
+    assert.equal(await dialog.getByLabel('评审意见').inputValue(),'核对审批版本')
+    await dialog.getByLabel('评审结论').selectOption({label:'退回修改'})
+    assert.match(await dialog.innerText(),/退回.*不会更新 AI 知识库/)
+    assert.doesNotMatch(await dialog.innerText(),/确认通过.*锁定/)
+    // A deployment without publication receipts must not claim the PRD was synchronized.
+    await page.evaluate(()=>{fixture.blockApproval=false})
+    await dialog.getByLabel('评审结论').selectOption({label:'通过'})
+    await submit.click()
+    await dialog.waitFor({state:'hidden'})
+    await page.getByText(/评审已通过.*未能确认同步结果/).waitFor()
+    await page.evaluate(()=>{fixture.round.documents[0].publication_status='current'})
     await change({status:'待技术评审',design:'按分求和'})
     await button('技术评审').click()
     await dialog.getByText(/退款页/).waitFor()
     assert.match(await dialog.innerText(),/按分求和/)
+    assert.match(await dialog.innerText(),/AI 知识库生效中/)
+    assert.doesNotMatch(await dialog.innerText(),/确认通过.*锁定/)
     await close(dialog)
     const label='委派小卡分析测试点并生成覆盖矩阵'
     assert.equal(await button(label).count(),0)
@@ -146,6 +184,8 @@ async function main() {
     assert.match(await drawer.innerText(),/上轮设计按元计算/)
     assert.match(await drawer.innerText(),/退款金额需支持角分/)
     assert.match(await drawer.innerText(),/与现行 PRD 不同/)
+    assert.match(await drawer.innerText(),/AI 知识库生效中/)
+    assert.match(await drawer.locator('details').innerText(),/AI 知识库已归档/)
     assert.equal(await drawer.getByRole('link',{name:'Figma 原稿'}).getAttribute('href'),'https://www.figma.com/design/example?node-id=5-3')
     assert.ok(await drawer.locator('.el-drawer__body').evaluate(e=>e.scrollWidth<=e.clientWidth+2))
     await page.evaluate(()=>{fixture.fail=true})
