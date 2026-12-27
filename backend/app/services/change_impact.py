@@ -132,10 +132,6 @@ def _point(row, evidence):
         if re.search(pat, subject):
             return "直接影响", f"与变更材料中的{name}相关"
     if matched and not dependency:
-        # 外围说明也可能承载退票时限等检查，前面独立标出的风险应保留到最后一层。
-        ticket = ticketing_rules.inspect(row)
-        if ticket and ticket.risk:
-            return "关联回归", f"保留票务{ticket.risk}检查"
         return "暂缓", f"需求和确认范围未指向{matched[0][0]}，建议在完整测试复核"
     if dependency:
         return "关联回归", f"需核对{dependency}是否受变更影响"
@@ -163,6 +159,9 @@ def _classify(group, rows, minimum, evidence, titles):
         kind, reason = _point({"point": title}, evidence)
         if kind in ("直接影响", "关联回归"):
             return kind, reason + "，保留流程全部步骤"
+    # 仅在整组将被暂缓时保护票务风险。沿用流程审核的结论，避免以外围关键词覆盖异常和边界。
+    if group.get("kind") in ("异常", "边界") and any(ticketing_rules.inspect(p) for p in rows):
+        return "关联回归", f"保留票务{group['kind']}检查"
     return checks[0]
 
 

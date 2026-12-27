@@ -229,22 +229,35 @@ def test_ticketing_core_actions_and_races_have_explicit_evidence():
 @pytest.mark.parametrize("first,second", [
     ("手续费100分", "手续费200分"), ("手续费100元", "手续费100分"),
     ("费率为0.10", "费率为0.20"), ("按第一档计费", "按第二档计费"),
+    ("应退90元，手续费10元", "手续费90元，应退10元"),
+    ("应退金额上限为100元", "应退金额下限为100元"),
+    ("应退金额 > 100元", "应退金额 < 100元"),
 ])
 def test_distinct_fees_and_tiers_in_structured_expectations(first, second):
     scenes, _ = aggregate(*(point("退票试算手续费", expected=fee) for fee in (first, second)))
     assert len(scenes) == 2
 
 
-def test_ticketing_side_branch_with_hidden_clock_is_still_included():
-    row = dict(point("退票说明排版保存", expected="开场后24小时内可退", source="使用说明"), id="T01")
+@pytest.mark.parametrize("title,expected,kind", [
+    ("退票说明排版保存", "开场后24小时内可退", "边界"),
+    ("座位图图例配色保存，售罄时拦截提交", "", "异常"),
+    ("退票说明排版保存，申请时限上限为三天", "", "边界"),
+    ("退票说明排版保存，时段参数为空", "", "边界"),
+])
+def test_side_branch_cannot_defer_a_protected_flow(title, expected, kind):
+    row = dict(point(title, expected=expected, source="使用说明"), id="T01")
     notes, _ = point_evaluation.evaluate([row], "票务", {})
     row["refinement"], = notes
     scenes = business_scenarios.aggregate([row])["groups"]
     flows = business_flows.aggregate(scenes, [row])["groups"]
     risk = risk_scope.assess(flows, scenes, [row])
-    state = dict(confirmed=dict(selected_scopes=["阶梯退票"]))
+    assert flows[0]["kind"] == kind and risk["ratings"]["F001"]["minimum"] == "standard"
+    state = dict(confirmed=dict(selected_scopes=["选座锁座与阶梯退票"]))
     impact = change_impact.assess(flows, scenes, [row], risk, state)
-    assert flows[0]["kind"] == "边界" and impact["ratings"]["F001"]["included"]
+    assert impact["ratings"]["F001"]["category"] == "关联回归"
+    state["confirmed"]["custom_note"] = "修改座位图图例配色、退票说明排版"
+    impact = change_impact.assess(flows, scenes, [row], risk, state)
+    assert impact["ratings"]["F001"]["category"] == "直接影响"
 
 
 def test_explicit_operations_outside_ticketing_routes_keep_generic_grouping():
@@ -252,3 +265,20 @@ def test_explicit_operations_outside_ticketing_routes_keep_generic_grouping():
     scenes, flows = aggregate(*rows, point("锁座成功"))
     assert scenes[0]["point_ids"] == ["T01", "T02"] and scenes[0]["title"] == "选座订单 · 查询订单"
     assert len(flows) == 2
+
+
+@pytest.mark.parametrize("expected,kind", [
+    ("已核销，系统拦截", "异常"), ("申请被驳回", "异常"),
+    ("最晚可在演出前 24 小时提出申请", "边界"),
+])
+def test_structured_refund_exceptions_cannot_join_success(expected, kind):
+    scenes, flows = aggregate(point("提交退票申请", expected="申请成功"), point("提交退票申请", expected=expected),
+                              point("退票成功"))
+    assert len(scenes) == 3
+    assert flows[0]["scene_ids"] == ["S001", "S003"]
+    assert flows[1]["scene_ids"] == ["S002"] and flows[1]["kind"] == kind
+
+
+def test_performance_id_separator_does_not_change_tickets():
+    _, flows = aggregate(point("场次：A 查询座位图"), point("场次：B 锁座成功"), point("场次A 锁座成功"))
+    assert [f["scene_ids"] for f in flows] == [["S001", "S003"], ["S002"]]
