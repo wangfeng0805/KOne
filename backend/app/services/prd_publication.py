@@ -8,6 +8,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from ..ai_platform.spaces import bind
 from ..db import Base
+from ..domain.product_catalog import canonical_product
 from ..domain.errors import SourceError
 from ..models import ArchiveDocument, EnterpriseSource, FeaturePrdRevision, FeatureSpec
 from . import archive_knowledge, design_graph, enterprise, feature_prd
@@ -47,6 +48,22 @@ def _status(publication, source):
     if not source or source.status != 'active' or source.revision != publication.source_revision:
         return 'revoked'
     return 'current' if source.allow_ai else 'restricted'
+
+
+def comparison_base(db, feat, products):
+    """Document readers may compare a published PRD even if AI retrieval is disabled."""
+    pub = latest_publication(db, feat.id)
+    if not pub:
+        return None
+    source = EnterpriseSource
+    src = (db.query(source.id, source.library_id, source.url, source.product, source.status,
+                    source.revision, source.allow_ai).filter(source.id == pub.source_id).first())
+    if _status(pub, src) == 'revoked':
+        return None
+    if (feat.promoted_source_id != src.id or src.library_id != feat.library_id
+            or src.url != canonical(feat) or canonical_product(src.product) not in products):
+        raise HTTPException(403, '生效版不在本项目可访问的文档范围内')
+    return pub.revision_id
 
 
 def summary(db, feat):

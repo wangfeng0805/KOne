@@ -236,3 +236,4 @@
 | `R-RD-68` 复核待办与历史 | `test_story_impact.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-180` | 本人回复一次，来源或分工变化后旧待办失效 |
 | `R-RD-69` 送审前 AI 预检 | `test_prd_precheck.py`, `test_operation_guide.py` | `delivery-review.cjs`, `delivery-review-http.cjs`, `delivery-guide.cjs`, `delivery-cycle.cjs`, `delivery-trio.cjs` | `KONE-REG-181`, `KONE-REG-183`, `KONE-REG-184`, `KONE-REG-185` | 核对选定版本与输入变化、授权、跳过与另行确认，确保不改稿、不自动送审或发布 |
 | `R-RD-70` 预检建议与依据 | `test_prd_precheck_engine.py`, `test_prd_precheck.py`, `test_operation_guide.py` | `delivery-review.cjs`, `prd-editor.cjs` | `KONE-REG-181`, `KONE-REG-182`, `KONE-REG-184` | 模拟模型验证脱敏节选、双边引文、三类建议与本地检查。真实模型建议质量需另行抽检 |
+| `R-RD-71` 评审版本对比生效版 | `test_review_diff.py`, `test_operation_guide.py` | `delivery-review-http.cjs` | `KONE-REG-188` | 从打开时的同篇生效版对比到所选版或该轮锁定版，核对增删行号、快照引用、长文摘要、工作稿隔离、撤回及整轮权限 |

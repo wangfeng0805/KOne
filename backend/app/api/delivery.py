@@ -35,6 +35,16 @@ def review_options(project_id: int = Query(gt=0, lt=2**31), library_id: int = Qu
     return delivery_review.options(db, user, project_id, library_id)
 
 
+@router.get('/review-diff')
+def review_diff(response: Response, project_id: int = Query(gt=0, lt=2**31),
+                library_id: int = Query(gt=0, lt=2**31), feature_id: int = Query(gt=0, lt=2**31),
+                revision_id: int = Query(gt=0, lt=2**31), story_id: int = Query(0, ge=0, lt=2**31),
+                round_id: int = Query(0, ge=0, lt=2**31), db: Session = Depends(get_db),
+                user: User = Depends(current_user)) -> dict:
+    response.headers['Cache-Control'] = 'private, no-store'
+    return delivery_review.comparison(db, user, project_id, library_id, feature_id, revision_id, story_id, round_id)
+
+
 class ReviewPrecheck(BaseModel):
     model_config = ConfigDict(extra='forbid')
     confirmed: bool = Field(strict=True)

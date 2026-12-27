@@ -13,7 +13,7 @@ from ..db import Base
 from ..domain.product_catalog import canonical_product
 from ..models import FeaturePrdRevision, FeatureSpec, GenerationJob, Library, Profile, User
 from ..models.knowledge import PrdFile
-from . import design_graph, feature_prd, prd_publication, visual_review
+from . import design_graph, feature_prd, prd_publication, review_diff, visual_review
 from .delivery import Context, Entry, Project, ProjectRequest, check, require_access
 
 
@@ -83,12 +83,17 @@ def _features(db: Session, user: User, project: dict | None = None, library_id: 
     return query
 
 
-def options(db: Session, user: User, project_id: int, library_id: int) -> dict:
-    project = _project(db, user, project_id)
+def _selectable(db: Session, user: User, project: dict, lid: int):
     require_access(user.role == 'admin' or '产品' in project['roles'].get(str(user.id), []))
-    lid = project['library_id'] or library_id or 1
     query = _features(db, user, project, lid)
     require_access(query is not None)
+    return query
+
+
+def options(db: Session, user: User, project_id: int, library_id: int) -> dict:
+    project = _project(db, user, project_id)
+    lid = project['library_id'] or library_id or 1
+    query = _selectable(db, user, project, lid)
     check(db.get(Library, lid), '请选择有效的资料库')
     f, r = FeatureSpec, FeaturePrdRevision
     features = (query.with_entities(f.id.label('feature_id'), f.product, f.module_name, f.name,
@@ -144,6 +149,36 @@ def _visible_rounds(db: Session, user: User, projects: dict[int, dict], reviews:
         ):
             allowed[row.id] = {d.feature_id: features[d.feature_id] for d in row.documents}
     return allowed
+
+
+def comparison(db: Session, user: User, project_id: int, library_id: int, feature_id: int,
+               revision_id: int, story_id: int, round_id: int) -> dict:
+    """A reviewer may compare only the precise attachment of a fully readable round."""
+    project = _project(db, user, project_id)
+    check(bool(story_id) == bool(round_id), '请同时指定研发需求和评审轮次')
+    if round_id:
+        _story(db, project_id, story_id)
+        row = (_rounds(db, project_id, access_only=True)
+               .filter_by(story_id=story_id, round_id=round_id, library_id=library_id).first())
+        require_access(row and row.id in _visible(db, user, project, [row]) and any(
+            d.feature_id == feature_id and d.revision_id == revision_id for d in row.documents))
+        query = db.query(FeatureSpec)
+    else:
+        query = _selectable(db, user, project, library_id)
+    f, r = FeatureSpec, FeaturePrdRevision
+    feat = (query.with_entities(f.id, f.library_id, f.product, f.promoted_source_id)
+            .filter(f.id == feature_id, f.library_id == library_id).first())
+    products = _products(project)
+    require_access(feat and canonical_product(feat.product) in products)
+    baseline = prd_publication.comparison_base(db, feat, products)
+    # Never select the editor's current_prd, including when a newer draft exists.
+    bodies = dict(db.query(r.id, r.current_prd).filter(r.feature_id == feature_id,
+                                                     r.id.in_([revision_id, baseline])).all())
+    require_access(bodies.get(revision_id, '').strip())
+    if not baseline:
+        return dict(available=False, reason='尚未发布或生效版已撤回，暂时无法对比。')
+    require_access(bodies.get(baseline))
+    return review_diff.compare(db, library_id, feature_id, baseline, revision_id, bodies)
 
 
 def visible_jobs(db: Session, user: User, query: Query) -> Query:

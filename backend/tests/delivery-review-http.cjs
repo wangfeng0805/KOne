@@ -137,6 +137,10 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
     for(const [action,label,note] of [['产品评审','评审意见','按指定版本验证'],['技术设计','技术设计方案','金额使用分，按交易号去重'],['技术评审','评审意见','已核对金额精度']]) {
       await button(action).click()
       await dialog.getByText('与现行 PRD 不同').waitFor()
+      if(action==='技术评审'){
+        await button('对比生效版',dialog).click()
+        await dialog.getByText('正文一致',{exact:true}).waitFor()
+      }
       if(action==='产品评审')assert.match(await dialog.innerText(),/确认通过.*锁定.*AI 知识库/)
       else await dialog.getByText('AI 知识库生效中').waitFor()
       await dialog.getByLabel(label).fill(note)
@@ -200,18 +204,48 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
 
     const newer=(await api(featurePath+'/revisions')).items[0]
     await create('story_edit',{id:story.id,module,title:story.title,description:story.description,criteria:story.criteria,note:'补充规则'})
-    await create('story_submit',{id:story.id,library_id:1,prd_revisions:[{
-      feature_id:feature.id,revision_id:newer.id,expected_updated_at:(await api(featurePath)).updated_at
-    }]})
     await page.goto(origin)
     await enter()
+    await button('提交产品评审').click()
+    await button('关联 PRD 评审版本',dialog).click()
+    await dialog.getByLabel('PRD 文档',{exact:true}).selectOption(String(feature.id))
+    await dialog.getByLabel('评审版本',{exact:true}).selectOption(String(newer.id))
+    await button('添加版本',dialog).click()
+    async function compareVersion(round) {
+      const [response]=await Promise.all([
+        page.waitForResponse(r=>r.url().includes('/api/delivery/review-diff?')),
+        button('对比生效版',dialog).click()
+      ])
+      assert.ok(response.ok())
+      const params=new URL(response.url()).searchParams
+      assert.equal(params.get('round_id'),round)
+      assert.equal(params.get('story_id'),round ? String(story.id) : null)
+      const diff=dialog.locator('.rdr-diff')
+      await diff.getByText(/退款期限为7天/).waitFor()
+      assert.match(await diff.innerText(),/退款详情只计入成功流水/)
+      assert.match(await diff.locator('.rdr-change').first().textContent(),/移除 Figma\s*退款确认画框/)
+      assert.equal(await diff.locator('img, a').count(),0)
+      await button('收起对比',dialog).click()
+      assert.equal(await diff.count(),0)
+    }
+    await compareVersion(null)
+    await button('跳过预检',dialog).click()
+    const submission=await send()
     await button('产品评审').click()
+    await page.setViewportSize({width:390,height:844})
+    await compareVersion(String(submission.review_round_id))
+    await page.setViewportSize({width:1440,height:950})
+    console.log('PASS comparing selected and pinned PRD changes and Figma references to the published revision')
     await dialog.getByLabel('评审意见').fill('新版本核对通过')
     await send()
     await button('详情').click()
     await drawer.getByText(/历次评审/).click()
     await drawer.getByText('AI 知识库生效中').waitFor()
     await drawer.getByText('AI 知识库已归档').waitFor()
+    const oldRound=drawer.locator('.rdr-round').filter({hasText:'AI 知识库已归档'})
+    await button('对比生效版',oldRound).click()
+    await oldRound.getByText('所选版本早于当前生效版。').waitFor()
+    assert.match(await oldRound.locator('.rdr-diff .after').first().innerText(),/新增 Figma/)
     await page.keyboard.press('Escape')
     const {promoted_source:source,updated_at}=await api(featurePath)
     const draft='尚未送审的草稿，退款期限改为14天。'

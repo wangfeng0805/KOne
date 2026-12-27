@@ -40,6 +40,8 @@ def test_manual(client):
     for source in ("prd_editor", "archive_purify", "sources"):
         assert "figma" in guide.BY_ID[source]["related"]
     assert "关联 PRD 评审版本" in md.text and "打开小卡任务" in md.text
+    assert "对比生效版" in md.text and "快照引用" in md.text
+    assert {"prd_publish", "story_impact"} <= set(guide.BY_ID["rd_review"]["related"])
     assert "评审和委派都不会自动发布" not in md.text
     assert "产品评审通过后自动同步" in md.text and "旧版归档" in md.text
     for source in ("rd_review", "rd_delegate", "knowledge", "prd_editor", "prd_files", "feature_prd",
@@ -227,6 +229,11 @@ def test_chapter_questions(client):
         ("rd_review", "一次评审能关联几篇 PRD？", "10 篇"),
         ("rd_review", "在哪里看历次评审的技术设计？", "历次评审"),
         ("rd_review", "没有权限看评审资料怎么办？", "退回"),
+        ("rd_review", "送审前怎么对比生效版？", "添加版本"),
+        ("rd_review", "历次评审里的对比生效版以哪一版为准？", "打开对比时"),
+        ("rd_review", "对比生效版能看出 Figma 画面变化吗？", "像素"),
+        ("rd_review", "为什么不能对比生效版？", "全部 PRD"),
+        ("rd_review", "为什么不能对比生效版？", "撤回"),
         ("prd_publish", "PRD 评审通过后会自动同步到 AI 知识库吗？", "产品评审"),
         ("prd_publish", "评审中又保存了新版 PRD，小卡会用哪一版？", "第 8 版"),
         ("prd_publish", "旧版 PRD 归档后在哪里查看？", "历次评审"),
@@ -495,6 +502,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("需求评审超期怎么办？", "rd_request"),
         ("怎么把一条用户需求拆分成多个研发需求？", "rd_story"),
         ("如何关联 PRD 评审版本和 Figma 设计稿？", "rd_review"),
+        ("评审资料里怎么对比生效版？", "rd_review"),
         ("提交产品评审前怎么做 AI 预检？", "prd_precheck"),
         ("产品评审后 PRD 怎么自动同步到 AI 知识库？", "prd_publish"),
         ("研发需求怎么一键分析测试点并生成测试覆盖矩阵？", "rd_delegate"),
@@ -953,6 +961,9 @@ def test_guide_current_paths_and_discovery():
     ("PRD 同步到 AI 知识库失败怎么重试？", "prd_publish", "重试"),
     ("怎么把技术设计和 PRD 评审版本关联起来？", "rd_review", "技术评审"),
     ("评审资料里的 Figma 会自动更新吗？", "rd_review", "快照"),
+    ("PRD 评审版本怎么跟生效版对比？", "rd_review", "行号"),
+    ("历次评审在哪里对比生效版？", "rd_review", "该轮锁定"),
+    ("送审前如何对比生效版？", "rd_review", "不调用模型"),
     ("研发需求怎么委派小卡？", "rd_delegate", "打开小卡任务"),
     ("怎么把研发需求委派给小卡？", "rd_delegate", "打开小卡任务"),
     ("怎么委派研发需求给小卡？", "rd_delegate", "打开小卡任务"),

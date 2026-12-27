@@ -213,6 +213,13 @@
 .rdr-document:last-child { margin-bottom: 0; }
 .rdr-document .rd-muted { margin-top: 4px; font-size: 12px; }
 .rdr-body { max-height: 30dvh; overflow: auto; white-space: pre-wrap; margin-top: 8px; padding: 8px; background: #f6f9fb; }
+.rdr-diff { margin-top: 9px; max-height: 38dvh; overflow: auto; border: 1px solid var(--rd-line); border-radius: 6px; }
+.rdr-diff > .rd-bar, .rdr-diff > div:only-child, .rdr-diff > p { padding: 5px 9px; }
+.rdr-change { display: flex; gap: 10px; align-items: baseline; padding: 4px 9px; }
+.rdr-change b { min-width: 4ch; flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+.rdr-change span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rdr-change.before { color: #902d24; background: #fff1ef; }
+.rdr-change.after { color: #116445; background: #e9f8ef; }
 .rdr-design { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--rd-line); }
 .rdr-design img { max-width: 100%; display: block; margin-top: 8px; }
 .rdr-picker { display: grid; align-items: end; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap: 9px; margin-top: 9px; }

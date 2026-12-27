@@ -41,8 +41,69 @@
         <div v-if="error" class="rdr-error" role="alert">{{ error }}</div>
       </div>`
   }
+  function useComparison(p) {
+    const {api,projectId}=inject('deliveryReview')
+    const diff=ref(null), comparing=ref(false), diffError=ref('')
+    const query=computed(()=>{
+      const {library_id,feature_id,revision_id}=p.doc
+      const params={project_id:projectId.value,library_id,feature_id,revision_id}
+      if(p.roundId)Object.assign(params,{story_id:p.storyId,round_id:p.roundId})
+      return new URLSearchParams(params).toString()
+    })
+    let controller
+    function close(){
+      controller?.abort()
+      diff.value=null
+      diffError.value=''
+      comparing.value=false
+    }
+    // Reopen against the current publication and permissions, including for old rounds.
+    watch(query,close,{flush:'sync'})
+    onBeforeUnmount(close)
+    async function toggleDiff(){
+      if(diff.value || comparing.value){close();return}
+      controller=new AbortController()
+      const {signal}=controller
+      comparing.value=true
+      diffError.value=''
+      try {
+        const result=await api('/api/delivery/review-diff?'+query.value,{quiet:true,signal})
+        if(!signal.aborted)diff.value=result
+      } catch(e) {if(!signal.aborted)diffError.value=e.message}
+      finally {if(!signal.aborted)comparing.value=false}
+    }
+    return {diff,comparing,diffError,toggleDiff}
+  }
+  const Comparison = {
+    props:['diff'],
+    template:`
+      <section class="rdr-diff" aria-label="PRD 版本对比" tabindex="0">
+        <div v-if="!diff.available">{{ diff.reason }}</div>
+        <template v-else>
+          <div class="rd-bar">
+            <b>生效版 R{{ diff.baseline }} → 所选版 R{{ diff.target }}</b>
+            <span v-if="diff.same">正文一致</span>
+            <span v-else-if="diff.coarse">仅展示变更区间，区间内可能包含未改动的行。</span>
+            <span v-else>删除 {{ diff.removed }} 行 · 新增 {{ diff.added }} 行</span>
+          </div>
+          <p v-if="diff.target < diff.baseline" class="rdr-error">所选版本早于当前生效版。</p>
+          <template v-if="!diff.same">
+            <div v-for="d in diff.designs" class="rdr-change" :class="d.side">
+              <b>{{ d.side==='before' ? '移除' : '新增' }} Figma</b>
+              <span>{{ d.title }} · {{ d.version || '未标版本' }} · 节点 {{ d.node_id }}</span>
+            </div>
+            <div v-for="line in diff.lines" class="rdr-change" :class="line.side">
+              <b>{{ line.side==='before' ? (diff.coarse?'原':'−') : (diff.coarse?'新':'+') }} {{ line.number }}</b>
+              <span>{{ line.text || '（空行）' }}</span>
+            </div>
+            <p v-if="!diff.lines.length && !diff.designs.length">正文的配图引用或换行有变化，请查看正文核对。</p>
+            <p v-if="diff.truncated || diff.coarse" class="rd-muted">对比已节选，请结合「查看正文」核对完整内容。</p>
+          </template>
+        </template>
+      </section>`
+  }
   const ReviewDocument = {
-    props:['doc'], components:{Snapshot,PrdPublication:window.PrdPublication},
+    props:['doc','storyId','roundId'], components:{Snapshot,Comparison,PrdPublication:window.PrdPublication},
     setup(p) {
       const {api} = inject('deliveryReview')
       const loaded=ref(null), busy=ref(false), error=ref(''), show=ref(false)
@@ -61,7 +122,7 @@
       const body=computed(()=>(loaded.value?.current_prd || '').replace(
         /!\[([^\]\n]*)\]\(\/api\/enterprise\/features\/\d+\/images\/[0-9a-f]{32}\?library_id=\d+\)/g,
         (_,title)=>'【'+(title || 'PRD 插图')+'】'))
-      return {busy,error,show,body,designs,toggle}
+      return {busy,error,show,body,designs,toggle,...useComparison(p)}
     },
     template:`
       <div class="rdr-document">
@@ -71,10 +132,15 @@
           <prd-publication v-if="doc.publication_status" :status="doc.publication_status"/>
           <span v-if="doc.updated" class="rd-tag warn">与现行 PRD 不同</span>
           <button type="button" class="rd-link" @click="toggle" :aria-expanded="show" :disabled="busy">{{ busy ? '读取中…' : show ? '收起正文' : '查看正文' }}</button>
+          <button v-if="doc.published_revision_id || roundId" type="button" class="rd-link"
+                  @click="toggleDiff" :aria-expanded="!!diff">{{ comparing ? '取消对比' : diff ? '收起对比' : diffError ? '重试对比' : '对比生效版' }}</button>
           <slot/>
         </div>
         <div class="rd-muted">{{ [doc.product,doc.module_name,doc.version].filter(Boolean).join(' / ') }}</div>
         <div v-if="error" class="rdr-error" role="alert">{{ error }}</div>
+        <div v-if="comparing" role="status" class="rd-muted">正在对比生效版…</div>
+        <div v-if="diffError" class="rdr-error" role="alert">{{ diffError }}</div>
+        <comparison v-if="diff" :diff="diff"/>
         <div v-if="show" class="rdr-body" tabindex="0">{{ body }}</div>
         <snapshot v-for="design in designs" :key="design.url" :design="design" :doc="doc"/>
         <div v-if="designs && !designs.length" class="rd-muted">此版本未附 Figma 快照</div>
@@ -153,7 +219,7 @@
       </section>`
   }
   const ReviewRound = {
-    props:['item'],components:{ReviewDocument},
+    props:['item','storyId'],components:{ReviewDocument},
     setup(){return {stamp,link,personName:inject('deliveryReview').personName}},
     template:`
       <section class="rdr-round">
@@ -170,7 +236,7 @@
             <p>{{ item.description }}</p>
             <p><b>验收标准　</b>{{ item.criteria }}</p>
           </details>
-          <review-document v-for="doc in item.documents" :key="doc.revision_id" :doc="doc"/>
+          <review-document v-for="doc in item.documents" :key="doc.revision_id" :doc="doc" :story-id="storyId" :round-id="item.round_id"/>
           <template v-for="[key,title] in [['prd','PRD 补充'],['prototype','原型链接'],['design','技术设计']]" :key="key">
             <p v-if="item[key]"><b>{{ title }}　</b><a v-if="link(item[key])" class="rd-link" :href="item[key]" target="_blank" rel="noopener noreferrer">{{ item[key] }}</a><template v-else>{{ item[key] }}</template></p>
           </template>
@@ -207,10 +273,10 @@
         <p v-if="busy" role="status">正在读取评审资料…</p>
         <p v-else-if="error" role="alert" class="rdr-error">{{ error }} <button type="button" class="rd-link" @click="load">重试</button></p>
         <template v-else>
-          <review-round v-if="active" :item="active"/>
+          <review-round v-if="active" :item="active" :story-id="story.id"/>
           <details v-if="history && previous.length">
             <summary>历次评审 · {{ previous.length }}</summary>
-            <review-round v-for="item in previous" :key="item.round_id" :item="item"/>
+            <review-round v-for="item in previous" :key="item.round_id" :item="item" :story-id="story.id"/>
           </details>
         </template>
       </section>`
