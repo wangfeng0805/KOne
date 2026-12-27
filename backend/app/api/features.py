@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import User
 from ..services.archive_knowledge import product_options
-from ..services import feature_extractor as fe, feature_prd, feature_specs as fs, prd_templates
+from ..services import feature_extractor as fe, feature_prd, feature_specs as fs, prd_templates, prd_precheck
 from ..ai_platform.registry import roles
 from ..models.knowledge import PrdFile
 from ..services.auth import current_user, require_admin, require_qa
@@ -337,6 +337,22 @@ def create_comment(feature_id: int, body: CommentCreate, library_id: int = Query
 def remove_comment(feature_id: int, comment_id: int, library_id: int = Query(1, ge=1),
                    db: Session = Depends(get_db), user: User = Depends(document_user)):
     return feature_prd.delete_comment(db, library_id, feature_id, comment_id, user)
+
+
+class PrdPrecheckReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirmed: bool = Field(strict=True)
+    library_id: int = Field(1, strict=True, gt=0, lt=2**31)
+    expected_updated_at: datetime
+
+
+@router.post("/{feature_id}/precheck")
+def precheck_prd(feature_id: int, body: PrdPrecheckReq, response: Response, db: Session = Depends(get_db),
+                 user: User = Depends(document_user)):
+    if not body.confirmed:
+        raise HTTPException(422, "请先确认使用 AI 预检")
+    response.headers["Cache-Control"] = "private, no-store"
+    return prd_precheck.editor(db, user, feature_id, body.library_id, body.expected_updated_at)
 
 
 class PrdAskReq(BaseModel):

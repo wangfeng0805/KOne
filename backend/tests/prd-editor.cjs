@@ -13,8 +13,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
   try {
     const page = await browser.newPage({ viewport:{width:1440,height:960} });
     page.setDefaultTimeout(5000);
-    const errors = [], writes = [], authorizations = [];
-    let pm = false, file;
+    const errors = [], writes = [], authorizations = [], checks = [];
+    let pm = false, file, precheckConflict;
     const header = {id:'header-202701',name:'202701抬头样式',builtin:true,
       body:'# 次卡退款\n\n| 文档信息 | | | |\n|---|---|---|---|\n| 产品名称： | 会员卡 | 文档版本号： | 1.0 |\n| 产品负责： | 产品甲 | 文档创建日期： | 2027-01-01 |\n| 产品评审通过日期： | | 技术评审通过日期： | |\n| 禅道迭代链接 | | | |\n| 设计链接 | | | |\n| 参考交互链接 | | | |\n\n| 修订信息 | | | | |\n|---|---|---|---|---|\n| 版本编号 | 时间 | 修改者 | 修订内容 | 备注 |\n| 1.0 | 2027-01-01 | 产品甲 | 文档创建 | |\n| | | | | |\n| | | | | |'};
     let templates = {items:[header],default_id:header.id,revision:0};
@@ -65,6 +65,11 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
         return ok(doc);
       }
       if(p===base+'/501/images')return ok({url:img});
+      if(p===base+'/501/precheck' && req.method()==='POST'){
+        checks.push(req.postDataJSON());
+        if(precheckConflict)return route.fulfill({status:409,json:{detail:precheckConflict}});
+        return ok({mode:'local',warnings:['未接入模型'],findings:[],rule_count:0,token:'fixture'});
+      }
       if(p+url.search===img){
         if(req.headers().authorization!=='Bearer fixture')errors.push('unprotected read');
         return route.fulfill({contentType:'image/png',body:png});
@@ -102,6 +107,37 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     const body=page.locator('.prd-editor .ProseMirror');
     assert.equal(await body.locator('h2').textContent(),'转赠规则');
     assert.equal(await body.locator('td').count(),2);
+    const precheck=page.getByRole('dialog',{name:'PRD 预检'});
+    await button('AI 预检').click();
+    await precheck.waitFor();
+    assert.match(await precheck.innerText(),/已保存.*正文/);
+    assert.match(await precheck.innerText(),/次卡转赠/);
+    assert.match(await precheck.innerText(),/当前模型.*脱敏.*现行规则/);
+    assert.deepEqual(checks,[]);
+    await button('开始预检').click();
+    await precheck.getByText(/未接入模型/).waitFor();
+    assert.match(await precheck.innerText(),/未匹配到可引用的现行规则/);
+    assert.deepEqual(checks,[{library_id:1,expected_updated_at:time,confirmed:true}]);
+    assert.equal(writes.length,0);
+    await page.keyboard.press('Escape');
+    await precheck.waitFor({state:'hidden'});
+    await button('AI 预检').click();
+    await button('开始预检').waitFor();
+    assert.doesNotMatch(await precheck.innerText(),/未接入模型/);
+    precheckConflict='现行规则已变化，请重新预检。';
+    await button('开始预检').click();
+    await precheck.getByRole('alert').filter({hasText:'现行规则已变化'}).waitFor();
+    precheckConflict='';
+    await precheck.getByRole('button',{name:'重试',exact:true}).click();
+    await precheck.getByText(/未接入模型/).waitFor();
+    precheckConflict='PRD 已更新，请重新加载。';
+    doc.summary='更新后的摘要';
+    await button('重新预检').click();
+    await button('重新加载正文').click();
+    await precheck.waitFor({state:'hidden'});
+    await page.waitForFunction(()=>document.querySelector('input[placeholder^="一句话概述"]')?.value==='更新后的摘要');
+    assert.ok(await button('保存现行口径').isEnabled());
+    precheckConflict='';
     // Clean Feishu canvas: classic toolbar hidden by default, toggleable on demand
     assert.equal(await page.locator('.pd-tools').count(), 0);
     await button('格式工具栏').click();
@@ -139,6 +175,11 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     await body.locator('img[alt="转赠入口"]').waitFor();
     assert.equal(await page.locator('.knowledge-filters .el-tag').count(),0);
     assert(await button('同步至 AI 知识库').isDisabled());
+    await button('AI 预检').click();
+    await page.getByText(/请先保存.*再预检/).first().waitFor();
+    assert.ok(!await precheck.isVisible());
+    assert.equal(checks.length,4);
+    console.log('PASS editor precheck requires confirmation and a saved PRD');
     await button('保存现行口径').click();
     await page.waitForFunction(()=>!document.querySelector('.fw-actions button.is-loading'));
     assert.equal(writes.length,1);
@@ -269,6 +310,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
       await pick(module,'次卡');
       await dialog.getByRole('button',{name:'创建并编辑'}).click();
       await body.waitFor();
+      assert.ok(await button('AI 预检').isEnabled());
       await body.locator('th[colspan="4"]').getByText('文档信息').waitFor();
       assert.equal(await body.locator('td[colspan="3"]').count(),3);
       await body.locator('th[colspan="5"]').getByText('修订信息').waitFor();

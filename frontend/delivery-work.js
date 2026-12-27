@@ -1,12 +1,13 @@
 // The hub owns project state. Dialog drafts remain local until the action succeeds.
 window.DeliveryWork = {
   name: 'DeliveryWork',
-  components: {DeliveryRevisionPicker:window.DeliveryRevisionPicker,DeliveryReviewMaterials:window.DeliveryReviewMaterials,DeliveryDelegate:window.DeliveryDelegate},
+  components: {PrdPrecheck:window.PrdPrecheck,DeliveryRevisionPicker:window.DeliveryRevisionPicker,DeliveryReviewMaterials:window.DeliveryReviewMaterials,DeliveryDelegate:window.DeliveryDelegate},
   props: ['d','act','open','go','page','busy','focusId'],
   setup(p) {
     const { computed, ref, reactive, watch } = Vue
-    const {reviewed} = Vue.inject('deliveryReview', {reviewed:()=>false})
+    const {api, reviewed, canPrecheck} = Vue.inject('deliveryReview', {reviewed:()=>false})
     const picked = ref([]), pendingRevision = ref(false), reviewAccess = ref(false)
+    const decision = Vue.shallowRef(null), precheckKey = ref(0)
     const project = computed(() => p.d.project)
     const teamPage = computed(() => project.value.kind === 'product' ? '产品团队 → 编辑团队' : '项目设置')
     const roles = id => project.value.roles[id] || []
@@ -233,6 +234,7 @@ window.DeliveryWork = {
       selectType()
     }
     function begin(action, row = {}, type) {
+      decision.value = null
       picked.value = []
       pendingRevision.value = false
       reviewAccess.value = false
@@ -286,10 +288,23 @@ window.DeliveryWork = {
       // Two edits can share the same timestamp. Compare the original persisted fields.
       return !current.id || JSON.stringify(current) !== original.value
     })
+    // Precheck and submission must refer to the very same story, documents and revisions.
+    const reviewPayload = computed(() => {
+      if(op.value!=='story_submit' || !visible.value || stale.value || pendingRevision.value)return null
+      const {prd,prototype}=form.value
+      if(!prd?.trim() && !picked.value.length)return null
+      const payload={op:'story_submit',id:record.value.id,project_id:project.value.id,
+        revision:project.value.revision,prd,prototype}
+      if(picked.value.length){
+        payload.library_id=picked.value[0].library_id
+        payload.prd_revisions=picked.value.map(({feature_id,revision_id,expected_updated_at})=>({feature_id,revision_id,expected_updated_at}))
+      }
+      return payload
+    })
     const blocked = computed(() => {
       const f = form.value
       return submitting.value || p.busy || stale.value || ('reporter' in f && !f.reporter)
-        || (op.value === 'story_submit' && pendingRevision.value)
+        || (op.value === 'story_submit' && (!reviewPayload.value || decision.value?.request!==reviewPayload.value))
         || (record.value.review_round_id && !reviewAccess.value && (op.value==='story_design' || (review.value && f.passed)))
         || ('assignee' in f && !f.assignee) || (op.value === 'story_plan' && !openIterations.value.length)
         || (op.value === 'story_link_request' && !linkOptions.value.some(item => item.id === linkTarget.value))
@@ -301,9 +316,9 @@ window.DeliveryWork = {
       if (blocked.value) return
       const operation = op.value, payload = {op:operation, ...form.value}
       if (operation !== 'story_link_request' && !operation.endsWith('_create')) payload.id = record.value.id
-      if (operation === 'story_submit' && picked.value.length) {
-        payload.library_id = picked.value[0].library_id
-        payload.prd_revisions = picked.value.map(({feature_id,revision_id,expected_updated_at})=>({feature_id,revision_id,expected_updated_at}))
+      if (operation === 'story_submit') {
+        Object.assign(payload,reviewPayload.value)
+        if(decision.value.token)payload.precheck_token=decision.value.token
       }
       if (operation === 'task_edit') delete payload.type
       if (operation === 'task_create' || operation === 'task_edit') {
@@ -315,6 +330,12 @@ window.DeliveryWork = {
       try {
         error.value = ''
         const result = await p.act(payload, project.value, (refreshed,reason) => {
+          if(payload.precheck_token){
+            decision.value=null
+            precheckKey.value++
+            error.value=(reason || '预检依据已变化。') + (payload.prd_revisions ? ' 请刷新版本并核对文档。' : '')
+            return
+          }
           if (refreshed && operation === 'story_review' && reason) {
             error.value = reason
             return
@@ -336,7 +357,8 @@ window.DeliveryWork = {
       reset(p.focusId || 0)
       visible.value = false
     }, {immediate:true})
-    return {project, reviewed, picked, pendingRevision, reviewAccess, teamPage, releaseGroups, versionTitle, roles, can, owner, members, shared, name, get, children, scheduled, iterations, tasks, bugs, logs, reviewable, overdue,
+    return {api, canPrecheck, reviewPayload, decision, precheckKey,
+      project, reviewed, picked, pendingRevision, reviewAccess, teamPage, releaseGroups, versionTitle, roles, can, owner, members, shared, name, get, children, scheduled, iterations, tasks, bugs, logs, reviewable, overdue,
       unresolved, done, accepted, complete, completedStories, openIterations, openVersions, pending,
       reporters, isTicket, isClosed, fmt, tone, nav, tabs, reset, stages, rows, totals, storyTypes,
       reporterIds, statusCounts, ownerCounts, ticketOverdue, chooseScope,
@@ -713,7 +735,12 @@ window.DeliveryWork = {
           <label class="rd-wide">产品需求文档 PRD{{ op==='story_submit' && !picked.length ? '' : '（选填）' }}
             <textarea rows="2" maxlength="4000" v-model.trim="form.prd" :required="op==='story_submit' && !picked.length" placeholder="填写文档链接或正文"></textarea>
           </label>
-          <label class="rd-wide">原型链接（选填）<input type="url" v-model.trim="form.prototype" maxlength="1000" placeholder="可粘贴 Figma 链接，仅保存地址"></label>
+          <label class="rd-wide">原型链接（选填）<input type="url" v-model.trim="form.prototype" maxlength="1000"
+            @keydown.enter="op==='story_submit' && $event.preventDefault()" placeholder="可粘贴 Figma 链接，仅保存地址"></label>
+          <prd-precheck v-if="op==='story_submit' && visible" :key="precheckKey" class="rd-wide"
+            :api="api" path="/api/delivery/review-precheck" :request="reviewPayload" :delivery="true"
+            :disabled="busy || submitting || stale || pendingRevision" :restricted="!canPrecheck"
+            @decision="decision=$event; if($event)error=''"/>
         </template>
         <template v-if="['story_create','story_plan'].includes(op)">
           <label v-if="openIterations.length">排入迭代

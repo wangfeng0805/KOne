@@ -33,7 +33,8 @@ AGENTS = {
     "operation": Agent("运营 Agent", ("OPERATOR",), (), True),
     "customer": Agent("客服 Agent", ("SUPPORT",), (), True),
 }
-VERSIONS = {"workspace.intent":1, "kasiqa.chat":1, "kasiqa.coverage":1, "kasiqa.resolve":1, "kasiqa.review":1, "kasiqa.repair":1, "product.answer":1, "product.review":1}
+VERSIONS = {"workspace.intent":1, "kasiqa.chat":1, "kasiqa.coverage":1, "kasiqa.resolve":1, "kasiqa.review":1, "kasiqa.repair":1, "product.answer":1, "product.review":1,
+            "product.review.precheck":1}
 
 
 def roles(db, user):

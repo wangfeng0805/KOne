@@ -162,6 +162,7 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
           if(typeof value==='object')await input.selectOption(value)
           else await input.fill(value)
         }
+        if(label==='提交产品评审')await button(dlg,'跳过预检').click()
         const response=p.waitForResponse(r=>r.url().endsWith('/api/delivery')&&r.request().method()==='POST')
         await dlg.locator('button[type=submit]').click()
         const res=await response, out=await res.json()

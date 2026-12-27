@@ -457,6 +457,11 @@ def retrieve(
         return []
     limit = min(50, limit)
     scope = _scope(library_id, project, product, version, for_model, module=module, space_id=space_id, domain=domain, knowledge_type=knowledge_type)
+    return ranked_passages(db, scope, query, limit)
+
+
+def ranked_passages(db: Session, scope: list, query: str, limit: int) -> list[dict]:
+    """Rank only within a server-built authorization scope, then recheck it on read."""
     index = _catalog(db, scope)
     if not index:
         return []

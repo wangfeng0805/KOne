@@ -162,13 +162,15 @@ class CloudFailure(RuntimeError):
                          (f"，已自动重试 {retries} 次" if retries else ""))
 
 
-def complete(client, key, *, citations=(), **kwargs):
+def complete(client, key, *, citations=(), prompt_variant="", **kwargs):
     from ..services import llm
     agent, task = key.split(".")
     spec = _INTERNAL_AGENTS.get(agent) or AGENTS[agent]
     if task not in spec.tasks or (spec.readonly and ("tools" in kwargs or "functions" in kwargs)):
         raise ValueError("Agent capability unavailable")
-    version = "guide.v1" if agent == "guide" else ("vision.v1" if task == "vision" else prompt(key)[1])
+    # A workflow can reuse the same model and budget while recording its own registered prompt.
+    prompt_key = f"{key}.{prompt_variant}" if prompt_variant else key
+    version = "guide.v1" if agent == "guide" else ("vision.v1" if task == "vision" else prompt(prompt_key)[1])
     state = model_settings.snapshot()
     mode = current_mode()
     routes = model_settings.routes(state,mode,key)

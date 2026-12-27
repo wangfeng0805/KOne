@@ -83,6 +83,8 @@ def test_manual(client):
     for new, sources in [
         ("story_desk", ("desk_assistant", "rd_matrix")),
         ("story_impact", ("story_desk", "rd_review", "scene_models")),
+        ("prd_precheck", ("rd_story", "rd_review", "rd_iteration", "prd_editor", "prd_publish",
+                          "story_impact", "scene_models", "roles", "ai_usage")),
         ("story_checks", ("story_desk", "rd_qa", "story_impact")),
         ("risk_followup", ("rd_patrol", "collaboration", "rd_risk")),
     ]:
@@ -123,6 +125,24 @@ def test_chapter_questions(client):
         ("story_desk", "产品 Agent 和测试工作台在哪里看真实需求？", "研发需求与验收"),
         ("story_desk", "切到测试视角能看到用例详情吗？", "平台测试权限"),
         ("story_impact", "AI 评审会自动通过产品评审吗？", "不会"),
+        ("story_impact", "AI 评审和提交前的 AI 预检有什么区别？", "所选版本"),
+        ("rd_story", "可以跳过预检直接送审吗？", "确认提交产品评审"),
+        ("rd_review", "换了送审版本要重新预检吗？", "重新预检"),
+        ("rd_iteration", "两人协作怎么从提需求到发布版本？", "跳过预检"),
+        ("prd_editor", "PRD 没保存能预检吗？", "开始预检"),
+        ("prd_publish", "AI 预检后草稿就会同步到知识库吗？", "确认通过"),
+        ("scene_models", "管理员在哪里配置 AI 预检模型？", "PRD 智能评审"),
+        ("roles", "有项目产品岗位，为什么不能预检 PRD？", "平台"),
+        ("ai_usage", "在哪里看我做 AI 预检用的模型和费用？", "成本统计"),
+        ("prd_precheck", "AI 预检会把哪些资料发给模型？", "18,000 字"),
+        ("prd_precheck", "产品账号能预检哪些文档和规则？", "产品助手"),
+        ("prd_precheck", "只填链接时 AI 预检会读取外部 PRD 吗？", "验收标准"),
+        ("prd_precheck", "为什么预检用同一篇 PRD 的上一版对照？", "仍生效"),
+        ("prd_precheck", "AI 预检没有匹配到现行规则怎么办？", "人工核对"),
+        ("prd_precheck", "如何核实预检提示的规则冲突？", "来源版本"),
+        ("prd_precheck", "AI 预检失败后还能提交吗？", "跳过预检"),
+        ("prd_precheck", "为什么 AI 预检按钮是灰色的？", "平台产品"),
+        ("prd_precheck", "PRD 预检会产生费用吗？", "云端"),
         ("story_impact", "PRD 变更后为什么没有文字差异？", "快照"),
         ("story_impact", "匹配到变更文字的用例一定要重测吗？", "5 条"),
         ("story_checks", "测试计划都通过了为什么还有缺少证据？", "候选证据"),
@@ -473,6 +493,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("需求评审超期怎么办？", "rd_request"),
         ("怎么把一条用户需求拆分成多个研发需求？", "rd_story"),
         ("如何关联 PRD 评审版本和 Figma 设计稿？", "rd_review"),
+        ("提交产品评审前怎么做 AI 预检？", "prd_precheck"),
         ("产品评审后 PRD 怎么自动同步到 AI 知识库？", "prd_publish"),
         ("研发需求怎么一键分析测试点并生成测试覆盖矩阵？", "rd_delegate"),
         ("技术评审退回后怎么办？", "rd_story"),
@@ -771,6 +792,18 @@ def test_guide_current_paths_and_discovery():
     ("本地需求上下文在哪里看？", "story_desk", "交付进度"),
     ("如何对比评审版和现行 PRD？", "story_impact", "评审版本"),
     ("怎么做 PRD 智能评审？", "story_impact", "不调用模型"),
+    ("PRD 送审前怎么检查规则冲突？", "prd_precheck", "修改建议"),
+    ("在 PRD 编辑器里怎么做 AI 预检？", "prd_precheck", "开始预检"),
+    ("预检能检查需求漏项和异常边界吗？", "prd_precheck", "规则冲突"),
+    ("怎么跳过 AI 预检？", "prd_precheck", "确认提交产品评审"),
+    ("PRD 预检会发到云端吗？", "prd_precheck", "脱敏"),
+    ("谁能做 PRD 预检？", "prd_precheck", "项目产品"),
+    ("AI 预检对照哪些现行业务规则？", "prd_precheck", "仍生效"),
+    ("PRD AI 预检会检查哪些问题？", "prd_precheck", "异常边界"),
+    ("提交产品评审前怎么检查异常边界？", "prd_precheck", "修改建议"),
+    ("AI 预检会自动送审吗？", "prd_precheck", "不会自动"),
+    ("只填链接怎么预检？", "prd_precheck", "通用规则"),
+    ("AI 预检结果过期怎么办？", "prd_precheck", "重新预检"),
     ("如何逐条核对验收依据？", "story_checks", "缺少证据"),
     ("变更后怎么发起协同复核？", "story_checks", "500 字"),
     ("巡检决策后怎么关联协作？", "risk_followup", "预览协作"),
@@ -953,6 +986,8 @@ def test_no_confident_answer_for_unknown_or_task_specific_questions():
               "帮我把 Figma 改成深色主题", "禅道 #1234 里的 Figma 为什么读取失败？",
               "帮我通过研发需求 #23 的技术评审", "替我把 SR #9 委派给小卡",
               "研发需求 #205 这轮评审用的是哪一版 PRD？",
+              "帮我预检需求 #205 并提交产品评审", "这份退款 PRD 和现行规则冲突吗？",
+              "帮我预检并提交产品评审",
               "需求 #36 的验收依据还有什么缺口？", "请替我回复 #8 的复核待办",
               "版本 V8.4 的巡检风险解除了吗？", "现在对我的 PRD 做 AI 评审并确认通过",
               "研发需求 #205 的 PRD 是否已经同步到 AI 知识库？",
@@ -990,7 +1025,7 @@ def test_screenshot_context_with_expanded_handbook(client, monkeypatch):
     assert sent[-1]["question"] == question
     assert all(step in sent[-1]["manual"]["prd_publish"] for step in publication["steps"])
 
-    for key in ("story_desk", "story_impact", "story_checks", "risk_followup"):
+    for key in ("story_desk", "story_impact", "story_checks", "risk_followup", "prd_precheck", "rd_review", "prd_editor"):
         response = client.post("/api/guide/ask", data={"article_id": key, "question": question},
                                files=screenshot(), headers={"X-AI-Mode": "hybrid"})
         assert response.json()["route"] == "model" and sent[-1]["question"] == question

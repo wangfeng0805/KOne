@@ -1,5 +1,7 @@
 """研发管理。仅操作本地数据，测试计划引用沿用原权限。"""
-from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -9,7 +11,7 @@ from ..db import get_db
 from ..models import User
 from ..services.auth import current_user
 from ..services import delivery as rd, delivery_patrol as patrol
-from ..services import delivery_review, collaboration, delivery_followup
+from ..services import delivery_review, collaboration, delivery_followup, prd_precheck
 from ..services.audit import record
 from ..services.delivery_products import case_module, create_product, portfolio
 
@@ -31,6 +33,27 @@ def _visible_entry(row: dict, qa: bool) -> dict:
 def review_options(project_id: int = Query(gt=0, lt=2**31), library_id: int = Query(0, ge=0, lt=2**31),
                    db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     return delivery_review.options(db, user, project_id, library_id)
+
+
+class ReviewPrecheck(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    confirmed: bool = Field(strict=True)
+    op: Literal['story_submit'] = 'story_submit'
+    project_id: int = Field(strict=True, gt=0, lt=2**31)
+    revision: int = Field(strict=True, gt=0, lt=2**31)
+    id: int = Field(strict=True, gt=0, lt=2**31)
+    prd: str = Field('', max_length=4000)
+    prototype: str = Field('', max_length=1000)
+    library_id: int | None = Field(None, strict=True, gt=0, lt=2**31)
+    prd_revisions: list[delivery_review.Selection] = Field(default_factory=list, max_length=10)
+
+
+@router.post('/review-precheck')
+def precheck(body: ReviewPrecheck, response: Response, db: Session = Depends(get_db),
+             user: User = Depends(current_user)) -> dict:
+    rd.check(body.confirmed, '请先确认使用 AI 预检')
+    response.headers['Cache-Control'] = 'private, no-store'
+    return prd_precheck.delivery(db, user, body.model_dump(exclude_none=True))
 
 
 @router.get('/reviews')

@@ -145,6 +145,7 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
           await dlg.getByLabel('提出人').evaluate(el=>el.closest('label').scrollIntoView({block:'start'}))
           await capture(p,'三人迭代提单')
         }
+        if(label==='提交产品评审')await button(dlg,'跳过预检').click()
         const response=p.waitForResponse(r=>r.url().endsWith('/api/delivery')&&r.request().method()==='POST')
         await dlg.locator('button[type=submit]').click()
         const res=await response, out=await res.json()

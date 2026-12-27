@@ -13,7 +13,9 @@ async function main() {
   const env={...process.env,TMPDIR:tmp,KASIQA_TEST_MODE:'1',KASIQA_TEST_USER:'review_fixture',KASIQA_TEST_PASSWORD:'fixture_only_123'}
   delete env.DATABASE_URL
   const server=spawn(process.env.KASI_PYTHON || 'python3',['-B','-c',`
-import base64, socket, sys, uvicorn
+import base64, json, socket, sys, uvicorn
+from contextlib import nullcontext
+from types import SimpleNamespace
 def isolated(event, args):
     if event == 'socket.connect' and isinstance(args[1], tuple):
         raise AssertionError('unexpected outbound request')
@@ -22,7 +24,23 @@ from app.config import require_test_database
 from app.db import engine
 require_test_database(str(engine.url))
 from app.main import app
-from app.services import external_docs
+from app.services import external_docs, prd_precheck_engine
+
+# Only replace the model boundary. Exercise actual evidence retrieval, revision checks and rendering.
+def complete(client, key, *, messages, **kwargs):
+    assert key == 'product.review'
+    inputs=json.loads(messages[1]['content'])
+    if not inputs['rules']:
+        raise RuntimeError('offline fixture')
+    assert '退款期限改为14天' in inputs['documents'][0]['text']
+    assert '退款期限为7天' in inputs['rules'][0]['text']
+    finding=dict(category='规则冲突', level='高', title='退款期限不同', detail='新稿延长了退款期限。',
+                 suggestion='确认新期限和生效日期。', document=1, quote='退款期限改为14天',
+                 rule=1, rule_quote='退款期限为7天')
+    message=SimpleNamespace(content=json.dumps(dict(findings=[finding])))
+    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+prd_precheck_engine.llm=SimpleNamespace(chat_client=object)
+prd_precheck_engine.gateway=SimpleNamespace(track=nullcontext, complete=complete)
 
 def figma(url):
     return dict(title='退款确认画框', file_key='RefundExample', node_id='7:3',
@@ -72,7 +90,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
     const body='退款详情只计入成功流水，每笔流水仅统计一次。\n![退款确认画框]('+image.url+')'
     const revision=await api(featurePath,{current_prd:body,expected_updated_at:feature.updated_at},'PUT')
     const saved=(await api(featurePath+'/revisions')).items[0]
-    await api(featurePath,{current_prd:'后续版本，不应纳入本轮。',expected_updated_at:revision.updated_at},'PUT')
+    await api(featurePath,{current_prd:'后续版本，不应纳入本轮。退款期限为7天。',expected_updated_at:revision.updated_at},'PUT')
     await page.addInitScript(token=>localStorage.setItem('tc_token',token),token)
     await page.goto(origin)
     const button=(name,locator=page)=>locator.getByRole('button',{name,exact:true})
@@ -101,7 +119,20 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
     await dialog.getByText(/退款详情只计入成功流水/).waitFor()
     await button('查看快照',dialog).click()
     await dialog.getByRole('img',{name:'退款确认画框'}).waitFor()
+    const checked=page.waitForResponse(r=>r.url()===origin+'/api/delivery/review-precheck')
+    await button('AI 预检',dialog).click()
+    const precheck=await checked
+    const report=await precheck.json()
+    assert.ok(precheck.ok(),report.detail)
+    assert.ok(report.token)
+    assert.equal(report.mode,'local')
+    assert.equal(report.rule_count,0)
+    assert.equal(precheck.request().postDataJSON().prd_revisions[0].revision_id,saved.id)
+    await button('重新预检',dialog).waitFor()
+    assert.equal((await api('delivery?project_id='+project.id)).stories[0].status,'草稿')
+    const submitRequest=page.waitForRequest(r=>r.method()==='POST' && r.url()===origin+'/api/delivery')
     const submitted=await send()
+    assert.equal((await submitRequest).postDataJSON().precheck_token,report.token)
     assert.equal(submitted.review_round_id,1)
     for(const [action,label,note] of [['产品评审','评审意见','按指定版本验证'],['技术设计','技术设计方案','金额使用分，按交易号去重'],['技术评审','评审意见','已核对金额精度']]) {
       await button(action).click()
@@ -183,7 +214,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
     await drawer.getByText('AI 知识库已归档').waitFor()
     await page.keyboard.press('Escape')
     const {promoted_source:source,updated_at}=await api(featurePath)
-    const draft='尚未送审的草稿，退款门槛另行商议。'
+    const draft='尚未送审的草稿，退款期限改为14天。'
     await api(featurePath,{current_prd:draft,expected_updated_at:updated_at},'PUT')
     await api('enterprise/sources/'+source.id+'/revoke',{library_id:1,revision:source.revision})
     const lookup=async ()=>(await api('enterprise/search',{library_id:1,product,module,query:'后续版本'})).items
@@ -204,6 +235,21 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
     const evidence=(await lookup()).map(hit=>hit.text).join('\n')
     assert.match(evidence,/后续版本/)
     assert.doesNotMatch(evidence,/尚未送审|只计入成功流水/)
+    await button('AI 预检').click()
+    const checkDialog=page.getByRole('dialog',{name:'PRD 预检'})
+    const editorCheck=page.waitForResponse(r=>r.url()===origin+'/api/'+featurePath+'/precheck')
+    await button('开始预检',checkDialog).click()
+    const checkedDraft=await editorCheck
+    assert.ok(checkedDraft.ok(),await checkedDraft.text())
+    await button('重新预检',checkDialog).waitFor()
+    assert.equal((await checkedDraft.json()).mode,'ai')
+    for(const phrase of ['规则冲突','退款期限改为14天','退款期限为7天','确认新期限和生效日期','R'+restored.promoted_source.revision]){
+      assert.ok((await checkDialog.innerText()).includes(phrase),phrase)
+    }
+    assert.equal((await api(featurePath)).updated_at,restored.updated_at)
+    assert.equal((await lookup()).map(hit=>hit.text).join('\n'),evidence)
+    await button('返回编辑',checkDialog).click()
+    console.log('PASS explicit precheck of a pinned revision and read-only editor check')
     await button('版本历史').click()
     const history=page.locator('.pd-history')
     await history.getByRole('button',{name:new RegExp('R'+newer.id+'.*AI 知识库生效中')}).waitFor()

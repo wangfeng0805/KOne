@@ -58,18 +58,20 @@ env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/colla
 
 ## 研发管理回归
 
-[研发管理规则](../prd/08-delivery.md)对应 `KONE-REG-39` 至 `KONE-REG-68`、`KONE-REG-70` 至 `KONE-REG-77`、`KONE-REG-79` 至 `KONE-REG-87`、`KONE-REG-95` 至 `KONE-REG-102`、`KONE-REG-110` 至 `KONE-REG-115`、`KONE-REG-162` 至 `KONE-REG-180`。其中 `70–73` 覆盖产品创建和团队、跨产品交付、独立迭代和版本调整、进度与发版范围。`74–77` 覆盖三人协作、迭代 Bug 的版本与测试包号、并发回归和发布追溯。`79–81` 覆盖旧交付项目有同号版本时从产品直接升级、版本归属与返回路径、导出文件的团队区分。`82–87` 覆盖交付项目状态与筛选、执行总览、需求跟踪矩阵、测试总览、提前跟踪与正式绑定计划。`110–115` 覆盖大盘权限和统计、版本风险与发布条件、巡检触发、待办分派及再次提醒。只在隔离环境中操作虚构项目和账号，登记发布不连接生产环境。接口和浏览器脚本从仓库根目录执行。浏览器检查沿用仓库的 Playwright 与可用 Chromium 配置。
+[研发管理规则](../prd/08-delivery.md)对应 `KONE-REG-39` 至 `KONE-REG-68`、`KONE-REG-70` 至 `KONE-REG-77`、`KONE-REG-79` 至 `KONE-REG-87`、`KONE-REG-95` 至 `KONE-REG-102`、`KONE-REG-110` 至 `KONE-REG-115`、`KONE-REG-162` 至 `KONE-REG-185`。其中 `70–73` 覆盖产品创建和团队、跨产品交付、独立迭代和版本调整、进度与发版范围。`74–77` 覆盖三人协作、迭代 Bug 的版本与测试包号、并发回归和发布追溯。`79–81` 覆盖旧交付项目有同号版本时从产品直接升级、版本归属与返回路径、导出文件的团队区分。`82–87` 覆盖交付项目状态与筛选、执行总览、需求跟踪矩阵、测试总览、提前跟踪与正式绑定计划。`110–115` 覆盖大盘权限和统计、版本风险与发布条件、巡检触发、待办分派及再次提醒。只在隔离环境中操作虚构项目和账号，登记发布不连接生产环境。接口和浏览器脚本从仓库根目录执行。浏览器检查沿用仓库的 Playwright 与可用 Chromium 配置。
 
 `KONE-REG-95` 至 `KONE-REG-102` 串联产品选定 PRD 修订、设计快照、技术评审和委派小卡。用同一需求的多个轮次和两名测试账号核对历史保留、访问权限和重复委派。使用隔离队列和模拟模型，验证小卡直接生成覆盖矩阵、快照本地文字识别、矩阵内澄清和重新匹配。再核对删除任务后重新委派、撤销项目权限后的任务与追溯隔离。核对委派不会改动正式用例库，也不改变产品评审已发布的知识。
 
 `KONE-REG-162` 至 `KONE-REG-167` 覆盖 `R-RD-61`、`R-EK-25` 至 `R-EK-27`。在独立库准备已选版与未选版的需求、同一 PRD 的不同版本、归档副本和同模块参考文档。分别核对审批时选定的内容、草稿隔离、旧版归档、旧引用失效、过期送审拦截、授权恢复和多篇同步失败后重试。在评审历史和 PRD 版本历史核实状态，使用模拟模型和隔离索引。
+
+`KONE-REG-181` 至 `KONE-REG-185` 覆盖送审与编辑器两处 AI 预检。用隔离库和模拟模型准备同一篇退款 PRD 的 7 天生效版、14 天送审版及 30 天最新草稿。分别验证脱敏节选、权限、规则冲突的双边引文、需求漏项、异常边界及修改建议。再检查撤权、跳过、过期和降级。只有人工确认送审才应产生评审轮次。
 
 `test_delivery_release_owner.py` 检查版本移交和代发限制。`delivery-todos.cjs` 核对健康度和待办抽屉的交接提示。`delivery-cycle.cjs` 使用独立临时数据库和两个普通账号，覆盖从建版到登记发布的流程、验收退回、复测、切回标签页刷新及并发提交保护。
 
 `delivery-trio.cjs` 在旧交付项目已有同号版本的隔离环境中从「我的产品」直接规划版本，将产品团队的测试交给独立账号，验证升级版本、提交迭代 Bug、回归失败退回、再修复后自动关闭、测试完成、产品验收与发布，核对交付项目数量和历史未变。另用 `test_delivery_bugs.py`、`delivery-bugs.cjs` 和 `delivery-release.cjs` 核对版本归属、并发提交和版本记录反查。
 
 ```bash
-(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_delivery.py tests/test_delivery_bugs.py tests/test_delivery_intake.py tests/test_delivery_review.py tests/test_prd_publication.py tests/test_prd_archive_retirement.py tests/test_delivery_delegate.py tests/test_delivery_review_privacy.py tests/test_delivery_plan_binding.py tests/test_delivery_directory.py tests/test_delivery_products.py tests/test_delivery_start.py tests/test_delivery_release_owner.py tests/test_delivery_portfolio.py tests/test_delivery_project_tracking.py tests/test_delivery_sprint.py tests/test_delivery_risk.py tests/test_delivery_patrol.py tests/test_operation_guide.py tests/test_guide_updates.py tests/test_guide_impact.py)
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_delivery.py tests/test_delivery_bugs.py tests/test_delivery_intake.py tests/test_delivery_review.py tests/test_prd_publication.py tests/test_prd_precheck.py tests/test_prd_precheck_engine.py tests/test_prd_archive_retirement.py tests/test_delivery_delegate.py tests/test_delivery_review_privacy.py tests/test_delivery_plan_binding.py tests/test_delivery_directory.py tests/test_delivery_products.py tests/test_delivery_start.py tests/test_delivery_release_owner.py tests/test_delivery_portfolio.py tests/test_delivery_project_tracking.py tests/test_delivery_sprint.py tests/test_delivery_risk.py tests/test_delivery_patrol.py tests/test_operation_guide.py tests/test_guide_updates.py tests/test_guide_impact.py)
 node backend/tests/delivery-reports.cjs
 node backend/tests/delivery-reports.cjs --browser
 node backend/tests/delivery-work.cjs

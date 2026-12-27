@@ -312,13 +312,13 @@ def _freeze_analysis(db, feat, body, designs):
                                           warnings=list(dict.fromkeys(warnings))))
 
 
-def submit(c: Context, story: dict, prototype: str) -> None:
+def submission_materials(c: Context, *, lock: bool) -> tuple[int, str, list[tuple[FeatureSpec, int, str]]]:
+    """Share validation with preflight. Only the final submission locks editable PRDs."""
     raw = c.b.get('prd_revisions', [])
     check(isinstance(raw, list) and len(raw) <= 10, '每轮最多选择 10 篇 PRD')
     prd = c.text('prd', required=not raw)
     if not raw:
-        c.update(story, review_round_id=0, prd=prd, prototype=prototype)
-        return
+        return c.p['library_id'], prd, []
     try:
         refs = [Selection.model_validate(item) for item in raw]
     except ValidationError:
@@ -333,7 +333,7 @@ def submit(c: Context, story: dict, prototype: str) -> None:
     require_access(allowed.count() == len(ids))
     check(c.db.get(Library, lid), '请选择有效的资料库')
     # Lock the same rows in deterministic order as edits/deletion before checking freshness.
-    features = {ref.feature_id: feature_prd.feature(c.db, lid, ref.feature_id, lock=True,
+    features = {ref.feature_id: feature_prd.feature(c.db, lid, ref.feature_id, lock=lock,
                                                    expected_updated_at=ref.expected_updated_at)
                 for ref in sorted(refs, key=lambda r: r.feature_id)}
     products = _products(c.p)
@@ -344,20 +344,35 @@ def submit(c: Context, story: dict, prototype: str) -> None:
     rev = FeaturePrdRevision
     revisions = c.db.query(rev).filter(rev.feature_id.in_(ids), rev.id.in_([r.revision_id for r in refs]))
     bodies = {(r.feature_id, r.id): r.current_prd for r in revisions}
-    documents = []
-    for position, ref in enumerate(refs):
+    selected = []
+    for ref in refs:
         feat = features[ref.feature_id]
         body = bodies.get((feat.id, ref.revision_id), '')
         check(body.strip(), '请选择本篇 PRD 已保存的非空正文版本')
+        selected.append((feat, ref.revision_id, body))
+    return lid, prd, selected
+
+
+def submit(c: Context, story: dict, prototype: str) -> None:
+    lid, prd, selected = submission_materials(c, lock=True)
+    if 'precheck_token' in c.b:
+        # An explicit manual submission is still supported. Never accept a stale AI report.
+        from . import prd_precheck
+        prd_precheck.verify_submission(c, story, prototype, lid, prd, selected)
+    if not selected:
+        c.update(story, review_round_id=0, prd=prd, prototype=prototype)
+        return
+    documents = []
+    for position, (feat, revision_id, body) in enumerate(selected):
         designs = feature_prd.designs(c.db, lid, feat.id, body)
         for design in designs:
             design['image_id'] = design['url'].split('?')[0].rsplit('/', 1)[1]
         snapshot = dict(**_freeze_analysis(c.db, feat, body, designs),
                         library_id=lid, feature_id=feat.id, name=feat.name, product=feat.product,
                         project=feat.project, version=feat.version, module_name=feat.module_name,
-                        _design_bindings=design_graph.freeze_bindings(c.db, feat, body), revision_id=ref.revision_id,
+                        _design_bindings=design_graph.freeze_bindings(c.db, feat, body), revision_id=revision_id,
                         updated_at=feat.updated_at.isoformat(), designs=jsonable_encoder(designs))
-        documents.append(ReviewDocument(feature_id=feat.id, revision_id=ref.revision_id,
+        documents.append(ReviewDocument(feature_id=feat.id, revision_id=revision_id,
                                         position=position, snapshot=snapshot))
     material = {k: story[k] for k in ('title', 'description', 'criteria', 'module', 'ui', 'priority')}
     material.update(prd=prd, prototype=prototype, design='', submitted_by=c.uid,

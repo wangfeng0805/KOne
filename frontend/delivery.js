@@ -54,6 +54,7 @@
       const personName=id=>d.value.users.find(u=>u.id===id)?.name||(id?'成员 #'+id:'未指派')
       const reviewed=story=>d.value.can_qa && story.review_round_id && ['待拆分','开发中','测试可启动','测试中','测试完毕','已验收','已发布'].includes(story.status)
       Vue.provide('deliveryReview',{
+        canPrecheck:computed(()=>d.value?.admin || d.value?.can_qa || props.prdAuthor),
         api:props.api,projectId:computed(()=>project.value?.id),libraryId:computed(()=>props.libraryId),
         statusLabels:computed(()=>props.statusLabels),personName,reviewed,jobs:Vue.reactive(new Map()),
         openJob:({job_id,worker_id})=>{detail.value=0;emit('open-job',{job_id,worker_id})}

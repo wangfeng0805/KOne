@@ -168,6 +168,7 @@ window.FeatureWorkspace = {
   name: 'FeatureWorkspace',
   components: {
     PrdTemplates: window.PrdTemplates,
+    PrdPrecheck: window.PrdPrecheck,
     PrdPublication: window.PrdPublication,
     PrdEditor: Vue.defineAsyncComponent({
       loader: () => import('/static/prd-editor.js?v=feishu-5').then(m => m.default),
@@ -270,6 +271,18 @@ window.FeatureWorkspace = {
 
     const dirty = computed(() => Boolean(detail.value) && Object.keys(form).some(
       k => form[k] !== (detail.value[k] || (k === 'status' ? 'draft' : ''))));
+    const precheckOpen = ref(false);
+    const precheckRequest = computed(() => {
+      if (!detail.value || detail.value.id !== props.featureId || dirty.value || conflicted.value ||
+          !detail.value.current_prd?.trim()) return null;
+      return {library_id:props.libraryId,...expected()};
+    });
+    function openPrecheck() {
+      if (conflicted.value) return ElMessage.warning('请先重新加载并合并修改，再预检。');
+      if (!precheckRequest.value) return ElMessage.warning('请先保存 PRD 正文再预检。');
+      precheckOpen.value=true;
+    }
+    watch(precheckRequest, () => { precheckOpen.value=false; });
     watch(() => [dirty.value, ...Object.values(form),detail.value?.updated_at], () => {
       if (!props.featureId || !detail.value) return;
       if (dirty.value) {
@@ -568,6 +581,7 @@ window.FeatureWorkspace = {
     }, { immediate: true });
 
     return {
+      precheckOpen, precheckRequest, openPrecheck,
       statusMeta, docStatusMeta, loading, extracting, scopeList, detail, tab, uploading, dirty, conflicted, discard, saving, form,
       applyTemplate, applyingTemplate, fmtTime, saveFeature, removeFeature, bindDocIds, unbindDoc, openScopePrd,
       bindOpen, bindQ, bindLoading, bindHits, openBindDialog, searchBindDocs,
@@ -626,6 +640,7 @@ window.FeatureWorkspace = {
           <div class="fw-actions">
             <el-button :disabled="uploading || saving" @click="$emit('create-feature', {product: form.product, module_name: form.module_name, project: form.project})">＋ 新建 PRD</el-button>
             <el-button type="primary" plain v-if="!authorOnly" @click="openSynthesize" :disabled="uploading || !detail.docs.length">AI 合成现行 PRD</el-button>
+            <el-button type="primary" plain :disabled="loading || uploading || saving || applyingTemplate" @click="openPrecheck">AI 预检</el-button>
             <el-button type="primary" :loading="saving" :disabled="uploading || conflicted" @click="saveFeature">{{ detail.is_file ? '保存 PRD' : '保存现行口径' }}</el-button>
             <el-button v-if="canPromote" type="success" plain :disabled="dirty||uploading||saving||conflicted" :title="dirty?'请先保存文档':''" @click="openPromote">
               {{ canRestore ? '恢复评审版授权' : detail.promoted_source ? '重新同步 AI 知识库' : '同步至 AI 知识库' }}
@@ -634,6 +649,14 @@ window.FeatureWorkspace = {
           </div>
         </header>
 
+        <el-dialog v-model="precheckOpen" title="PRD 预检" class="prd-check-dialog" width="min(94vw, 660px)"
+          append-to-body destroy-on-close :close-on-click-modal="false">
+          <prd-precheck v-if="precheckOpen" :api="api" :path="'/api/enterprise/features/'+detail.id+'/precheck'"
+            :request="precheckRequest" @reload="precheckOpen=false; loadDetail()">
+            <p>{{ [detail.name,detail.version,fmtTime(detail.updated_at)+' 保存'].filter(Boolean).join(' · ') }}</p>
+          </prd-precheck>
+          <template #footer><el-button @click="precheckOpen=false">返回编辑</el-button></template>
+        </el-dialog>
         <el-tabs v-model="tab" class="fw-tabs">
           <el-tab-pane :label="detail.is_file ? 'PRD 正文' : '现行 PRD 口径'" name="prd">
             <div class="fw-meta-bar">
