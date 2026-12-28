@@ -4,6 +4,7 @@ import secrets
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -20,6 +21,15 @@ class Settings(BaseSettings):
     DATABASE_URL: str = Field(default=f"sqlite:///{ROOT_DIR / 'data' / 'testcase.db'}", repr=False)
     DATA_DIR: str = str(ROOT_DIR / "data")
     MAX_UPLOAD_MB: int = 10
+
+    # 私有图片按记录选择存储位置。测试配置不读取本机桶和访问密钥。
+    OBJECT_STORAGE_BACKEND: Literal["database", "s3"] = "database"
+    OBJECT_STORAGE_ENDPOINT: str = ""
+    OBJECT_STORAGE_BUCKET: str = ""
+    OBJECT_STORAGE_REGION: str = "garage"
+    OBJECT_STORAGE_ADDRESSING_STYLE: Literal["auto", "path", "virtual"] = "path"
+    OBJECT_STORAGE_ACCESS_KEY: str = Field(default="", repr=False)
+    OBJECT_STORAGE_SECRET_KEY: str = Field(default="", repr=False)
 
     # 登录
     JWT_SECRET: str = Field(default="change-me-in-production-please-use-32+chars", repr=False)

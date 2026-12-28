@@ -33,6 +33,7 @@ from ..domain.product_catalog import (
 from ..models import (
     ArchiveDocument,
     EnterpriseSource,
+    FeaturePrdImage,
     FeatureSpec,
     FeatureSpecDocument,
     Library,
@@ -40,7 +41,7 @@ from ..models import (
     TestCase,
     UserRequirement,
 )
-from . import enterprise as ek, feature_prd, figma, llm, prd_publication
+from . import enterprise as ek, feature_prd, figma, llm, object_storage, prd_publication
 from ..domain.errors import SourceError
 from .archive_knowledge import STATUS_LABELS as ARCHIVE_STATUS_LABELS
 from .audit import record
@@ -666,6 +667,7 @@ def delete_feature(db: Session, *, library_id: int, feature_id: int, actor: str,
     if db.query(ReviewDocument.review_id).filter_by(feature_id=feature_id).first():
         raise HTTPException(409, "该 PRD 已被研发评审引用，请保留文档及其历史版本")
     label = f"#{feat.id} · {feat.product}/{feat.name}"
+    object_storage.delete_rows(db, FeaturePrdImage, FeaturePrdImage.feature_id == feat.id)
     db.delete(feat)
     record(db, actor, "删除功能点PRD", label, "已移除功能点及其文档关联")
     db.commit()

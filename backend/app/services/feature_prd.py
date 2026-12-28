@@ -8,7 +8,7 @@ from fastapi import HTTPException, UploadFile
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, undefer, object_session
 
-from . import design_graph, visual_review
+from . import design_graph, object_storage, visual_review
 
 from ..models import FeaturePrdComment, FeaturePrdImage, FeaturePrdLike, FeaturePrdRevision, FeatureSpec, User
 from ..models.knowledge import PrdDesignSnapshot
@@ -54,16 +54,22 @@ def upload(db: Session, library_id: int, feature_id: int, actor: str, file: Uplo
     return _store_image(db, library_id, feature_id, actor, data, mime)
 
 
+def _add_image(db: Session, feature_id: int, actor: str, data: bytes, mime: str, now: datetime) -> str:
+    image = FeaturePrdImage(id=uuid4().hex, feature_id=feature_id, actor=actor,
+                            media_type=mime, data=data, created_at=now)
+    db.add(object_storage.store(db, image))
+    return image.id
+
+
 def _store_image(db, library_id, feature_id, actor, data, mime, design=None, graph=None):
     now = datetime.now(timezone.utc)
+    image_id = _add_image(db, feature_id, actor, data, mime, now)
     # Only discard abandoned drafts, never images referenced by a saved revision.
-    db.query(FeaturePrdImage).filter(
+    object_storage.delete_rows(
+        db, FeaturePrdImage,
         FeaturePrdImage.attached.is_(False),
         FeaturePrdImage.created_at < now - timedelta(days=1),
-    ).delete(synchronize_session=False)
-    image_id = uuid4().hex
-    db.add(FeaturePrdImage(id=image_id, feature_id=feature_id, actor=actor,
-                           media_type=mime, data=data, created_at=now))
+    )
     if design:
         db.flush()
         db.add(PrdDesignSnapshot(image_id=image_id, **design))
@@ -160,9 +166,7 @@ def copy_archive_body(db, feat, doc, actor, now):
             remaining -= len(data)
             if remaining < 0:
                 return match[0]
-            image_id = uuid4().hex
-            db.add(FeaturePrdImage(id=image_id, feature_id=feat.id, actor=actor,
-                                   media_type=mime, data=data, created_at=now))
+            image_id = _add_image(db, feat.id, actor, data, mime, now)
             if doc.source_type == "figma" and ref == "preview.png":
                 key, node = figma.parse_link(doc.url)
                 version = doc.source_key.removeprefix(f"figma:{key}:{node}:")

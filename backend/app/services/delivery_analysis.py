@@ -3,12 +3,12 @@ import re
 
 from fastapi import HTTPException
 from sqlalchemy import ForeignKey
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, undefer
 
 from ..db import Base
 from ..domain.enums import MatrixAction
 from ..models import FeaturePrdImage, User
-from . import delivery_review, external_docs, feature_prd
+from . import delivery_review, external_docs, feature_prd, object_storage
 
 
 class ReviewJob(Base):
@@ -66,8 +66,9 @@ def sources(db, job):
         for design in doc['designs']:
             key = design['image_id']
             if key not in words:
-                data = db.query(FeaturePrdImage.data).filter_by(
-                    id=key, feature_id=doc['feature_id'], attached=True).scalar()
+                image = db.query(FeaturePrdImage).options(undefer(FeaturePrdImage.data)).filter_by(
+                    id=key, feature_id=doc['feature_id'], attached=True).first()
+                data = object_storage.read(image) if image else None
                 if not data:
                     raise HTTPException(409, '本轮引用的 Figma 快照不可用，请核对评审资料')
                 words[key] = external_docs.ocr_image_bytes(data).strip()

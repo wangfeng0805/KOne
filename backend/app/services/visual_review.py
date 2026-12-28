@@ -13,7 +13,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from ..ai_platform.model_mode import current_mode, use_mode
 from ..db import Base, SessionLocal
 from ..models import ArchiveDocument, FeaturePrdImage, FeatureSpec, User
-from . import visual_engine
+from . import object_storage, visual_engine
 from .audit import record
 
 log = logging.getLogger(__name__)
@@ -157,7 +157,7 @@ def _get_input(db, row, batch):
         img = db.query(FeaturePrdImage).filter_by(feature_id=row.feature_id, id=item["image_id"], attached=True).first()
         if not img:
             raise HTTPException(404)
-        return img.data
+        return object_storage.read(img)
     path = ak.local_asset(doc, item["ref"])
     with path.open("rb") as f:
         return f.read(visual_engine.MAX_BYTES+1)
@@ -180,8 +180,10 @@ def run_one(db, *, batch_filter=None):
     batch = db.query(ReadingBatch).filter_by(id=row.batch_id).with_for_update().one()
     try:
         data = _get_input(db,row,batch)
-    except (OSError, HTTPException):
+    except (OSError, HTTPException) as exc:
         row.status, row.message = "failed", "图片、权限或正文发生变化，请刷新"
+        if isinstance(exc, HTTPException) and exc.status_code == 503:
+            row.message = "图片存储暂不可用，请稍后重新解析"
         db.commit()
         return True
     actor, mode, batch_id = batch.actor, batch.mode, batch.id

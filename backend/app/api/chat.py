@@ -26,7 +26,7 @@ from ..db import SessionLocal, get_db
 from ..models import GenerationJob, DraftReceipt, RatingImage, User, TestCase
 from ..services import delivery_review, matrix, matrix_batches, refinement
 from ..schemas import ChatRequest
-from ..services import jobs, regression_suggestions, yuque_agent
+from ..services import jobs, object_storage, regression_suggestions, yuque_agent
 from ..services.auth import current_user, require_qa
 from ..services.uploads import max_upload_mb, read_screenshot
 
@@ -166,9 +166,10 @@ def update_rating_images(job_id: str, images: list[UploadFile] = File(default_fa
     for file in images:
         data, mime = read_screenshot(file, maximum)
         additions.append(RatingImage(job_id=job_id, data=data, media_type=mime))
+    for image in additions:
+        object_storage.store(db, image)
     if removed:
-        db.query(RatingImage).filter(RatingImage.job_id == job_id, RatingImage.id.in_(removed)).delete(
-            synchronize_session=False)
+        object_storage.delete_rows(db, RatingImage, RatingImage.job_id == job_id, RatingImage.id.in_(removed))
     comment = "" if clear_comment else (rating_comment.strip() or job.rating_comment)
     if comment != job.rating_comment:
         db.query(GenerationJob).filter_by(id=job_id).update(
@@ -184,18 +185,19 @@ def update_rating_images(job_id: str, images: list[UploadFile] = File(default_fa
 @router.get("/jobs/{job_id}/rating/images/{image_id}")
 def rating_screenshot(job_id: str, image_id: int, db: Session = Depends(get_db),
                       user: User = Depends(current_user)):
-    query = (db.query(RatingImage.data, RatingImage.media_type, GenerationJob.state["delivery_review"].label("ref"))
+    query = (db.query(RatingImage, GenerationJob.state["delivery_review"])
              .select_from(RatingImage).join(GenerationJob)
              .filter(RatingImage.id == image_id, RatingImage.job_id == job_id))
     if user.role != "admin":
         query = query.filter(GenerationJob.owner == user.username)
-    image = query.first()
-    if not image:
+    row = query.first()
+    if not row:
         raise HTTPException(404, "图片不存在")
-    if image.ref:
+    image, ref = row
+    if ref:
         require_qa(user, db)
-        delivery_review.authorize_review(db, user, **image.ref)
-    return Response(content=image.data, media_type=image.media_type,
+        delivery_review.authorize_review(db, user, **ref)
+    return Response(content=object_storage.read(image), media_type=image.media_type,
                     headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 

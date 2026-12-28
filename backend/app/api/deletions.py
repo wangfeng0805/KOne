@@ -6,8 +6,8 @@ from sqlalchemy.orm import Session, lazyload
 from ..db import get_db
 from ..ai_platform.tracing import TraceEvent
 from ..domain.enums import JobStatus
-from ..models import DraftReceipt, TestCase
-from ..services import cases, jobs, matrix_batches, undo
+from ..models import DraftReceipt, RatingImage, TestCase
+from ..services import cases, jobs, matrix_batches, object_storage, undo
 from ..services.audit import batch_item, record
 from ..services.auth import require_qa
 
@@ -98,6 +98,7 @@ def _delete_job(job_id, body, db, user):
     record(db,user.username,"删除分析任务",f"{job.title} · {job.id}",
            f"任务不可恢复 · {detail} · 原入库记录 {count} 条")
     db.query(TraceEvent).filter_by(job_id=job.id).delete(synchronize_session=False)
+    object_storage.delete_rows(db, RatingImage, RatingImage.job_id == job.id)
     db.delete(job)
     db.commit()
     if op:

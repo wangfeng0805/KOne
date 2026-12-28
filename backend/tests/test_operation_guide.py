@@ -274,10 +274,34 @@ def test_chapter_questions(client):
         ("rd_delegate", "评审后委派小卡会自动生成用例吗？", "不会自动生成用例草稿"),
         ("figma", "Figma 原型链接会自动生成快照吗？", "仅插入链接"),
         ("prd_editor", "为什么不能删除已评审的 PRD？", "评审记录"),
+        ("prd_editor", "启用对象存储后，PRD 历史插图要重新上传吗？", "无需重新上传"),
+        ("prd_editor", "PRD 评论怎么附图？", "上传评论图片"),
+        ("prd_files", "归档编辑为 PRD 后，原来的配图会被移走吗？", "归档原件"),
+        ("figma", "启用对象存储后，旧的 Figma 快照会跟着原稿更新吗？", "不会替换"),
+        ("rating", "改用对象存储后谁能看任务评价截图？", "仅本人和管理员"),
+        ("feedback", "提意见的截图可以直接分享存储链接吗？", "仅本人及管理员"),
+        ("image_storage", "哪些图片会保存到对象存储？", "评论图"),
+        ("image_storage", "Mermaid 流程图也会存到对象存储吗？", "源码仍随正文保存"),
+        ("image_storage", "提示「图片存储暂不可用，图片未保存」该怎么办？", "联系管理员"),
+        ("image_storage", "对象存储不可用时，图片会改存数据库吗？", "不会自动改存数据库"),
         ("matrix", "范围审核里的矩阵和已完成任务有什么区别？", "正式用例"),
     ]:
         entry = next(q for q in guide.BY_ID[key]["questions"] if q["text"] == prompt)
         assert expected in " ".join(entry["answer"])
+
+
+def test_image_storage_guide():
+    article = guide.BY_ID["image_storage"]
+    for key in ("prd_editor", "prd_files", "figma", "feedback", "rating"):
+        assert "image_storage" in guide.BY_ID[key]["related"]
+        assert key in article["related"]
+    exported = guide.manual().split('<a id="image_storage"></a>')[1].split('<a id="')[0]
+    for text in ("无需配置", "流程图", "Figma", "归档原件", "任务附件", "不会自动迁移",
+                 "存储链接", "联系管理员", "不会自动改存数据库"):
+        assert text in guide.excerpt(article) and text in exported
+    for question in ("帮我把历史图片迁移到对象存储", "任务 #28 的评价截图为什么打不开？",
+                     "帮我迁移对象存储图片"):
+        assert guide.direct_match(question) is None
 
 
 def test_delivery_navigation_and_screenshot_context(client, monkeypatch):
@@ -402,6 +426,12 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
 
     queries = [
         ("如何查看常见问题？", "guide"),
+        ("启用对象存储后旧图片还能看吗？", "image_storage"),
+        ("PRD 图片保存失败怎么办？", "image_storage"),
+        ("图片存储暂不可用，请稍后重试或联系管理员", "image_storage"),
+        ("图片存储暂不可用，图片未保存，请稍后重试或联系管理员", "image_storage"),
+        ("任务评价截图打不开怎么办？", "image_storage"),
+        ("提意见的截图上传失败怎么办？", "image_storage"),
         ("如何开启跨角色协作？", "collaboration"),
         ("在工作台怎么打开需求全景？", "story_desk"),
         ("如何查看 PRD 变更影响？", "story_impact"),

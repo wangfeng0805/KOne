@@ -9,7 +9,9 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import User
 from ..services.archive_knowledge import product_options
-from ..services import feature_extractor as fe, feature_prd, feature_specs as fs, prd_templates, prd_precheck
+from ..services import (
+    feature_extractor as fe, feature_prd, feature_specs as fs, object_storage, prd_templates, prd_precheck,
+)
 from ..ai_platform.registry import roles
 from ..models.knowledge import PrdFile
 from ..services.auth import current_user, require_admin, require_qa
@@ -290,7 +292,7 @@ def upload_image(feature_id: int, file: UploadFile, library_id: int = Query(1, g
 def get_image(feature_id: int, image_id: str, library_id: int = Query(1, ge=1),
               db: Session = Depends(get_db), user: User = Depends(document_user)):
     image = feature_prd.read_image(db, library_id, feature_id, user.username, image_id)
-    return Response(image.data, media_type=image.media_type, headers={
+    return Response(object_storage.read(image), media_type=image.media_type, headers={
         "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'",
     })

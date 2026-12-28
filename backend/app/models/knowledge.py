@@ -225,6 +225,7 @@ class FeaturePrdImage(Base):
     attached: Mapped[bool] = mapped_column(Boolean, default=False)
     media_type: Mapped[str] = mapped_column(String(40))
     data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    object_key: Mapped[str | None] = mapped_column(String(255))
 
 
 class PrdDesignSnapshot(Base):

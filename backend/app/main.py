@@ -19,7 +19,7 @@ from .ai_platform import dispatch, model_settings, tracing, gateway
 from .api.model_settings import router as model_router
 from .ai_platform.model_mode import MODES, use_mode
 from .api import reading
-from .services import visual_review
+from .services import object_storage, visual_review
 from .config import settings, running_tests
 from .db import Base, SessionLocal, engine, ensure_schema
 from .models import Library
@@ -38,6 +38,7 @@ STATIC = Path(__file__).resolve().parent.parent.parent / "frontend"
 
 async def _trace_cleanup():
     while True:
+        await asyncio.to_thread(object_storage.retry_deletes, engine)
         await asyncio.sleep(3600)
         await asyncio.to_thread(runtime_logs.cleanup)
         await asyncio.to_thread(tracing.maintain)

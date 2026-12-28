@@ -123,6 +123,9 @@ def ensure_schema() -> None:
     insp = inspect(engine)
     tables = set(insp.get_table_names())
     alters: list[str] = []
+    for table in ("feature_prd_images", "support_images", "rating_images"):
+        if table in tables and not any(c["name"] == "object_key" for c in insp.get_columns(table)):
+            alters.append(f"ALTER TABLE {table} ADD COLUMN object_key VARCHAR(255)")
     if "generation_jobs" in tables:
         cols = {c["name"] for c in insp.get_columns("generation_jobs")}
         if "rating" not in cols:

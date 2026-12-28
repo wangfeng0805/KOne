@@ -39,12 +39,20 @@ class SupportTicket(Base):
     images: Mapped[list["SupportImage"]] = relationship(order_by="SupportImage.id", cascade="all, delete-orphan")
 
 
+class PendingImageDelete(Base):
+    """Retain failed cleanup work independently of the deleted image and its parent."""
+    __tablename__ = "pending_image_deletes"
+    object_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    store_id: Mapped[str] = mapped_column(String(64), index=True)
+
+
 class SupportImage(Base):
     __tablename__ = "support_images"
     id: Mapped[int] = mapped_column(primary_key=True)
     ticket_id: Mapped[int] = mapped_column(ForeignKey("support_tickets.id", ondelete="CASCADE"), index=True)
     media_type: Mapped[str] = mapped_column(String(32))
     data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    object_key: Mapped[str | None] = mapped_column(String(255))
 
 
 class CaseExportTemplate(Base):
@@ -201,6 +209,7 @@ class RatingImage(Base):
     job_id: Mapped[str] = mapped_column(ForeignKey("generation_jobs.id", ondelete="CASCADE"), index=True)
     media_type: Mapped[str] = mapped_column(String(32))
     data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    object_key: Mapped[str | None] = mapped_column(String(255))
 
 
 class DraftReceipt(Base):

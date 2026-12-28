@@ -4,11 +4,12 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload, undefer
 
 from ..ai_platform.tracing import TicketJob, story_number
 from ..db import get_db
 from ..models import GenerationJob, SupportImage, SupportTicket, User
+from ..services import object_storage
 from ..services.audit import record
 from ..services.auth import current_user, require_admin
 from ..services.uploads import MAX_PIXELS, max_upload_mb, read_screenshot
@@ -63,6 +64,8 @@ def submit(content: str = Form(..., max_length=2000), images: list[UploadFile] =
     if images:
         maximum = min(5, max_upload_mb())
         ticket.images = [_image(file, maximum) for file in images]
+        for image in ticket.images:
+            object_storage.store(db, image)
     db.add(ticket)
     db.flush()
     if link:
@@ -110,11 +113,12 @@ def handle(ticket_id: int, body: TicketUpdate, db: Session = Depends(get_db),
 
 @router.get("/images/{image_id}")
 def screenshot(image_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)) -> Response:
-    query = db.query(SupportImage.data, SupportImage.media_type).join(SupportTicket).filter(SupportImage.id == image_id)
+    query = (db.query(SupportImage).options(undefer(SupportImage.data))
+             .join(SupportTicket).filter(SupportImage.id == image_id))
     if user.role != "admin":
         query = query.filter(SupportTicket.author_id == user.id)
     image = query.first()
     if not image:
         raise HTTPException(404, "图片不存在")
-    return Response(content=image.data, media_type=image.media_type,
+    return Response(content=object_storage.read(image), media_type=image.media_type,
                     headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
