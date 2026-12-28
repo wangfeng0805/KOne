@@ -54,15 +54,19 @@ node backend/tests/workspace-collaboration.cjs
 env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/collaboration-live.cjs
 ```
 
-## 私有对象存储与图片权限
+## 私有对象存储、历史文件迁移与访问权限
 
-`KONE-REG-189` 覆盖 `R-GOV-11`，并复核 PRD 图片、归档副本、Figma 快照和两类反馈截图的原有权限。使用独立临时库、合成图片和模拟的存储与 Figma 服务，不连接真实存储桶，不加载真实凭据。在 `backend` 目录执行以下命令。
+`KONE-REG-189` 和 `KONE-REG-190` 覆盖 `R-GOV-11`，复核 PRD 图片、Figma 快照、两类反馈截图、归档原件和配图、任务与用例附件的原有权限。使用独立临时库、合成图片和模拟的存储与 Figma 服务，不连接真实存储桶，不加载真实凭据。在 `backend` 目录执行以下命令。
 
 ```bash
-env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_object_storage.py tests/test_object_images.py tests/test_migrate_objects.py
+env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_object_storage.py tests/test_object_images.py tests/test_attachment_objects.py tests/test_archive_objects.py tests/test_legacy_objects.py tests/test_migrate_objects.py
 ```
 
-先保存数据库旧图，再启用模拟存储。检查旧图与新图能否在同一文档回读，未授权请求是否在读取对象之前被拒绝。模拟读写失败时，确认未自动切换存储、未误删原图、未向客户端暴露存储地址或凭据。参照[换桶步骤](../plans/object-migration.md)，在两个模拟桶之间按原键复制并校验。默认只盘点有对象键的记录，核对目标时不覆盖冲突对象，数据库旧图不参加跨桶复制。模拟目标忽略写入条件时，默认停止复制，独占写入模式仍须拒绝已有内容冲突。部署前的存储配置与恢复检查见[运维指南](../plans/object-storage.md)。
+先保存数据库旧图，再启用模拟存储。检查旧图与新图能否在同一文档回读，未授权请求是否在读取对象之前被拒绝。模拟读写失败时，确认未自动切换存储、未误删原图、未向客户端暴露存储地址或凭据。
+
+参照[历史文件迁移](../plans/legacy-objects.md)核对旧图、归档原件、正文引用的本地配图与普通附件。检查源文件和回读副本摘要、成功与异常数量，模拟重复执行和内容损坏。用原链接核验权限、预览、下载、识别和归档转 PRD。确认未请求外部图片，保留源文件供回退。
+
+参照[换桶步骤](../plans/object-migration.md)，在两个模拟桶之间按原键复制并校验。默认只盘点有对象键的记录，核对目标时不覆盖冲突对象，未迁移到对象存储的文件不参加跨桶复制。模拟目标忽略写入条件时，默认停止复制，独占写入模式仍须拒绝已有内容冲突。部署前的存储配置与恢复检查见[运维指南](../plans/object-storage.md)。
 
 ## Figma 读取与快照回归
 

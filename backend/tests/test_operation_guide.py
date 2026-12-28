@@ -281,6 +281,14 @@ def test_chapter_questions(client):
         ("rating", "改用对象存储后谁能看任务评价截图？", "仅本人和管理员"),
         ("feedback", "提意见的截图可以直接分享存储链接吗？", "仅本人及管理员"),
         ("image_storage", "哪些图片会保存到对象存储？", "评论图"),
+        ("image_storage", "历史图片迁移到 OSS 后还要重新上传吗？", "无需重新上传"),
+        ("image_storage", "怎么确认旧文件都完整迁到了对象存储？", "SHA-256"),
+        ("image_storage", "附件迁移后，原链接和权限会变吗？", "原链接"),
+        ("image_storage", "迁移会下载归档里的外部图片吗？", "不下载外部图片"),
+        ("image_storage", "只有归档正文，迁移后能恢复原来的 Word 文件吗？", "无法还原"),
+        ("archive_purify", "归档原件迁移后在哪里看配图？", "图文预览"),
+        ("case_steps", "步骤附件迁移后还要重新分享链接吗？", "沿用原链接"),
+        ("files", "任务附件迁移后需要重新上传吗？", "无需重新上传"),
         ("image_storage", "Mermaid 流程图也会存到对象存储吗？", "源码仍随正文保存"),
         ("image_storage", "提示「图片存储暂不可用，图片未保存」该怎么办？", "联系管理员"),
         ("image_storage", "对象存储不可用时，图片会改存数据库吗？", "不会自动改存数据库"),
@@ -292,15 +300,16 @@ def test_chapter_questions(client):
 
 def test_image_storage_guide():
     article = guide.BY_ID["image_storage"]
-    for key in ("prd_editor", "prd_files", "figma", "feedback", "rating"):
+    for key in ("prd_editor", "prd_files", "figma", "feedback", "rating", "archive_purify", "files", "case_steps"):
         assert "image_storage" in guide.BY_ID[key]["related"]
         assert key in article["related"]
     exported = guide.manual().split('<a id="image_storage"></a>')[1].split('<a id="')[0]
     for text in ("无需配置", "流程图", "Figma", "归档原件", "任务附件", "不会自动迁移",
-                 "存储链接", "联系管理员", "不会自动改存数据库"):
+                 "存储链接", "联系管理员", "不会自动改存数据库", "用例附件", "原链接", "查看权限",
+                 "SHA-256", "回退", "未迁移", "不下载外部图片"):
         assert text in guide.excerpt(article) and text in exported
     for question in ("帮我把历史图片迁移到对象存储", "任务 #28 的评价截图为什么打不开？",
-                     "帮我迁移对象存储图片"):
+                     "帮我迁移对象存储图片", "把普通附件迁移到 OSS", "本次归档迁移成功了多少个？"):
         assert guide.direct_match(question) is None
 
 
@@ -427,6 +436,11 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
     queries = [
         ("如何查看常见问题？", "guide"),
         ("启用对象存储后旧图片还能看吗？", "image_storage"),
+        ("附件迁移到 OSS 后原链接还能用吗？", "image_storage"),
+        ("历史图片迁移后需要重新上传吗？", "image_storage"),
+        ("归档原件迁移后在哪里看配图？", "archive_purify"),
+        ("步骤附件迁移后还要重新分享链接吗？", "case_steps"),
+        ("任务附件迁移后需要重新上传吗？", "files"),
         ("PRD 图片保存失败怎么办？", "image_storage"),
         ("图片存储暂不可用，请稍后重试或联系管理员", "image_storage"),
         ("图片存储暂不可用，图片未保存，请稍后重试或联系管理员", "image_storage"),

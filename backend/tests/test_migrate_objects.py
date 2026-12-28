@@ -49,6 +49,8 @@ def script(monkeypatch):
                 f"INSERT INTO {table} VALUES (?, ?, ?, ?)",
                 [(i, *row) for i, row in enumerate(rows, 1)],
             )
+        conn.exec_driver_sql("CREATE TABLE attachments(id INTEGER PRIMARY KEY, object_key TEXT, mime TEXT)")
+        conn.exec_driver_sql("CREATE TABLE archive_documents(id INTEGER PRIMARY KEY, object_manifest JSON)")
         conn.exec_driver_sql("PRAGMA query_only=ON")
 
     @event.listens_for(db, "before_cursor_execute")

@@ -1,4 +1,4 @@
-"""盘点 KOne 图片引用，按原键复制到另一个 S3 兼容服务，或单独验证目标桶。"""
+"""盘点 KOne 图片、附件和归档引用，按原键复制到另一个 S3 兼容服务，或单独验证目标桶。"""
 from __future__ import annotations
 
 import argparse
@@ -18,9 +18,10 @@ if __name__ == "__main__":
 
 
 def _images() -> tuple[tuple[str, type], ...]:
-    from app.models import FeaturePrdImage, RatingImage, SupportImage
+    from app.models import Attachment, FeaturePrdImage, RatingImage, SupportImage
 
-    return (("prd", FeaturePrdImage), ("support", SupportImage), ("rating", RatingImage))
+    return (("prd", FeaturePrdImage), ("support", SupportImage), ("rating", RatingImage),
+            ("attachment", Attachment))
 
 
 def _database() -> Engine:
@@ -41,12 +42,34 @@ def _inventory(db: Engine) -> None:
             name: conn.scalar(select(func.count(model.id)).where(model.object_key != ""))
             for name, model in _images()
         }
+    counts.update(archive=0, asset=0)
+    for kind, *_ in _archive_references(db, 200):
+        counts[kind] += 1
     print(*(f"{name}={n}" for name, n in counts.items()), f"total={sum(counts.values())}")
+
+
+def _archive_references(db: Engine, batch_size: int) -> Iterator[tuple[str, int, str, str]]:
+    from app.models import ArchiveDocument as Doc
+
+    query = (select(Doc.id, Doc.object_manifest).where(Doc.object_manifest.is_not(None))
+             .order_by(Doc.id).limit(batch_size))
+    last = None
+    while True:
+        with db.connect() as conn:
+            rows = conn.execute(query if last is None else query.where(Doc.id > last)).all()
+        for row_id, entries in rows:
+            for name, entry in (entries or {}).items():
+                kind = "archive" if name in ("", ":upload") else "asset"
+                yield kind, row_id, entry["key"], entry["mime"]
+        if len(rows) < batch_size:
+            return
+        last = rows[-1].id
 
 
 def _references(db: Engine, batch_size: int) -> Iterator[tuple[str, int | str, str, str]]:
     for kind, model in _images():
-        query = (select(model.id, model.object_key, model.media_type)
+        mime = model.mime if kind == "attachment" else model.media_type
+        query = (select(model.id, model.object_key, mime)
                  .where(model.object_key != "").order_by(model.id).limit(batch_size))
         last = None
         while True:
@@ -54,10 +77,14 @@ def _references(db: Engine, batch_size: int) -> Iterator[tuple[str, int | str, s
             with db.connect() as conn:
                 batch = conn.execute(query if last is None else query.where(model.id > last)).all()
             for row_id, key, mime in batch:
+                if kind == "attachment":
+                    from app.services.object_storage import file_mime
+                    mime = file_mime("", mime)
                 yield kind, row_id, key, mime
             if len(batch) < batch_size:
                 break
             last = batch[-1].id
+    yield from _archive_references(db, batch_size)
 
 
 def _transfer(source: Any, target: Any, bucket: str, key: str, mime: str) -> str:

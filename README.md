@@ -446,7 +446,7 @@ frontend/                Vue3 + Element Plus（已下载到本地 vendor，可�
 
 ## 存储与向量技术栈（对齐小梦 V2）
 
-- **私有图片存储**　可用本地 Garage 或其他兼容 S3 的私有桶存放新增的 PRD 配图、Figma 快照、意见和评价截图。旧图仍从数据库读取，归档原件和普通附件保持原位置。未配置时沿用数据库。请参阅[本地配置与备份](docs/plans/object-storage.md)和[迁移与回退](docs/plans/object-migration.md)。
+- **私有对象存储**　可用本地 Garage 或其他兼容 S3 的私有桶存放 PRD 配图、Figma 快照、意见和评价截图、归档原件及其本地配图、任务和用例附件。启用后新文件写入私有桶。历史文件需单独迁移，逐个回读校验后再切换，源文件保留供回退。未迁移的文件仍从原数据库或磁盘读取。请继续用原页面和链接查看，权限不变。详见[本地配置与备份](docs/plans/object-storage.md)、[历史文件迁移](docs/plans/legacy-objects.md)和[跨桶复制与回退](docs/plans/object-migration.md)。
 - **向量库**：**Qdrant**（`qdrant-client`）。本地无需安装服务，自动落盘到 `data/qdrant`；生产环境在 `.env` 配置 `QDRANT_URL=http://127.0.0.1:6333` 即可连接独立 Qdrant 服务（与小梦 V2 部署包一致）。
 - **向量模型**：默认启用本地开源中文向量模型 `BAAI/bge-small-zh-v1.5`（`sentence-transformers`，离线零费用）；也可在 `.env` 切换为 `BAAI/bge-m3` 或填 `EMBED_API_KEY` 切换 OpenAI `text-embedding-3-small`。
 - **关系型数据库**：SQLAlchemy 2.0 + `psycopg`，同时兼容 SQLite 与 **PostgreSQL**。本地开发默认 `data/testcase.db`（SQLite WAL）；服务器部署将 `.env` 的 `DATABASE_URL` 改为 `postgresql+psycopg://user:pwd@host:5432/testcase` 即切到 PostgreSQL，无需改代码。
