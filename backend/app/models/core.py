@@ -175,6 +175,7 @@ class Attachment(Base):
     kind: Mapped[str] = mapped_column(String(32), default="attachment")  # image / attachment / prd / design
     filename: Mapped[str] = mapped_column(String(256))
     stored_path: Mapped[str] = mapped_column(String(512))
+    object_key: Mapped[str | None] = mapped_column(String(255))
     mime: Mapped[str] = mapped_column(String(128), default="")
     size: Mapped[int] = mapped_column(Integer, default=0)
     caption: Mapped[str] = mapped_column(Text, default="")         # 图片描述/OCR摘要，参与检索

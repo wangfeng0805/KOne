@@ -12,17 +12,20 @@ import hashlib
 import json
 import logging
 import re
+from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from io import BytesIO
+from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import asc, case, desc, func, or_
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, defer, undefer
 
 from ..ai_platform import gateway
-from . import visual_review, design_graph
+from . import object_storage, visual_review, design_graph
 from ..ai_platform.spaces import bind as bind_space
 from ..config import settings
 from ..domain.product_catalog import (
@@ -597,70 +600,86 @@ def search_archive(
     return {"items": items, "total": total, "page": page, "size": size, "status_counts": status_counts}
 
 
-def extract_local_images(doc: ArchiveDocument) -> list[dict]:
-    """提取正文中的本地相对图片引用并检查本地磁盘是否存在（不返回绝对磁盘路径）。"""
-    body = doc.body_text or ""
-    base_dir = Path(doc.local_path).parent.resolve() if doc.local_path else None
-    seen: set[str] = set()
-    out: list[dict] = []
-    for alt, raw in _MD_IMG_REF_RE.findall(body):
-        ref = raw.strip()
-        if not ref or ref in seen or ref.startswith(("http://", "https://", "data:")):
-            continue
-        seen.add(ref)
-        clean_ref = unquote(ref.split("#")[0].split("?")[0])
-        exists = False
-        if base_dir and Path(clean_ref).suffix.lower() in _ALLOWED_IMG_EXTS:
-            try:
-                cand = (base_dir / clean_ref).resolve()
-                cand.relative_to(base_dir)
-                exists = cand.is_file()
-            except (ValueError, OSError):
-                exists = False
-        out.append({"ref": ref, "alt": alt.strip()[:120], "exists": exists})
-    for raw in _HTML_IMG_REF_RE.findall(body):
-        ref = raw.strip()
-        if not ref or ref in seen or ref.startswith(("http://", "https://", "data:")):
-            continue
-        seen.add(ref)
-        clean_ref = unquote(ref.split("#")[0].split("?")[0])
-        exists = False
-        if base_dir and Path(clean_ref).suffix.lower() in _ALLOWED_IMG_EXTS:
-            try:
-                cand = (base_dir / clean_ref).resolve()
-                cand.relative_to(base_dir)
-                exists = cand.is_file()
-            except (ValueError, OSError):
-                exists = False
-        out.append({"ref": ref, "alt": "", "exists": exists})
-    return out
-
-
-def resolve_asset_path(db: Session, library_id: int, doc_id: int, ref: str) -> Path:
-    """安全解析归档文档的本地内嵌图片路径，严格限制在文档所在目录子树且仅允许图片后缀。"""
-    doc = db.query(ArchiveDocument).options(defer(ArchiveDocument.body_text)).filter_by(
-        library_id=library_id, id=doc_id
-    ).first()
-    return local_asset(doc, ref)
+def asset_name(ref: str) -> str:
+    """Canonical manifest name for a document-relative image, never an arbitrary object key."""
+    clean = unquote((ref or "").split("#")[0].split("?")[0]).strip()
+    if not clean or clean.startswith(("/", "~")) or "\\" in clean or "\x00" in clean:
+        raise HTTPException(400, "非法图片路径")
+    path = PurePosixPath(clean)
+    if path.suffix.lower() not in _ALLOWED_IMG_EXTS or ".." in path.parts or ":" in path.parts[0]:
+        raise HTTPException(403, "仅允许访问文档目录内的图片资源")
+    return path.as_posix()
 
 
 def local_asset(doc: ArchiveDocument | None, ref: str) -> Path:
+    """Only a verified file under the original directory may be ingested from disk."""
     if not doc or not doc.local_path:
         raise HTTPException(404, "文档不存在或无本地图片资源")
-    clean = unquote((ref or "").split("#")[0].split("?")[0]).strip()
-    if not clean or clean.startswith(("/", "\\", "~")) or "\x00" in clean:
-        raise HTTPException(400, "非法图片路径")
-    if Path(clean).suffix.lower() not in _ALLOWED_IMG_EXTS:
-        raise HTTPException(403, "仅允许访问内嵌图片资源")
-    base_dir = Path(doc.local_path).parent.resolve()
+    name = asset_name(ref)
     try:
-        target = (base_dir / clean).resolve()
+        base_dir = Path(doc.local_path).parent.resolve()
+        target = (base_dir / name).resolve()
         target.relative_to(base_dir)
-    except (ValueError, OSError):
+    except (ValueError, OSError, RuntimeError):
         raise HTTPException(403, "无权访问文档目录之外的文件") from None
     if not target.is_file():
         raise HTTPException(404, "本地图片文件不存在")
     return target
+
+
+@dataclass(frozen=True)
+class ArchiveAsset:
+    name: str
+    size: int
+    mtime_ns: int
+    path: Path | None = None
+    key: str | None = None
+
+    def open(self):
+        if self.path is not None:
+            return self.path.open("rb")
+        return BytesIO(object_storage.read_file(self.key))
+
+
+def archive_asset(doc: ArchiveDocument | None, ref: str) -> ArchiveAsset:
+    """Resolve metadata without reading remote bytes or consulting the old file for a migrated key."""
+    if not doc:
+        raise HTTPException(404, "文档不存在或无本地图片资源")
+    name = asset_name(ref)
+    entry = (doc.object_manifest or {}).get(name)
+    if entry is not None:
+        return ArchiveAsset(PurePosixPath(name).name, entry["size"], entry["mtime_ns"], key=entry["key"])
+    path = local_asset(doc, ref)
+    stat = path.stat()
+    return ArchiveAsset(path.name, stat.st_size, stat.st_mtime_ns, path=path)
+
+
+def extract_local_images(doc: ArchiveDocument) -> list[dict]:
+    """Return the same relative references for local and migrated documents."""
+    body = doc.body_text or ""
+    seen: set[str] = set()
+    refs = _MD_IMG_REF_RE.findall(body)
+    refs.extend(("", raw) for raw in _HTML_IMG_REF_RE.findall(body))
+    out = []
+    for alt, raw in refs:
+        ref = raw.strip()
+        if not ref or ref in seen or ref.startswith(("http://", "https://", "data:")):
+            continue
+        seen.add(ref)
+        try:
+            archive_asset(doc, ref)
+            exists = True
+        except (HTTPException, OSError):
+            exists = False
+        out.append({"ref": ref, "alt": alt.strip()[:120], "exists": exists})
+    return out
+
+
+def resolve_asset(db: Session, library_id: int, doc_id: int, ref: str) -> ArchiveAsset:
+    doc = db.query(ArchiveDocument).options(
+        defer(ArchiveDocument.body_text), undefer(ArchiveDocument.object_manifest)
+    ).filter_by(library_id=library_id, id=doc_id).first()
+    return archive_asset(doc, ref)
 
 
 def parse_archive_images(db: Session, *, library_id: int, doc_id: int, actor: str, limit: int = 6) -> dict:
@@ -1188,6 +1207,20 @@ def _load_zentao_slug_map(zentao_json_paths: list[Path]) -> dict[str, list[dict]
     return slug_map
 
 
+def _archive_files_changed(doc: ArchiveDocument, md_file: Path) -> bool:
+    """A local export may replace images while the document text stays unchanged."""
+    if settings.OBJECT_STORAGE_BACKEND != "s3":
+        return False
+    if str(md_file) != doc.local_path or not doc.object_manifest:
+        return True
+    for name, path in object_storage.archive_paths(doc, lambda *_: None):
+        old = doc.object_manifest.get(name)
+        stat = path.stat()
+        if not old or old["size"] != stat.st_size or old["mtime_ns"] != stat.st_mtime_ns:
+            return True
+    return False
+
+
 def import_local_yuque(
     db: Session,
     *,
@@ -1200,10 +1233,10 @@ def import_local_yuque(
     if not root_dir.exists() or not root_dir.is_dir():
         raise ValueError(f"语雀根目录不存在：{root_dir}")
     slug_stories = _load_zentao_slug_map(zentao_json_paths or [])
-    existing_map = {
-        row.source_key: row
-        for row in db.query(ArchiveDocument).filter_by(library_id=library_id).all()
-    }
+    existing = db.query(ArchiveDocument).filter_by(library_id=library_id)
+    if settings.OBJECT_STORAGE_BACKEND == "s3":
+        existing = existing.options(undefer(ArchiveDocument.object_manifest))
+    existing_map = {row.source_key: row for row in existing}
     now = _utc_now()
     stats = {"imported": 0, "updated": 0, "unchanged": 0, "skipped": 0, "linked_docs": 0, "suspect_deprecated": 0}
 
@@ -1309,6 +1342,7 @@ def import_local_yuque(
                     or not _same_dt(row.doc_updated_at, doc_updated_at)
                     or (row.linked_stories or []) != stories
                     or row.folder_path != folder_path
+                    or _archive_files_changed(row, md_file)
                 )
                 if changed:
                     row = _locked_archive(db, library_id, row.id)
@@ -1337,6 +1371,8 @@ def import_local_yuque(
                     stats["updated"] += 1
                 else:
                     stats["unchanged"] += 1
+                    continue
+            object_storage.sync_archive(db, row)
 
         db.flush()
 
@@ -1412,7 +1448,7 @@ def _persist_synced_markdown(
     safe = re.sub(r"[^0-9A-Za-z_\-\u4e00-\u9fff]+", "_", slug_hint or title)[:80].strip("_") or uuid4().hex[:12]
     folder = Path(settings.DATA_DIR) / "synced_prds" / source_type
     if source_type in ("manual", "figma"):
-        # resolve_asset_path authorizes the entire document directory.
+        # Local images must be scoped to this document directory.
         folder = folder / str(library_id) / safe
     folder.mkdir(parents=True, exist_ok=True)
     if preview:
@@ -1452,6 +1488,7 @@ def _upsert_and_maybe_promote(
     preview: bytes | None = None,
     assets: dict[str, bytes] | None = None,
     last_modified: str = "",
+    original: tuple[str, bytes, str] | None = None,
 ) -> dict:
     now = _utc_now()
     clean_title = (title or "").strip()[:512] or "未命名文档"
@@ -1498,7 +1535,8 @@ def _upsert_and_maybe_promote(
 
     # A second fetch of the same version may repair a missing preview. Never
     # downgrade a complete snapshot when Figma's renderer is unavailable.
-    if is_figma and row and (not preview or any(i["exists"] for i in extract_local_images(row))):
+    keep_snapshot = is_figma and row is not None and (not preview or any(i["exists"] for i in extract_local_images(row)))
+    if keep_snapshot:
         local_md = row.local_path
         clean_title, clean_body, digest = row.title, row.body_text, row.content_hash
     else:
@@ -1511,69 +1549,75 @@ def _upsert_and_maybe_promote(
         if not target.exists():
             target.write_bytes(blob)
 
-    action = "imported"
-    if row is None:
-        stories = [story_ref] if story_ref else []
-        row = ArchiveDocument(
-            library_id=library_id,
-            source_key=source_key[:256],
-            source_type=source_type,
-            repo=repo[:128],
-            doc_type=(doc_type or "PRD")[:32],
-            is_release_log=((doc_type or "PRD") == "发版日志"),
-            title=clean_title,
-            folder_path=repo[:512],
-            slug=slug[:128],
-            url=url[:1024],
-            local_path=local_md[:1024],
-            product=clean_prod[:128],
-            module_name=(clean_mods[0][:128] if clean_mods else ""),
-            module_names=clean_mods,
-            project=clean_proj[:128],
-            doc_updated_at=_parse_iso(last_modified) if is_figma else now,
-            doc_created_at=None if is_figma else now,
-            status="unverified" if is_figma else "verified",
-            deprecation_note="",
-            linked_stories=stories,
-            suspect_deprecated=False,
-            body_text=clean_body,
-            excerpt=_clean_excerpt(clean_body, 280),
-            char_count=len(clean_body),
-            content_hash=digest,
-            reviewed_by="" if is_figma else actor,
-            reviewed_at=None if is_figma else now,
-            imported_at=now,
-        )
-        db.add(row)
-        db.flush()
-    else:
-        action = "updated" if row.content_hash != digest else "unchanged"
-        row.title = clean_title
-        if url:
-            row.url = url[:1024]
-        row.local_path = local_md[:1024]
-        row.body_text = clean_body
-        row.excerpt = _clean_excerpt(clean_body, 280)
-        row.char_count = len(clean_body)
-        if row.content_hash != digest:
-            row.content_hash = digest
-            row.doc_updated_at = _parse_iso(last_modified) if is_figma else now
-        if product_override.strip() or not row.product:
-            row.product = clean_prod[:128]
-        if explicit_mods or not _doc_modules(row.module_name, row.module_names):
-            row.module_names = clean_mods
-            row.module_name = clean_mods[0][:128] if clean_mods else ""
-        if project_override.strip() or not row.project:
-            row.project = clean_proj[:128]
-        if story_ref:
-            _link_story(row, story_ref)
-        if not is_figma:
-            if row.status != "deprecated":
-                row.status = "verified"
-                row.suspect_deprecated = False
-            row.reviewed_by = actor
-            row.reviewed_at = now
-            row.imported_at = now
+    # Link batches report errors per source and commit the other items. Isolate a
+    # failed upload from the rest of the batch before any knowledge promotion.
+    savepoint = settings.OBJECT_STORAGE_BACKEND == "s3" and not is_figma and original is None
+    with db.begin_nested() if savepoint else nullcontext():
+        action = "imported"
+        if row is None:
+            stories = [story_ref] if story_ref else []
+            row = ArchiveDocument(
+                library_id=library_id,
+                source_key=source_key[:256],
+                source_type=source_type,
+                repo=repo[:128],
+                doc_type=(doc_type or "PRD")[:32],
+                is_release_log=((doc_type or "PRD") == "发版日志"),
+                title=clean_title,
+                folder_path=repo[:512],
+                slug=slug[:128],
+                url=url[:1024],
+                local_path=local_md[:1024],
+                product=clean_prod[:128],
+                module_name=(clean_mods[0][:128] if clean_mods else ""),
+                module_names=clean_mods,
+                project=clean_proj[:128],
+                doc_updated_at=_parse_iso(last_modified) if is_figma else now,
+                doc_created_at=None if is_figma else now,
+                status="unverified" if is_figma else "verified",
+                deprecation_note="",
+                linked_stories=stories,
+                suspect_deprecated=False,
+                body_text=clean_body,
+                excerpt=_clean_excerpt(clean_body, 280),
+                char_count=len(clean_body),
+                content_hash=digest,
+                reviewed_by="" if is_figma else actor,
+                reviewed_at=None if is_figma else now,
+                imported_at=now,
+            )
+            db.add(row)
+        else:
+            action = "updated" if row.content_hash != digest else "unchanged"
+            row.title = clean_title
+            if url:
+                row.url = url[:1024]
+            row.local_path = local_md[:1024]
+            row.body_text = clean_body
+            row.excerpt = _clean_excerpt(clean_body, 280)
+            row.char_count = len(clean_body)
+            if row.content_hash != digest:
+                row.content_hash = digest
+                row.doc_updated_at = _parse_iso(last_modified) if is_figma else now
+            if product_override.strip() or not row.product:
+                row.product = clean_prod[:128]
+            if explicit_mods or not _doc_modules(row.module_name, row.module_names):
+                row.module_names = clean_mods
+                row.module_name = clean_mods[0][:128] if clean_mods else ""
+            if project_override.strip() or not row.project:
+                row.project = clean_proj[:128]
+            if story_ref:
+                _link_story(row, story_ref)
+            if not is_figma:
+                if row.status != "deprecated":
+                    row.status = "verified"
+                    row.suspect_deprecated = False
+                row.reviewed_by = actor
+                row.reviewed_at = now
+                row.imported_at = now
+
+        if not keep_snapshot:
+            object_storage.sync_archive(db, row, original=original)
         db.flush()
 
     kb_synced = False
@@ -1953,6 +1997,7 @@ def upload_archive_file(
         can_promote=can_promote,
         auto_promote=auto_promote and not assets,
         assets=assets,
+        original=(filename, data, mime),
         source_key=f"upload:{file_hash}",
         source_type="manual",
         repo="本地上传",

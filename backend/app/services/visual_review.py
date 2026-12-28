@@ -75,12 +75,12 @@ def resources(db, doc, body=None):
             continue
         seen.add(img["ref"])
         try:
-            path = ak.local_asset(doc, img["ref"])
-            stat = path.stat()
+            asset = ak.archive_asset(doc, img["ref"])
         except (OSError, HTTPException):
             continue
-        key = _key("archive", lib, doc.id, doc.source_key, doc.content_hash, img["ref"], stat.st_mtime_ns, stat.st_size)
-        yield dict(key=key, label=img["alt"] or path.name, ref=img["ref"],
+        # Retain the original mtime and size so previously approved readings stay attached.
+        key = _key("archive", lib, doc.id, doc.source_key, doc.content_hash, img["ref"], asset.mtime_ns, asset.size)
+        yield dict(key=key, label=img["alt"] or asset.name, ref=img["ref"],
                    url=f"/api/enterprise/archive/{doc.id}/asset?" + urlencode(dict(ref=img["ref"], library_id=lib)))
 
 
@@ -158,8 +158,7 @@ def _get_input(db, row, batch):
         if not img:
             raise HTTPException(404)
         return object_storage.read(img)
-    path = ak.local_asset(doc, item["ref"])
-    with path.open("rb") as f:
+    with ak.archive_asset(doc, item["ref"]).open() as f:
         return f.read(visual_engine.MAX_BYTES+1)
 
 

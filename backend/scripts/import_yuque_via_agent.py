@@ -19,6 +19,7 @@ from app.db import SessionLocal
 from app.models import ArchiveDocument, Attachment, User
 from app.services import archive_knowledge as ak
 from app.services.audit import record
+from app.services import object_storage
 from app.services.auth import create_token
 
 YUQUE_RE = re.compile(r"https?://(?:www\.)?yuque\.com/(?:g/)?([^/\s?#]+)/([^/\s?#]+)/([^/\s?#]+)")
@@ -122,6 +123,7 @@ def upsert_one(rec: dict, body_text: str) -> str:
                 content_hash=digest, imported_at=now,
             )
             db.add(row)
+            object_storage.sync_archive(db, row)
             db.commit()
             return "imported"
         elif row.content_hash != digest or (row.linked_stories or []) != stories:
@@ -133,6 +135,7 @@ def upsert_one(rec: dict, body_text: str) -> str:
             row.linked_stories = stories
             row.local_path = rec["file"][:1024]
             row.imported_at = now
+            object_storage.sync_archive(db, row)
             db.commit()
             return "updated"
         return "unchanged"

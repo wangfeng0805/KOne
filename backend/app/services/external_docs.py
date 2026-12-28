@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..domain.errors import SourceError
 from ..models import Attachment
-from . import doc_parser, figma
+from . import doc_parser, figma, object_storage
 from .figma import canonical_figma_url as canonical_figma_url
 
 log = logging.getLogger(__name__)
@@ -255,21 +255,22 @@ FETCHERS = {"yuque": fetch_yuque, "feishu": fetch_feishu, "figma": fetch_figma}
 def save_source(db: Session, user: str, *, source_type: str, title: str, url: str, kind: str,
                 text: str, data: bytes | None = None, filename: str | None = None, mime: str = "") -> Attachment:
     folder = Path(settings.DATA_DIR) / "attachments" / datetime.now().strftime("%Y%m")
-    folder.mkdir(parents=True, exist_ok=True)
     if data is not None:
         suffix = Path(filename or "").suffix[:16] or ".bin"
-        path = folder / f"{uuid.uuid4().hex}{suffix}"
-        path.write_bytes(data)
-        size = len(data)
     else:
-        path = folder / f"{uuid.uuid4().hex}.md"
-        path.write_text(f"# {title}\n\n来源：{url}\n\n{text}", encoding="utf-8")
-        size = path.stat().st_size
+        suffix = ".md"
+        data = f"# {title}\n\n来源：{url}\n\n{text}".encode()
         mime = mime or "text/markdown"
+    # Keep a stable per-file identity for cloned attachments and search grouping.
+    path = folder / f"{uuid.uuid4().hex}{suffix}"
+    if settings.OBJECT_STORAGE_BACKEND == "database":
+        folder.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
     att = Attachment(kind=kind, filename=(filename or title)[:250], stored_path=str(path), mime=mime or "",
-                     size=size, caption=f"{SOURCE_LABELS.get(source_type, '来源')}（{len(text)} 字）",
+                     size=len(data), caption=f"{SOURCE_LABELS.get(source_type, '来源')}（{len(text)} 字）",
                      extracted_text=text if source_type == "yuque" else text[:60000], uploaded_by=user,
                      source_type=source_type, source_url=url[:1000])
+    object_storage.store_attachment(db, att, data)
     db.add(att)
     db.flush()
     return att

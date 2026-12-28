@@ -1,4 +1,5 @@
 """按原文件、提取文本和向量模型版本持久化索引。仅从当前可见附件进入检索。"""
+from contextlib import nullcontext
 import hashlib
 import logging
 import threading
@@ -10,7 +11,8 @@ from sqlalchemy.orm import Session
 
 from ..ai_platform.model_mode import current_mode
 from ..models import Attachment, DocumentChunk, KnowledgeDocument, TestCase
-from . import cases, doc_parser, llm
+from . import cases, doc_parser, llm, object_storage
+from .object_response import temporary_path
 from .knowledge_files import IMAGES, chunks, visual_features, visual_similarity
 from .search_index import tokenize
 
@@ -19,7 +21,7 @@ _cache_lock = threading.Lock()
 
 
 def _visible(db: Session, username: str, library_id: int | None, project=""):
-    # An attachment cloned on acceptance shares a file with all derived cases.
+    # Cloned attachments share a logical source, even with independent object keys.
     shared = TestCase.status.notin_(["deprecated", "deleted"])
     if library_id:
         shared &= TestCase.library_id == library_id
@@ -37,9 +39,10 @@ def _visible(db: Session, username: str, library_id: int | None, project=""):
 
 def _index_document(db, att, image, info):
     path = Path(att.stored_path)
-    stat = path.stat() if path.is_file() else None
+    object_key = getattr(att, "object_key", None)
+    stat = path.stat() if not object_key and path.is_file() else None
     key = (att.stored_path, att.filename, att.caption, att.extracted_text,
-           (stat.st_size, stat.st_mtime_ns) if stat else None, info, "v1")
+           (stat.st_size, stat.st_mtime_ns) if stat else object_key, info, "v1")
     fingerprint = hashlib.sha256(repr(key).encode()).hexdigest()
     doc = db.get(KnowledgeDocument, att.id)
     if doc and doc.fingerprint == fingerprint:
@@ -53,19 +56,25 @@ def _index_document(db, att, image, info):
     doc.fingerprint = fingerprint
     doc.visual = None
     doc.warning = ""
-    if image:
-        if stat:
-            doc.visual = visual_features(path).tobytes()
-        raw = att.extracted_text or (doc_parser.ocr_image(str(path)) if stat else "") or att.caption
-        sections = [("图片文字", raw)] if raw else []
-        truncated = False
-    else:
-        sections, truncated = chunks(path, path.suffix.lower(), att.extracted_text)
+    # Fetch only on a cache miss. An object-backed record must not read a
+    # stale disk copy even if the original is still retained for rollback.
+    source = (temporary_path(object_storage.read_attachment(att), path.suffix)
+              if object_key else nullcontext(path))
+    available = bool(object_key or stat)
+    with source as original:
+        if image:
+            if available:
+                doc.visual = visual_features(original).tobytes()
+            raw = att.extracted_text or (doc_parser.ocr_image(str(original)) if available else "") or att.caption
+            sections = [("图片文字", raw)] if raw else []
+            truncated = False
+        else:
+            sections, truncated = chunks(original, path.suffix.lower(), att.extracted_text)
     if truncated:
         doc.warning = "文件较长，仅索引了前 4096 个片段"
     if not sections and not image:
         doc.warning = "未提取到正文，仅支持按文件名查找"
-    if not stat:
+    if not available:
         doc.warning = "原文件缺失，仅能检索已保存文字"
     doc.parts = [DocumentChunk(location=label, body=text) for label, text in sections]
     if info.get("enabled"):

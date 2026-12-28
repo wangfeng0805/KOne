@@ -142,7 +142,7 @@ _INTERNAL = re.compile(r"/api/enterprise/features/[0-9]+/images/([a-f0-9]{32})\?
 
 def copy_archive_body(db, feat, doc, actor, now):
     """Copy valid local images using the same directory and upload checks as preview and editing."""
-    from .archive_knowledge import resolve_asset_path
+    from .archive_knowledge import resolve_asset
 
     links = {}
     remaining = 50 * 1024 ** 2
@@ -151,16 +151,19 @@ def copy_archive_body(db, feat, doc, actor, now):
     def replace(match):
         nonlocal remaining
         ref = match[2]
-        if ref.startswith(("/", "http:", "https:", "data:")) or not doc.local_path:
+        if ref.startswith(("/", "http:", "https:", "data:")):
             return match[0]
         if ref not in links:
             if len(links) >= 200 or remaining <= 0:
                 return match[0]
             try:
-                path = resolve_asset_path(db, feat.library_id, doc.id, ref)
-                with path.open("rb") as stream:
-                    data, mime = read_screenshot(UploadFile(file=stream, filename=path.name), limit, 64_000_000)
-            except (HTTPException, OSError):
+                asset = resolve_asset(db, feat.library_id, doc.id, ref)
+                with asset.open() as stream:
+                    data, mime = read_screenshot(UploadFile(file=stream, filename=asset.name), limit, 64_000_000)
+            except (HTTPException, OSError) as exc:
+                # A transient object failure must not permanently create a PRD missing its images.
+                if isinstance(exc, HTTPException) and exc.status_code >= 500:
+                    raise
                 links[ref] = None
                 return match[0]
             remaining -= len(data)

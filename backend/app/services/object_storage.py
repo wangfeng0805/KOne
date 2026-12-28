@@ -1,9 +1,11 @@
-"""Private images. Keep the application URL and ACLs independent of bucket location."""
+"""Private files. Keep the application URL and ACLs independent of bucket location."""
 from contextlib import closing
 from dataclasses import dataclass, field
 from functools import lru_cache
 from hashlib import sha256
 import logging
+import mimetypes
+from pathlib import Path
 import re
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -13,13 +15,14 @@ from sqlalchemy import delete, event, select
 from sqlalchemy.orm import Session, object_session
 
 from ..config import settings
-from ..models import FeaturePrdImage, RatingImage, SupportImage
+from ..models import Attachment, FeaturePrdImage, RatingImage, SupportImage
 from ..models.core import PendingImageDelete
 
 log = logging.getLogger(__name__)
 _KINDS = {FeaturePrdImage: 'prd', RatingImage: 'rating', SupportImage: 'support'}
-_KEY = re.compile(r'kone/v1/(prd|rating|support)/[0-9a-f]{32}-([0-9a-f]{64})')
+_KEY = re.compile(r'kone/v1/(prd|rating|support|attachment|archive|asset)/[0-9a-f]{32}-([0-9a-f]{64})')
 _MAX = 32 * 1024**2  # The largest permitted diagram upload.
+MAX_FILE = 128 * 1024**2
 _STATE = 'kone.image.transactions'
 
 
@@ -37,7 +40,7 @@ def make_client(*, endpoint, bucket, access_key, secret_key, region, addressing_
     from botocore.config import Config
 
     config = Config(signature_version='s3v4', s3={'addressing_style': addressing_style},
-                    connect_timeout=3, read_timeout=15, retries={'total_max_attempts': 2},
+                    connect_timeout=3, read_timeout=30, max_pool_connections=24, retries={'total_max_attempts': 2},
                     request_checksum_calculation='when_required', response_checksum_validation='when_required',
                     proxies={} if local else None)
     return boto3.session.Session().client('s3', endpoint_url=endpoint, region_name=region, config=config,
@@ -57,7 +60,8 @@ def read_bytes(client, bucket, key):
     response = client.get_object(Bucket=bucket, Key=key)
     with closing(response['Body']) as stream:
         length = response['ContentLength']
-        if not 0 < length <= _MAX:
+        is_file = match[1] in ('attachment', 'archive', 'asset')
+        if not (0 if is_file else 1) <= length <= (MAX_FILE if is_file else _MAX):
             raise ValueError('图片大小异常')
         data = stream.read(length + 1)
     if len(data) != length or sha256(data).hexdigest() != match[2]:
@@ -138,8 +142,9 @@ def delete_rows(db, model, *conditions):
     retire(db, db.scalars(stmt))
 
 
+@event.listens_for(Attachment, 'after_delete')
 @event.listens_for(SupportImage, 'after_delete')
-def _support_removed(mapper, connection, image):
+def _file_removed(mapper, connection, image):
     # Deleting a ticket via its ORM relationship also removes its screenshots.
     retire(object_session(image), [image.object_key])
 
@@ -205,3 +210,116 @@ def _finish(db, tx):
         retry_deletes(db.get_bind())
     if not pending:
         db.info.pop(_STATE, None)
+
+
+def read_file(key):
+    """Only server-side keys may be passed here, after resolving business permissions."""
+    try:
+        if settings.OBJECT_STORAGE_BACKEND != 's3':
+            raise ValueError('对象存储未启用')
+        return read_bytes(_client(), settings.OBJECT_STORAGE_BUCKET, key)
+    except Exception as exc:
+        log.warning('Private file read unavailable (%s)', type(exc).__name__)
+        raise HTTPException(503, '文件存储暂不可用，请稍后重试或联系管理员') from None
+
+
+def read_attachment(att):
+    if att.object_key:
+        return read_file(att.object_key)
+    return Path(att.stored_path).read_bytes()
+
+
+def file_mime(name, supplied=''):
+    mime = supplied or mimetypes.guess_type(str(name))[0] or ''
+    return mime if re.fullmatch(r'[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+', mime) else 'application/octet-stream'
+
+
+def _put_file(db, kind, data, mime):
+    if len(data) > MAX_FILE:
+        raise HTTPException(413, '文件超过对象存储单文件上限')
+    key = f'kone/v1/{kind}/{uuid4().hex}-{sha256(data).hexdigest()}'
+    changes = _changes(db)
+    try:
+        _client().put_object(Bucket=settings.OBJECT_STORAGE_BUCKET, Key=key, Body=data, ContentType=mime)
+    except Exception as exc:
+        log.warning('Private file write unavailable (%s)', type(exc).__name__)
+        raise HTTPException(503, '文件存储暂不可用，文件未保存，请稍后重试或联系管理员') from None
+    changes.created.add(key)
+    return key
+
+
+def store_attachment(db, att, data):
+    if settings.OBJECT_STORAGE_BACKEND == 's3':
+        old_key = att.object_key
+        att.object_key = _put_file(db, 'attachment', data, file_mime(att.filename, att.mime))
+        if old_key:
+            retire(db, [old_key])
+    return att
+
+
+def archive_paths(doc, skipped):
+    """Only traverse the original and its referenced local assets, never sibling directories."""
+    from . import archive_knowledge as ak
+    yield '', Path(doc.local_path)
+    seen = set()
+    for img in ak.extract_local_images(doc):
+        try:
+            name = ak.asset_name(img['ref'])
+            if name in seen:
+                continue
+            seen.add(name)
+            path = ak.local_asset(doc, img['ref'])
+        except HTTPException as exc:
+            skipped(img['ref'], exc.status_code)
+            continue
+        yield name, path
+
+
+def file_bytes(path):
+    before = path.stat()
+    if before.st_size > MAX_FILE:
+        raise HTTPException(413, '文件超过对象存储单文件上限')
+    with path.open('rb') as src:
+        data = src.read(before.st_size + 1)
+    after = path.stat()
+    if (len(data) != before.st_size or before.st_mtime_ns != after.st_mtime_ns
+            or before.st_ino != after.st_ino):
+        raise HTTPException(409, '文件正在更新，请稍后重试')
+    return data, before.st_mtime_ns
+
+
+def sync_archive(db, doc, original=None):
+    """Refresh changed files only. Retain migrated assets if local backups went away."""
+    if settings.OBJECT_STORAGE_BACKEND != 's3' or not doc.local_path:
+        return
+    old = doc.object_manifest or {}
+    manifest = {}
+    if ':upload' in old:
+        manifest[':upload'] = old[':upload']
+
+    def retain(ref, code):
+        if code == 404:
+            from .archive_knowledge import asset_name
+            name = asset_name(ref)
+            if name in old:
+                manifest[name] = old[name]
+
+    def put(name, data, stamp, mime):
+        previous = old.get(name, {})
+        key = previous.get('key', '')
+        if not key.endswith('-' + sha256(data).hexdigest()):
+            key = _put_file(db, 'archive' if name in ('', ':upload') else 'asset', data, mime)
+        manifest[name] = dict(key=key, size=len(data), mtime_ns=stamp, mime=mime)
+
+    for name, path in archive_paths(doc, retain):
+        if not name and not path.exists() and '' in old:
+            manifest[''] = old['']
+            continue
+        data, stamp = file_bytes(path)
+        put(name, data, stamp, file_mime(path))
+    if original is not None:
+        filename, data, mime = original
+        put(':upload', data, 0, file_mime(filename, mime))
+    if manifest != old:
+        doc.object_manifest = manifest
+        retire(db, {v['key'] for v in old.values()} - {v['key'] for v in manifest.values()})

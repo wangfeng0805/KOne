@@ -169,7 +169,8 @@ def _selected(db: Session, owner: str, bug_id: int, url: str, files: list[FileRe
                 downloaded.append(att)
         except Exception:
             for att in downloaded:
-                Path(att.stored_path).unlink(missing_ok=True)
+                if not att.object_key:  # Object uploads are retired by transaction rollback.
+                    Path(att.stored_path).unlink(missing_ok=True)
             raise
         return [a.id for a in downloaded]
     except _READ_ERRORS as exc:

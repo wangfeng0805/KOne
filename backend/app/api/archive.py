@@ -1,5 +1,6 @@
 """企业知识中心 · 历史文档搜索与纯化中心接口（底层归档池，严禁小卡自动召回）。"""
 import json
+from mimetypes import guess_type
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
@@ -11,6 +12,7 @@ from ..db import get_db
 from ..models import User
 from ..services import archive_knowledge as ak, yuque_agent
 from ..services.auth import require_admin, require_qa
+from ..services.object_response import private_file_response
 from .enterprise import Label
 
 router = APIRouter(prefix="/api/enterprise/archive", tags=["历史文档搜索与纯化中心"])
@@ -110,8 +112,13 @@ def asset(
     db: Session = Depends(get_db),
     _: User = Depends(require_qa),
 ):
-    path = ak.resolve_asset_path(db, library_id, doc_id, ref)
-    return FileResponse(path, headers={"Cache-Control": "private, max-age=3600"})
+    asset = ak.resolve_asset(db, library_id, doc_id, ref)
+    headers = {"Cache-Control": "private, max-age=3600"}
+    if asset.path is not None:
+        return FileResponse(asset.path, headers=headers)
+    with asset.open() as stream:
+        return private_file_response(stream.read(), media_type=guess_type(asset.name)[0] or "application/octet-stream",
+                                     headers=headers)
 
 
 class ArchiveParseImages(BaseModel):

@@ -19,7 +19,8 @@ from ..models import CASE_TYPES, Attachment, CaseHistory, Library, TestCase, Use
 from ..schemas import BatchUpdate, CaseActivityFilters, CaseCreate, CaseUpdate, DraftAccept, SearchRequest, SimilarRequest
 from ..services.audit import batch_item, batch_record, case_change, record
 from ..schemas import ExpectationPreview, RestoreRequest, Step
-from ..services import expectations
+from ..services import expectations, object_storage
+from ..services.object_response import private_file_response, temporary_path
 from ..services import case_reviews as review_svc, case_steps, test_plans as plan_svc
 from ..services import cases as case_svc
 from ..services import client_excel, doc_parser, importer, scope, zentao
@@ -197,6 +198,10 @@ def _bind_attachments(db: Session, case: TestCase, att_ids: list[int], owner: st
                 mime=a.mime, size=a.size, caption=a.caption, extracted_text=a.extracted_text,
                 uploaded_by=a.uploaded_by, source_type=a.source_type, source_url=a.source_url,
             )
+            # Accepted drafts receive independent object keys so deleting one
+            # case cannot retire another case's copy or the original upload.
+            if a.object_key or settings.OBJECT_STORAGE_BACKEND == "s3":
+                object_storage.store_attachment(db, copy, object_storage.read_attachment(a))
             db.add(copy)
             linked[a.stored_path] = copy
 
@@ -419,25 +424,30 @@ def check(body: SimilarRequest, db: Session = Depends(get_db), user: User = Depe
 
 
 # ---------- 附件 / PRD文档 / 研发设计文档 / UI图上传 ----------
-async def _save_upload(db: Session, user: User, file: UploadFile, kind: str, case_id: int | None) -> dict:
+def _save_upload(db: Session, user: User, file: UploadFile, kind: str, case_id: int | None) -> dict:
     if case_id is not None:
         case = _get(db, case_id)
     else:
         case = None
     content = read_upload(file)
     folder = Path(settings.DATA_DIR) / "attachments" / datetime.now().strftime("%Y%m")
-    folder.mkdir(parents=True, exist_ok=True)
     raw_name = file.filename or "upload.bin"
     suffix = Path(raw_name).suffix[:16]
     path = folder / f"{uuid.uuid4().hex}{suffix}"
-    path.write_bytes(content)
     mime = file.content_type or mimetypes.guess_type(raw_name)[0] or "application/octet-stream"
     if kind in ("", "auto"):
         kind = "image" if (mime.startswith("image/") or suffix.lower() in _IMG_EXTS) else "attachment"
-    caption, extracted = doc_parser.parse_file(str(path), raw_name, mime)
+    if settings.OBJECT_STORAGE_BACKEND == "s3":
+        with temporary_path(content, suffix) as temp:
+            caption, extracted = doc_parser.parse_file(str(temp), raw_name, mime)
+    else:
+        folder.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        caption, extracted = doc_parser.parse_file(str(path), raw_name, mime)
     att = Attachment(case_id=case_id, kind=kind, filename=raw_name, stored_path=str(path),
                      mime=mime, size=len(content), caption=caption, extracted_text=extracted,
                      uploaded_by=user.username)
+    object_storage.store_attachment(db, att, content)
     db.add(att)
     document_revision = None
     if case is not None:
@@ -448,7 +458,8 @@ async def _save_upload(db: Session, user: User, file: UploadFile, kind: str, cas
             try:
                 case_svc.prepare_documents(documents, case)
             except HTTPException:
-                path.unlink(missing_ok=True)
+                if not att.object_key:
+                    path.unlink(missing_ok=True)
                 raise
             if documents:
                 case_svc.update_case(db, case, documents, user.display_name or user.username, "关联文档")
@@ -466,16 +477,16 @@ async def _save_upload(db: Session, user: User, file: UploadFile, kind: str, cas
 
 
 @router.post("/attachments")
-async def upload_standalone(file: UploadFile = File(...), kind: str = Form("auto"),
-                            case_id: int | None = Form(None),
-                            db: Session = Depends(get_db), user: User = Depends(require_qa)):
-    return await _save_upload(db, user, file, kind, case_id)
+def upload_standalone(file: UploadFile = File(...), kind: str = Form("auto"),
+                      case_id: int | None = Form(None),
+                      db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    return _save_upload(db, user, file, kind, case_id)
 
 
 @router.post("/cases/{case_id}/attachments")
-async def upload(case_id: int, file: UploadFile = File(...), kind: str = Form("auto"),
-                 db: Session = Depends(get_db), user: User = Depends(require_qa)):
-    return await _save_upload(db, user, file, kind, case_id)
+def upload(case_id: int, file: UploadFile = File(...), kind: str = Form("auto"),
+           db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    return _save_upload(db, user, file, kind, case_id)
 
 
 def _read_attachment(db: Session, att_id: int, user: User) -> Attachment:
@@ -487,7 +498,7 @@ def _read_attachment(db: Session, att_id: int, user: User) -> Attachment:
             Attachment.case.has(TestCase.status != "deleted"),
         ),
     ).first()
-    if not att or not Path(att.stored_path).is_file():
+    if not att or (not att.object_key and not Path(att.stored_path).is_file()):
         raise HTTPException(404, "附件不存在")
     return att
 
@@ -508,11 +519,14 @@ def download(att_id: int, download: bool = False, db: Session = Depends(get_db),
     # Upload MIME is client-supplied. Never serve active formats like HTML or SVG inline.
     mime = att.mime.partition(";")[0].strip().lower()
     inline = mime in _INLINE_TYPES
-    return FileResponse(
-        att.stored_path, media_type=mime if inline else "application/octet-stream", filename=att.filename,
+    options = dict(
+        media_type=mime if inline else "application/octet-stream", filename=att.filename,
         content_disposition_type="inline" if inline and not download else "attachment",
         headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
     )
+    if att.object_key:
+        return private_file_response(object_storage.read_attachment(att), **options)
+    return FileResponse(att.stored_path, **options)
 
 
 @router.delete("/attachments/{att_id}")
@@ -532,7 +546,7 @@ def delete_attachment(att_id: int, expected_revision: int | None = Query(None, g
                                      "删除步骤附件")
                 revision = case.revision
         stored = att.stored_path
-        db.delete(att)
+        db.delete(att)  # The same after_delete handler retires explicit and cascading object removals.
         record(db, user.username, "删除附件", att.filename, f"用例 #{case_id}" if case_id else "待关联")
         db.commit()
         if db.query(Attachment).filter_by(stored_path=stored).count() == 0:

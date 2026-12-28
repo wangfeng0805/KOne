@@ -118,6 +118,8 @@ class ArchiveDocument(Base):
     slug: Mapped[str] = mapped_column(String(128), default="", index=True)
     url: Mapped[str] = mapped_column(String(1024), default="")
     local_path: Mapped[str] = mapped_column(String(1024), default="")
+    # File metadata is private to the archive. Omit it from list/search queries.
+    object_manifest: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), deferred=True)
     product: Mapped[str] = mapped_column(String(128), default="", index=True)
     module_name: Mapped[str] = mapped_column(String(128), default="", server_default="", index=True)
     module_names: Mapped[list] = mapped_column(JSON, default=list)

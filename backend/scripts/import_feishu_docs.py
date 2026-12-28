@@ -17,6 +17,7 @@ from app.db import SessionLocal
 from app.models import ArchiveDocument
 from app.services import archive_knowledge as ak, external_docs as ext
 from app.services.audit import record
+from app.services import object_storage
 
 FEISHU_RE = re.compile(r"https?://([a-z0-9.-]+)/(wiki|docx|docs|doc)/([A-Za-z0-9]+)")
 ZENTAO_DIR = Path("/Users/admin/Desktop/yuque/禅道/需求")
@@ -195,6 +196,8 @@ def main() -> None:
                 updated += 1
             else:
                 unchanged += 1
+                continue
+            object_storage.sync_archive(db, row)
         record(db, "admin", "批量补录飞书关联文档", "飞书云文档",
                f"成功 {ok_cnt} / 失败 {fail_cnt} · 入库新增 {imported} / 更新 {updated}")
         db.commit()
