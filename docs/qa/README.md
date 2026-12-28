@@ -54,6 +54,16 @@ node backend/tests/workspace-collaboration.cjs
 env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/collaboration-live.cjs
 ```
 
+## 私有对象存储与图片权限
+
+`KONE-REG-189` 覆盖 `R-GOV-11`，并复核 PRD 图片、归档副本、Figma 快照和两类反馈截图的原有权限。使用独立临时库、合成图片和模拟的存储与 Figma 服务，不连接真实存储桶，不加载真实凭据。在 `backend` 目录执行以下命令。
+
+```bash
+env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_object_storage.py tests/test_object_images.py tests/test_migrate_objects.py
+```
+
+先保存数据库旧图，再启用模拟存储。检查旧图与新图能否在同一文档回读，未授权请求是否在读取对象之前被拒绝。模拟读写失败时，确认未自动切换存储、未误删原图、未向客户端暴露存储地址或凭据。参照[换桶步骤](../plans/object-migration.md)，在两个模拟桶之间按原键复制并校验。默认只盘点有对象键的记录，核对目标时不覆盖冲突对象，数据库旧图不参加跨桶复制。模拟目标忽略写入条件时，默认停止复制，独占写入模式仍须拒绝已有内容冲突。部署前的存储配置与恢复检查见[运维指南](../plans/object-storage.md)。
+
 ## Figma 读取与快照回归
 
 先在独立测试库执行 `test_figma.py`、`test_figma_archive.py` 和操作指引专项。浏览器回归从仓库根目录运行 `node backend/tests/prd-figma.cjs` 和 `node backend/tests/figma-archive.cjs`。这些检查使用模拟数据。
