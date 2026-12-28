@@ -159,3 +159,102 @@ def test_receipt_verification_ignores_new_native_files_but_flags_changes(service
         db.commit()
     result = run(engine, 'verify', [tmp_path], tmp_path / 'check2.jsonl', receipt=receipt)
     assert result['verified'] == 3 and result['failed'] == 1
+
+def test_escaped_image_examples_and_empty_files_are_not_readable_images(service, tmp_path):
+    from app.services import archive_knowledge as ak, visual_review
+
+    engine, _ = service
+    (tmp_path / 'empty.png').touch()
+    with Session(engine) as db:
+        doc = db.get(ArchiveDocument, 1)
+        doc.body_text = (r"""\<img src='{{example 'host'}}/icon.svg'> \<img src="<https://example.test/a.jpg"> """
+                         r"""<img width='20px' src='{{getGlobalVar 'host'}}/icon.svg'> """
+                         r"""<img src="image.png"> ![](empty.png) ![](/Users/example/missing.png)""")
+        storage.sync_archive(db, doc)
+        assert [(x['ref'], x['exists']) for x in ak.extract_local_images(doc)] == [
+            ('empty.png', False), ('/Users/example/missing.png', False), ('image.png', True)]
+        assert [r['ref'] for r in visual_review.resources(db, doc)] == ['image.png']
+        assert doc.object_manifest['empty.png']['size'] == 0
+
+
+def test_recover_exported_png_keeps_original_ref_acl_and_verification(service, tmp_path):
+    from PIL import Image
+    from app.services import archive_knowledge as ak
+    from scripts.migrate_legacy_objects import run
+
+    engine, client = service
+    ref = './img/abcdefghijklmnop/1234567890abcdef12345678-123456.bin'
+    image = tmp_path / ref
+    image.parent.mkdir(parents=True)
+    Image.new('RGB', (10, 10), 'red').save(image, format='PNG')
+    original = image.read_bytes()
+    md = tmp_path / 'note.md'
+    md.write_text(f'![图]({ref})')
+    with Session(engine) as db:
+        doc = db.get(ArchiveDocument, 1)
+        doc.body_text = md.read_text()
+        db.get(Attachment, 1).size = md.stat().st_size
+        db.commit()
+    assert run(engine, 'copy', [tmp_path], tmp_path / 'copied.jsonl')['invalid_refs'] == 1
+    with Session(engine) as db:
+        doc = db.get(ArchiveDocument, 1)
+        with pytest.raises(HTTPException):
+            ak.archive_asset(doc, ref)
+        before = doc.object_manifest.copy()
+        client.corrupt = True
+        with pytest.raises(HTTPException):
+            storage.recover_exported_png(db, doc, ref)
+        db.rollback()
+        client.corrupt = False
+        assert doc.object_manifest == before
+        assert len(client.objects) == 3
+        storage.recover_exported_png(db, doc, ref)
+        db.commit()
+        assert md.read_text() == doc.body_text and doc.object_manifest[''] == before['']
+        assert ak.resolve_asset(db, 1, doc.id, ref).name.endswith('.png')
+        assert ak.resolve_asset(db, 1, doc.id, ref).open().read() == original
+        with pytest.raises(HTTPException):
+            ak.resolve_asset(db, 2, doc.id, ref)
+        storage.sync_archive(db, doc)
+        db.commit()
+        assert len(client.objects) == 4
+        assert ak.resolve_asset(db, 1, doc.id, ref).open().read() == original
+        result = run(engine, 'verify', [tmp_path], tmp_path / 'check.jsonl')
+        assert result['verified'] == 4 and not result['invalid_refs']
+        image.write_bytes(b'changed')
+        with pytest.raises(HTTPException):
+            storage.sync_archive(db, doc)
+        db.rollback()
+        image.unlink()
+        storage.sync_archive(db, doc)
+        db.commit()
+        assert ak.archive_asset(doc, ref).open().read() == original
+
+
+def test_recover_exported_png_refuses_untrusted_input(service, tmp_path):
+    from PIL import Image
+
+    engine, client = service
+    ref = './img/abcdefghijklmnop/1234567890abcdef12345678-123456.bin'
+    path = tmp_path / ref
+    path.parent.mkdir(parents=True)
+    with Session(engine) as db:
+        doc = db.get(ArchiveDocument, 1)
+        for raw in (ref, '../' + ref, '/tmp/bad.bin', './other.bin'):
+            with pytest.raises(HTTPException):
+                storage.recover_exported_png(db, doc, raw)
+        doc.body_text = f'![]({ref})'
+        for data in (b'', b'\x89PNG\r\n\x1a\ninvalid', b'\x00raw'):
+            path.write_bytes(data)
+            with pytest.raises(HTTPException):
+                storage.recover_exported_png(db, doc, ref)
+        Image.new('RGB', (1, 1)).save(path, format='PNG')
+        doc.source_type = 'upload'
+        with pytest.raises(HTTPException):
+            storage.recover_exported_png(db, doc, ref)
+        doc.source_type = 'yuque'
+        path.unlink()
+        path.symlink_to(tmp_path / 'note.md')
+        with pytest.raises(HTTPException):
+            storage.recover_exported_png(db, doc, ref)
+        assert not client.objects

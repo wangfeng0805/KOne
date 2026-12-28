@@ -287,6 +287,9 @@ def test_chapter_questions(client):
         ("image_storage", "迁移会下载归档里的外部图片吗？", "不下载外部图片"),
         ("image_storage", "只有归档正文，迁移后能恢复原来的 Word 文件吗？", "无法还原"),
         ("archive_purify", "归档原件迁移后在哪里看配图？", "图文预览"),
+        ("archive_purify", "历史文档里的图片不显示怎么办？", "提供原图"),
+        ("image_storage", "语雀归档里扩展名是 .bin 的图片能恢复吗？", "校验"),
+        ("image_storage", "外部网址和转义的 HTML 示例算缺图吗？", "不计入本地缺图"),
         ("case_steps", "步骤附件迁移后还要重新分享链接吗？", "沿用原链接"),
         ("files", "任务附件迁移后需要重新上传吗？", "无需重新上传"),
         ("image_storage", "Mermaid 流程图也会存到对象存储吗？", "源码仍随正文保存"),
@@ -306,10 +309,10 @@ def test_image_storage_guide():
     exported = guide.manual().split('<a id="image_storage"></a>')[1].split('<a id="')[0]
     for text in ("无需配置", "流程图", "Figma", "归档原件", "任务附件", "不会自动迁移",
                  "存储链接", "联系管理员", "不会自动改存数据库", "用例附件", "原链接", "查看权限",
-                 "SHA-256", "回退", "未迁移", "不下载外部图片"):
+                 "SHA-256", "回退", "未迁移", "不下载外部图片", ".bin", "PNG", "维护人员", "二进制"):
         assert text in guide.excerpt(article) and text in exported
     for question in ("帮我把历史图片迁移到对象存储", "任务 #28 的评价截图为什么打不开？",
-                     "帮我迁移对象存储图片", "把普通附件迁移到 OSS", "本次归档迁移成功了多少个？"):
+                     "帮我迁移对象存储图片", "把普通附件迁移到 OSS", "帮我修复归档 #23 的图片", "本次归档迁移成功了多少个？"):
         assert guide.direct_match(question) is None
 
 
@@ -439,6 +442,8 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("附件迁移到 OSS 后原链接还能用吗？", "image_storage"),
         ("历史图片迁移后需要重新上传吗？", "image_storage"),
         ("归档原件迁移后在哪里看配图？", "archive_purify"),
+        ("历史文档里的图片不显示怎么办？", "archive_purify"),
+        ("语雀归档里扩展名是 .bin 的图片能恢复吗？", "image_storage"),
         ("步骤附件迁移后还要重新分享链接吗？", "case_steps"),
         ("任务附件迁移后需要重新上传吗？", "files"),
         ("PRD 图片保存失败怎么办？", "image_storage"),
@@ -954,6 +959,9 @@ def test_guide_current_paths_and_discovery():
     ("模糊搜索包括用例名称和执行步骤吗？", "case_search", "4000"),
     ("如何找回已忽略的测试点？", "match", "恢复"),
     ("历史文档归档池会被小卡自动召回吗？", "archive_purify", "进入AI知识库"),
+    ("历史文档的配图缺失怎么办？", "archive_purify", "本机路径"),
+    ("语雀归档的图片不显示怎么办？", "archive_purify", "提供原图"),
+    ("语雀导出的 .bin 图片怎么处理？", "image_storage", "校验"),
     ("如何用AI合成现行PRD？", "feature_prd", "同步至 AI 知识库"),
     ("知识库里怎么直接新建 PRD 文档？", "prd_files", "创建并编辑"),
     ("新建 PRD 怎么选择所属产品和模块？", "prd_files", "切换产品会清空原模块"),

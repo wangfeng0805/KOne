@@ -3,6 +3,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from functools import lru_cache
 from hashlib import sha256
+from io import BytesIO
 import logging
 import mimetypes
 from pathlib import Path
@@ -264,11 +265,11 @@ def archive_paths(doc, skipped):
     seen = set()
     for img in ak.extract_local_images(doc):
         try:
-            name = ak.asset_name(img['ref'])
+            name = ak.manifest_name(doc, img['ref'])
             if name in seen:
                 continue
             seen.add(name)
-            path = ak.local_asset(doc, img['ref'])
+            path = ak._asset_path(doc, name)
         except HTTPException as exc:
             skipped(img['ref'], exc.status_code)
             continue
@@ -288,6 +289,35 @@ def file_bytes(path):
     return data, before.st_mtime_ns
 
 
+def recover_exported_png(db, doc, ref):
+    """Maintenance only. Caller locks the archive and checks the approved export root."""
+    from PIL import Image
+    from . import archive_knowledge as ak
+
+    name = ak.exported_bin_name(doc, ref)
+    old = doc.object_manifest or {}
+    if (settings.OBJECT_STORAGE_BACKEND != 's3' or not doc.local_path or not name
+            or name in old or not any(i['ref'] == ref for i in ak.extract_local_images(doc))):
+        raise HTTPException(400, '仅可修复当前语雀归档中尚未迁移的导出图片')
+    path = ak._asset_path(doc, name)
+    if path.stat().st_size > _MAX:
+        raise HTTPException(413, '图片过大')
+    data, stamp = file_bytes(path)
+    try:
+        with Image.open(BytesIO(data), formats=['PNG']) as image:
+            if image.width * image.height > 64_000_000 or not data.endswith(b'\x00\x00\x00\x00IEND\xaeB\x60\x82'):
+                raise ValueError
+            image.verify()
+        with Image.open(BytesIO(data), formats=['PNG']) as image:
+            image.load()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        raise HTTPException(422, '无法校验为完整 PNG 图片') from None
+    key = _put_file(db, 'asset', data, 'image/png')
+    if read_file(key) != data:
+        raise HTTPException(503, '归档图片回读不一致')
+    doc.object_manifest = {**old, name: dict(key=key, size=len(data), mtime_ns=stamp, mime='image/png')}
+
+
 def sync_archive(db, doc, original=None):
     """Refresh changed files only. Retain migrated assets if local backups went away."""
     if settings.OBJECT_STORAGE_BACKEND != 's3' or not doc.local_path:
@@ -299,8 +329,8 @@ def sync_archive(db, doc, original=None):
 
     def retain(ref, code):
         if code == 404:
-            from .archive_knowledge import asset_name
-            name = asset_name(ref)
+            from .archive_knowledge import manifest_name
+            name = manifest_name(doc, ref)
             if name in old:
                 manifest[name] = old[name]
 
@@ -316,7 +346,13 @@ def sync_archive(db, doc, original=None):
             manifest[''] = old['']
             continue
         data, stamp = file_bytes(path)
-        put(name, data, stamp, file_mime(path))
+        if name.endswith('.bin'):
+            # An offline check applies only to those exact bytes, never a replacement binary.
+            if not old[name]['key'].endswith('-' + sha256(data).hexdigest()):
+                raise HTTPException(409, '已修复的语雀图片发生变化，请重新核对原图')
+            manifest[name] = old[name]
+        else:
+            put(name, data, stamp, file_mime(path))
     if original is not None:
         filename, data, mime = original
         put(':upload', data, 0, file_mime(filename, mime))

@@ -57,7 +57,8 @@ STATUS_LABELS = {
 
 _YUQUE_URL_RE = re.compile(r"https?://(?:www\.)?yuque\.com/(?:g/)?([^/\s?#]+)/([^/\s?#]+)/([^/\s?#]+)")
 _MD_IMG_REF_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
-_HTML_IMG_REF_RE = re.compile(r"""<img[^>]+src=["']([^"']+)["']""", re.I)
+_HTML_IMG_REF_RE = re.compile(r"""(?<!\\)<img\b[^>]+src=["']([^"']+)["']""", re.I)
+_YUQUE_BIN = re.compile(r"(?:\./)?(img/[\w-]{16}/[a-f0-9]{24}-\d{6}\.bin)", re.ASCII)
 _ALLOWED_IMG_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"}
 _MD_NOISE_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)|<[^>]+>|```[\s\S]*?```")
 _CUSTOM_PROJECT_HINTS = (
@@ -611,15 +612,33 @@ def asset_name(ref: str) -> str:
     return path.as_posix()
 
 
+def exported_bin_name(doc: ArchiveDocument, ref: str) -> str | None:
+    """Only the original Yuque exporter layout is eligible for offline PNG recovery."""
+    match = _YUQUE_BIN.fullmatch(ref) if doc.source_type == "yuque" else None
+    return match[1] if match else None
+
+
+def manifest_name(doc: ArchiveDocument, ref: str) -> str:
+    name = exported_bin_name(doc, ref)
+    if name and (doc.object_manifest or {}).get(name, {}).get("mime") == "image/png":
+        return name
+    return asset_name(ref)
+
+
 def local_asset(doc: ArchiveDocument | None, ref: str) -> Path:
     """Only a verified file under the original directory may be ingested from disk."""
     if not doc or not doc.local_path:
         raise HTTPException(404, "文档不存在或无本地图片资源")
-    name = asset_name(ref)
+    return _asset_path(doc, asset_name(ref))
+
+
+def _asset_path(doc: ArchiveDocument, name: str) -> Path:
     try:
         base_dir = Path(doc.local_path).parent.resolve()
         target = (base_dir / name).resolve()
         target.relative_to(base_dir)
+        if name.endswith(".bin") and target != base_dir / name:
+            raise HTTPException(403, "不允许通过链接修复图片")
     except (ValueError, OSError, RuntimeError):
         raise HTTPException(403, "无权访问文档目录之外的文件") from None
     if not target.is_file():
@@ -645,10 +664,13 @@ def archive_asset(doc: ArchiveDocument | None, ref: str) -> ArchiveAsset:
     """Resolve metadata without reading remote bytes or consulting the old file for a migrated key."""
     if not doc:
         raise HTTPException(404, "文档不存在或无本地图片资源")
-    name = asset_name(ref)
+    name = manifest_name(doc, ref)
     entry = (doc.object_manifest or {}).get(name)
     if entry is not None:
-        return ArchiveAsset(PurePosixPath(name).name, entry["size"], entry["mtime_ns"], key=entry["key"])
+        filename = PurePosixPath(name)
+        if name.endswith(".bin"):
+            filename = filename.with_suffix(".png")
+        return ArchiveAsset(filename.name, entry["size"], entry["mtime_ns"], key=entry["key"])
     path = local_asset(doc, ref)
     stat = path.stat()
     return ArchiveAsset(path.name, stat.st_size, stat.st_mtime_ns, path=path)
@@ -659,16 +681,16 @@ def extract_local_images(doc: ArchiveDocument) -> list[dict]:
     body = doc.body_text or ""
     seen: set[str] = set()
     refs = _MD_IMG_REF_RE.findall(body)
-    refs.extend(("", raw) for raw in _HTML_IMG_REF_RE.findall(body))
+    # Template expressions may contain nested quotes and have no local backing file.
+    refs.extend(("", raw) for raw in _HTML_IMG_REF_RE.findall(body) if not raw.lstrip().startswith("{{"))
     out = []
     for alt, raw in refs:
         ref = raw.strip()
-        if not ref or ref in seen or ref.startswith(("http://", "https://", "data:")):
+        if not ref or ref in seen or ref.lower().startswith(("http://", "https://", "data:")):
             continue
         seen.add(ref)
         try:
-            archive_asset(doc, ref)
-            exists = True
+            exists = archive_asset(doc, ref).size > 0
         except (HTTPException, OSError):
             exists = False
         out.append({"ref": ref, "alt": alt.strip()[:120], "exists": exists})

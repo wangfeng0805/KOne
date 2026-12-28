@@ -124,3 +124,32 @@ def test_link_and_local_import_refresh_private_copy_and_rollback_failed_upload(c
     with SessionLocal() as db:
         assert not db.query(ArchiveDocument).filter_by(url=links[0]).first()
         assert db.query(ArchiveDocument).filter_by(url=links[1]).one().object_manifest[""]
+
+
+def test_repaired_export_url_is_private_and_never_serves_arbitrary_binary(client, bucket, tmp_path):
+    ref = "./img/abcdefghijklmnop/1234567890abcdef12345678-123456.bin"
+    image = tmp_path / ref
+    image.parent.mkdir(parents=True)
+    raw = _png()
+    image.write_bytes(raw)
+    md = tmp_path / "doc.md"
+    md.write_text(f"![归档]({ref})")
+    with SessionLocal() as db:
+        doc = ArchiveDocument(library_id=1, source_key="yuque:fixture", source_type="yuque", title="核对",
+                              local_path=str(md), body_text=md.read_text(), imported_at=datetime.now(timezone.utc))
+        db.add(doc)
+        db.flush()
+        object_storage.sync_archive(db, doc)
+        db.commit()
+        url = f"{ARCHIVE}/{doc.id}/asset"
+        assert client.get(url, params={"ref": ref}).status_code == 403
+        object_storage.recover_exported_png(db, doc, ref)
+        db.commit()
+        assert len(list(visual_review.resources(db, doc))) == 1
+    image.write_bytes(b"untrusted replacement")
+    response = client.get(url, params={"ref": ref})
+    assert response.content == raw and response.headers["content-type"] == "image/png"
+    assert response.headers["cache-control"].startswith("private")
+    assert client.get(url, params={"ref": ref}, headers={"Authorization": ""}).status_code in (401, 403)
+    assert client.get(url, params={"ref": ref.replace("123456.bin", "111111.bin")}).status_code == 403
+    assert client.get(url, params={"ref": "../" + ref}).status_code == 403

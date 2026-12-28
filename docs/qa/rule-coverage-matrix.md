@@ -113,7 +113,7 @@
 | `R-EK-06` 防幻觉降级原文 | `test_platform.py`, `test_product_eval.py` | `p0-workbench.cjs` | `KONE-REG-25` | 无显著缺口 |
 | `R-EK-07` 需求池聚合与批量入库 | `test_pool.py`, `test_archive_knowledge.py` | `p0-workbench.cjs`, `archive-knowledge.cjs` | `KONE-REG-27` | 已接入 2025/2026 真实禅道 2,793 条需求 |
 | `R-EK-08` 测试用例关联追溯 | `test_platform.py`, `test_pool.py` | `p0-workbench.cjs` | `KONE-REG-27` | 无显著缺口 |
-| `R-EK-09` 历史文档搜索纯化中心与地址入库 | `test_archive_knowledge.py`, `test_feature_specs.py`, `test_archive_objects.py` | `archive-knowledge.cjs`, `figma-archive.cjs` | `KONE-REG-26`, `KONE-REG-91`, `KONE-REG-190` | 支持禅道/飞书/语雀/Figma 地址自动拉取入库、多模块归属、原图预览及一键进入/移出 AI 知识库 |
+| `R-EK-09` 历史文档搜索纯化中心与地址入库 | `test_archive_knowledge.py`, `test_feature_specs.py`, `test_archive_objects.py`, `test_legacy_objects.py`, `test_operation_guide.py` | `archive-knowledge.cjs`, `figma-archive.cjs` | `KONE-REG-26`, `KONE-REG-91`, `KONE-REG-190`, `KONE-REG-191` | 支持禅道/飞书/语雀/Figma 地址自动拉取入库、多模块归属、原图预览与缺图核对及一键进入/移出 AI 知识库 |
 | `R-EK-10` 统一产品-模块目录树与现行 PRD 工作区 | `test_feature_specs.py` | `archive-knowledge.cjs` | `KONE-REG-26` | 统一研发大盘 105 产品 + 禅道官方模块字典（两级树），支持产品/模块现行 PRD 幂等初始化与同步 AI 知识库 |
 | `R-EK-11` 现行 PRD 编辑与图片 | `test_feature_specs.py`, `test_object_images.py`, `test_operation_guide.py` | `prd-editor.cjs` | `KONE-REG-37`, `KONE-REG-90`, `KONE-REG-137`, `KONE-REG-189` | 用实际浏览器粘贴截图，核对表格、流程图保存回读与图片权限 |
 | `R-EK-12` 正文历史与同步 | `test_feature_specs.py`, `test_delivery_review.py`, `test_operation_guide.py` | `prd-editor.cjs` | `KONE-REG-38`, `KONE-REG-98`, `KONE-REG-139`, `KONE-REG-163` | 核对多窗口冲突、恢复后再保存、手动同步限制、评审发布状态和受评审引用的 PRD 禁删 |
@@ -148,7 +148,7 @@
 | `R-GOV-08` 顶栏意见反馈工单 | `test_support.py`, `test_trace_feedback.py`, `test_object_images.py` | `support-flow.cjs` | `KONE-REG-31`, `KONE-REG-189` | 核对截图可见范围、撤销写入和删除时的图片保留情况 |
 | `R-GOV-09` 操作指引每章均有问答、点击直读与草稿保留、三级回答与暂缓明细 | `test_operation_guide.py`, `test_guide_updates.py`, `test_guide_impact.py` | `operation-guide.cjs`, `matrix-impact.cjs` | `KONE-REG-32` | 真实截图问答在本地 Qwen 下的响应质量抽检 |
 | `R-GOV-10` 提示词版本指纹 | `test_platform.py`, `test_execution_trace.py` | — | `KONE-REG-30` | 无显著缺口 |
-| `R-GOV-11` 私有对象存储与历史文件迁移 | `test_object_storage.py`, `test_object_images.py`, `test_attachment_objects.py`, `test_archive_objects.py`, `test_legacy_objects.py`, `test_migrate_objects.py`, `test_operation_guide.py` | `operation-guide.cjs`（指引交互） | `KONE-REG-189`, `KONE-REG-190` | 模拟存储验证新旧文件、权限、回读校验、异常保留与跨桶复制。部署后核验原链接、私有桶权限和恢复能力 |
+| `R-GOV-11` 私有对象存储与历史文件迁移 | `test_object_storage.py`, `test_object_images.py`, `test_attachment_objects.py`, `test_archive_objects.py`, `test_legacy_objects.py`, `test_migrate_objects.py`, `test_operation_guide.py` | `operation-guide.cjs`（指引交互） | `KONE-REG-189`, `KONE-REG-190`, `KONE-REG-191` | 模拟存储验证新旧文件、权限、语雀归档 PNG 内容校验、回读校验、异常保留与跨桶复制。部署后核验原链接、私有桶权限和恢复能力 |
 
 ## 07 · 预留边界与部署验收（`R-PLAN-*`）
 
