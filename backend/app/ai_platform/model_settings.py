@@ -15,7 +15,7 @@ from ..config import settings
 from ..models import ModelPolicy
 from ..services import ollama
 from ..services.audit import record
-from .model_mode import MODES
+from .model_mode import CLOUD_MODES, MODES
 
 # Backward-compatible alias for tests referencing model_settings.Policy
 Policy = ModelPolicy
@@ -29,7 +29,24 @@ SCENES = {
 }
 VISUAL = {"guide.image", "kasiqa.vision"}
 PREFER_LOCAL = {"workspace.intent", "kasiqa.coverage", "kasiqa.vision", "product.answer", "product.review", "guide.answer"}
-CREDENTIALS = ("chat", "vision", "embed")
+CREDENTIALS = ("chat", "vision", "embed", "openai")
+OPENAI_BASE_URL = "https://api.openai.com/v1"
+CHATGPT_DEFAULT = "openai:gpt-5.4"
+LUNA = "openai:gpt-6-luna"
+TERRA = "openai:gpt-6.1-terra"
+SOL = "openai:gpt-6.2-sol"
+OPENAI_MODELS = {
+    LUNA: "GPT-6 Luna", TERRA: "GPT-6.1 Terra", SOL: "GPT-6.2 Sol",
+    "openai:gpt-6.3-astra": "GPT-6.3 Astra", CHATGPT_DEFAULT: "GPT-5.4",
+    "openai:gpt-5.4-mini": "GPT-5.4 mini",
+}
+# A preset is a one-time copy. Never silently rewrite an administrator's saved choices.
+RECOMMENDED = {
+    "kasiqa.coverage": SOL, "kasiqa.analyze": SOL, "kasiqa.generate": TERRA,
+    "kasiqa.chat": LUNA, "kasiqa.resolve": SOL, "kasiqa.review": SOL,
+    "kasiqa.repair": LUNA, "kasiqa.vision": TERRA, "product.answer": LUNA,
+    "workspace.intent": LUNA, "product.review": SOL, "guide.answer": LUNA, "guide.image": TERRA,
+}
 LOCAL_NAMES = {"qwen3.8:27b-q4_K_M": "Qwen3.8 27B", "qwen3:8b": "Qwen3 8B"}
 _lock = threading.Lock()
 
@@ -73,7 +90,12 @@ def _env(cid):
 
 
 def _host(cid):
-    return urlsplit(getattr(settings, cid.upper() + "_BASE_URL")).hostname or ""
+    url = OPENAI_BASE_URL if cid == "openai" else getattr(settings, cid.upper() + "_BASE_URL")
+    return urlsplit(url).hostname or ""
+
+
+def credential_for(provider):
+    return {"openai": "openai", "vision": "vision", "deepseek": "chat", "cloud": "chat"}[provider]
 
 
 def _cipher(create):
@@ -123,6 +145,8 @@ def choice(state, mode, scene):
     override = state.choices.get(mode, {}).get(scene)
     if override:
         return override
+    if mode == "chatgpt":
+        return CHATGPT_DEFAULT
     if mode == "local" or (scene == "guide.image" and mode == "hybrid"):
         return "local:" + settings.LOCAL_CHAT_MODEL
     if mode == "hybrid" and settings.LOCAL_CHAT_MODEL and scene in PREFER_LOCAL:
@@ -143,7 +167,8 @@ def embedding_provider(state, mode):
     if provider == "off":
         return "off"
     if provider == "openai" or (provider == "auto" and settings.EMBED_API_KEY):
-        return "openai" if mode != "local" and state.configured("embed") else "off"
+        # A remote index must stay in its own embedding space, even when cloud access is disabled.
+        return "openai" if settings.AI_ALLOW_CLOUD_DATA and mode != "local" and state.configured("embed") else "off"
     return "local"
 
 
@@ -154,7 +179,7 @@ def _options(state, scene, installed):
                                  available=bool(ready), reason="" if ready else reason)
 
     local = settings.LOCAL_CHAT_MODEL
-    if state.mode != "cloud":
+    if state.mode not in CLOUD_MODES:
         if state.mode == "hybrid" and local and scene in PREFER_LOCAL:
             primary = LOCAL_NAMES.get(local, local)
             ready = local in installed or state.configured("vision" if scene in VISUAL else "chat")
@@ -164,8 +189,10 @@ def _options(state, scene, installed):
             if _local_allowed(scene, model):
                 add("local:" + model, LOCAL_NAMES.get(model, model), model in installed, "本机未就绪")
     if state.mode != "local" and not (scene == "guide.image" and state.mode=="hybrid"):
+        for identifier, label in OPENAI_MODELS.items():
+            add(identifier, label, state.configured("openai"), "未配置 OpenAI 密钥")
         default = _cloud_default(scene)
-        cid = "vision" if scene in VISUAL else "chat"
+        cid = credential_for(default.partition(":")[0])
         add(default, default.partition(":")[2], state.configured(cid), "未配置密钥")
         if chat_provider() == "deepseek":
             add("deepseek:deepseek-flash", "DeepSeek Flash", state.configured("chat"), "未配置密钥")
@@ -175,6 +202,8 @@ def _options(state, scene, installed):
 
 
 def public(state, inventory):
+    from . import billing, model_evaluation
+
     installed = inventory or []
     scenes = []
     for key,label in SCENES.items():
@@ -186,13 +215,18 @@ def public(state, inventory):
         scenes.append(dict(key=key, label=label, model=selected, options=list(options.values()),
                            resolved=routes(state,state.mode,key)[0].partition(":")[2]))
     labels = {"chat":"DeepSeek" if chat_provider()=="deepseek" else "云端对话",
-              "vision":"云端视觉", "embed":"云端向量"}
+              "vision":"云端视觉", "embed":"云端向量", "openai":"OpenAI"}
     keys = [dict(id=k,label=labels[k],host=_host(k),configured=state.configured(k),
                  source=("saved" if k in state.sealed else "env") if state.configured(k) else "none")
             for k in CREDENTIALS]
     provider = embedding_provider(state, state.mode)
     embed = {"local":settings.LOCAL_EMBED_MODEL,"openai":settings.EMBED_MODEL,"off":""}[provider]
     return dict(revision=state.revision, mode=state.mode, scenes=scenes, credentials=keys,
+                chatgpt_default=CHATGPT_DEFAULT,
+                recommended=RECOMMENDED.copy(), eval_samples=model_evaluation.samples(),
+                usd_cny_rate=settings.AI_USD_CNY_RATE, openai_rates=billing.openai_rates(),
+                cloud_data_allowed=settings.AI_ALLOW_CLOUD_DATA,
+                cloud_images_allowed=settings.AI_ALLOW_CLOUD_DATA and settings.AI_ALLOW_CLOUD_IMAGES,
                 ollama=dict(online=inventory is not None,models=installed),
                 embedding=dict(provider=provider,model=embed))
 
@@ -205,6 +239,9 @@ def _validate(body):
     fields = body.keys() - {"confirmed", "revision"}
     if fields == {"mode"} and body["mode"] in MODES:
         return "mode"
+    for preset in ("reset_chatgpt", "apply_recommended"):
+        if fields == {preset} and body[preset] is True:
+            return preset
     if fields == {"scene","model"} and isinstance(body["scene"],str) and body["scene"] in SCENES and isinstance(body["model"],str):
         return "scene"
     if fields == {"credential","key"} and body["credential"] in CREDENTIALS:
@@ -228,9 +265,21 @@ def save(db, actor, body, secure):
             raise stale
         mode = state.mode
         choices, sealed = state.choices.copy(), state.sealed.copy()
+        preset = action in ("reset_chatgpt", "apply_recommended")
+        if preset and mode != "chatgpt":
+            raise HTTPException(422, "仅可在 ChatGPT 模式下应用或重置搭配")
+        if (body.get("mode") == "chatgpt" or preset) and not state.configured("openai"):
+            raise HTTPException(422, "请先在「云端密钥」添加 OpenAI 密钥")
         if action == "mode":
             mode = body["mode"]
             summary = f"平台默认模式 {state.mode} → {mode}"
+        elif action == "apply_recommended":
+            # Persist every scene in the same revision, just like a single model change.
+            choices[mode] = RECOMMENDED.copy()
+            summary = "ChatGPT 模式应用推荐搭配（5 个 Sol、3 个 Terra、5 个 Luna）"
+        elif action == "reset_chatgpt":
+            choices.pop("chatgpt", None)
+            summary = f"ChatGPT 模式全部场景恢复为 {CHATGPT_DEFAULT}"
         elif action == "scene":
             key, model = body["scene"], body["model"]
             option = _options(state,key,inventory or []).get(model)

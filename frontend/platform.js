@@ -285,15 +285,17 @@ const UsagePanel = {
     const tasks={chat:'小卡对话',analyze:'需求分析',generate:'用例生成',coverage:'测试点提取',resolve:'规则澄清',
       review:'用例自检',repair:'草稿修复',vision:'附件图片识别',answer:'产品问答',embedding:'向量检索'};
     const prices={free:'本地免费',history_estimate:'历史补估',deepseek_peak:'高峰时段',deepseek_offpeak:'空闲时段',
+      openai_standard:'OpenAI 标准估算',openai_long:'OpenAI 长上下文估算',
       configured:'配置费率',legacy:'历史价格',unpriced:'未计价'};
-    const modes={hybrid:'混合模式',local:'本地模式',cloud:'云端模式'};
+    const modes={hybrid:'混合模式',local:'本地模式',cloud:'云端模式',chatgpt:'ChatGPT 模式'};
     const n=v=>v==null?'—':v.toLocaleString('zh-CN');
     const money=v=>v==null?'未计价':(v>0 && v<.000001?'低于 ¥0.000001':
       '¥'+v.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:6}));
     const tokens=({input,output})=>input==null && output==null?null:(input||0)+(output||0);
     const source=r=>providers[r.provider] || r.provider || '来源未知';
     const agent=r=>agents[r.agent] || r.agent;
-    const scene=r=>r.agent==='guide'?(r.task==='image'?'操作指引截图':'操作指引问答'):tasks[r.task] || r.task;
+    const scene=r=>r.prompt==='model-evaluation.v1'?'模型对比评测':
+      r.agent==='guide'?(r.task==='image'?'操作指引截图':'操作指引问答'):tasks[r.task] || r.task;
     const timeFormat=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',
       hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
     function time(s){
@@ -392,6 +394,7 @@ const UsagePanel = {
             <div class="apu-note" v-if="tab==='tokens'">缓存命中已包含在输入中。仅汇总已返回的 Token 数量，缺少数据时显示「—」。</div>
             <div class="apu-note" v-else>
               仅合计已计价的请求。本地推理免 API 费用，云端按人民币估算，实际费用以服务商账单为准。
+              OpenAI 按配置汇率折算，未扣除赠送额度。
               <div v-if="tab==='cost'">DeepSeek 预设费率区分高峰与空闲时段，缺少缓存记录时按未命中计算。</div>
               <div v-if="data.summary?.estimated_history">历史请求按当前费率补估，deepseek-chat 默认采用 Flash 费率。</div>
             </div>

@@ -9,7 +9,7 @@ from PIL import Image, ImageOps
 from sqlalchemy.orm import Session
 
 from ..ai_platform import gateway
-from ..ai_platform.model_mode import current_mode
+from ..ai_platform.model_mode import CLOUD_MODES, current_mode
 from ..config import settings
 from ..db import get_db
 from ..models import User
@@ -66,7 +66,7 @@ def _guide_context(hits, article_id, question, picture):
 
     if picture:
         # Reserve visual tokens and the chat envelope used by ollama.complete.
-        limit = 32768 if current_mode() == "cloud" else settings.LOCAL_CHAT_CONTEXT
+        limit = 32768 if current_mode() in CLOUD_MODES else settings.LOCAL_CHAT_CONTEXT
         budget = limit - 4096 - 1024 - _ANSWER_TOKENS - len(_INSTRUCTIONS)
         manual = {a["id"]: full(a) for a in guide.ARTICLES}
         text = encode(manual)
@@ -101,7 +101,7 @@ def _guide_context(hits, article_id, question, picture):
 @router.post("/ask")
 def ask(response: Response, question: str = Form("", max_length=2000),
         job_id: str = Form("", max_length=64), article_id: str = Form("", max_length=80),
-        image: UploadFile | None = File(None),
+        image: UploadFile | None = File(None), allow_cloud_image: bool = Form(False),
         db: Session = Depends(get_db), user: User = Depends(current_user)):
     response.headers["Cache-Control"] = "no-store"
     question = question.strip()
@@ -121,18 +121,26 @@ def ask(response: Response, question: str = Form("", max_length=2000),
         if data is not None:
             return dict(**data, sources=_refs(["impact", "risk"]), route="data", model="", fallback=False)
     picture = _screenshot(image) if image else None
+    if picture and current_mode() in CLOUD_MODES and not allow_cloud_image:
+        raise HTTPException(422, '云端模式发送截图前请先确认已遮挡敏感信息并授权本次传输')
     hits = guide.search(question, article_id)
     text, keys = _guide_context(hits, article_id, question or "请解释截图中的页面、提示和下一步操作。", picture)
     content = [{"type": "text", "text": text},
                {"type": "image_url", "image_url": {"url": picture}}] if picture else text
+    scene = "guide.image" if picture else "guide.answer"
+    client = None
     try:
         if picture:
-            client = llm.vision_client() if current_mode() == "cloud" else ollama.LOCAL_ONLY
+            client = llm.vision_client() if current_mode() in CLOUD_MODES else ollama.LOCAL_ONLY
         else:
             client = llm.chat_client()
+        client = llm.scene_client(client, scene)
+        if client is None:
+            raise RuntimeError("未配置场景模型")
         with gateway.track(actor) as records:
-            reply = gateway.complete(client, "guide.image" if picture else "guide.answer",
+            reply = gateway.complete(client, scene,
                 model=settings.VISION_MODEL if picture else settings.CHAT_MODEL,
+                allow_cloud_image=allow_cloud_image,
                 temperature=0, max_tokens=_ANSWER_TOKENS, response_format={"type": "json_object"},
                 messages=[{"role":"system", "content":_INSTRUCTIONS}, {"role":"user","content":content}])
         obj = json.loads(reply.choices[0].message.content)
@@ -145,7 +153,7 @@ def ask(response: Response, question: str = Form("", max_length=2000),
         logging.getLogger(__name__).warning("Guide: using manual excerpts (%s)", type(exc).__name__)
         first = hits[0]
         notice = "未能分析图片，请补充页面文字或提示后再试。" if picture else "暂时无法生成可靠回答，请先核对手册原文。"
-        if picture and current_mode() == "cloud" and llm.vision_client() is None:
+        if picture and current_mode() in CLOUD_MODES and client is None:
             notice = "未配置云端视觉模型，未能分析图片。请直接输入页面文字，或联系管理员核对视觉模型配置。"
         body = [notice, first["title"], first["summary"], *(
             f"{i}. {step}" for i, step in enumerate(first["steps"], 1))]

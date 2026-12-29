@@ -25,10 +25,11 @@ const root = path.resolve(__dirname, '../../frontend');
     const sample = {
       summary,models,agents:{kasiqa:summary},feedback:{accepted:5,edited:3,rejected:2},
       scenes:models.map((m,i)=>({...m,agent:'kasiqa',task:['generate','coverage','repair'][i]})),
-      recent:models.map((m,i)=>({...m,task:['generate','coverage','repair'][i],agent:'kasiqa',input_tokens:1024,
-        output_tokens:23,id:String(i),prompt:'v1',cost:[.001116,0,null][i],trace:'trace-'+i,actor:'tester',
-        status:i===2?'error':'ok',mode:'hybrid',created_at:'2026-12-20T06:12:00Z',citations:['doc'],
-        pricing:['history_estimate','free','unpriced'][i],elapsed_ms:429}))
+      recent:models.map((m,i)=>({...m,...(i===0?{provider:'openai',model:'gpt-6.2-sol'}:{}),
+        task:['generate','coverage','repair'][i],agent:'kasiqa',input_tokens:1024,
+        output_tokens:23,id:String(i),prompt:i===0?'model-evaluation.v1':'v1',cost:[.001116,0,null][i],trace:'trace-'+i,actor:'tester',
+        status:i===2?'error':'ok',mode:i===0?'chatgpt':'hybrid',created_at:'2026-12-20T06:12:00Z',citations:['doc'],
+        pricing:['openai_standard','free','unpriced'][i],elapsed_ms:429}))
     };
     let body=sample, status=200;
     await page.route('**/*', route => {
@@ -67,7 +68,7 @@ const root = path.resolve(__dirname, '../../frontend');
     await page.addInitScript(()=>localStorage.setItem('tc_token','fixture'));
     await open();
     await table.waitFor();
-    await text('全团队','本地调用','云端调用','失败','290','280','10','DeepSeek','最近调用');
+    await text('全团队','本地调用','云端调用','失败','290','280','10','DeepSeek','最近调用','模型对比评测','云端 · OpenAI · ChatGPT 模式','OpenAI 标准估算');
     await line('qwen3.8','本地','免费');
     await line('custom-chat','未计价');
     await shot('calls');

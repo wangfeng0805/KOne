@@ -66,6 +66,8 @@ def test_permissions_confirmation_and_persistence(client):
     assert current_mode() == "local"
     assert client.get("/api/auth/me", headers=headers).status_code == 200
     assert client.get("/api/guide", headers={**headers, "X-AI-Mode":"cloud"}).status_code == 403
+    assert client.get("/api/guide", headers={**headers, "X-AI-Mode":"chatgpt"}).status_code == 403
+    assert client.get("/api/platform/model-modes",headers={"X-AI-Mode":"chatgpt"}).json()["mode"]=="local"
     assert client.get("/api/auth/me").json()["default_ai_mode"] == "local"
     assert client.get("/api/platform/model-modes",headers={"X-AI-Mode":"cloud"}).json()["mode"]=="local"
     assert all(o["provider"]=="local" for s in local["scenes"] for o in s["options"])
@@ -180,13 +182,93 @@ def test_track_standalone_model_usage(client,monkeypatch):
         assert runs.count()==before+1
 
 
-def test_http_remote_rejects_key(client):
+@pytest.mark.parametrize("credential", ["chat", "openai"])
+def test_http_remote_rejects_key(client, credential):
     from fastapi.testclient import TestClient
     from app.main import app
     with TestClient(app,client=("192.0.2.17",1234)) as other:
         result=other.put(URL,headers={"Authorization":client.headers["Authorization"]},
-                         json=dict(confirmed=True,revision=0,credential="chat",key="never-store-this"))
+                         json=dict(confirmed=True,revision=0,credential=credential,key="never-store-this"))
         assert result.status_code==403 and "never-store-this" not in result.text
+
+
+def test_chatgpt_defaults_and_profile_isolation(client, monkeypatch):
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "test-openai-key")
+    monkeypatch.setattr(settings, "AI_TASK_MODELS_JSON", '{"kasiqa.generate":"custom-model"}')
+    cloud = change(client, 0, mode="cloud")
+    assert scene(cloud, "generate")["model"] == "deepseek:custom-model"
+    change(client, 1, scene="kasiqa.review", model="openai:gpt-5.4-mini")
+    all_gpt = change(client, 2, mode="chatgpt")
+    assert all_gpt["chatgpt_default"] == "openai:gpt-5.4"
+    assert len(all_gpt["scenes"]) == 13
+    assert all_gpt["embedding"] == cloud["embedding"]
+    for row in all_gpt["scenes"]:
+        assert row["model"] == all_gpt["chatgpt_default"]
+        options = {o["id"] for o in row["options"] if o["available"]}
+        assert {"openai:gpt-5.4", "openai:gpt-5.4-mini", "deepseek:deepseek-flash"} <= options
+        assert not any(o.startswith("local:") or o == "auto" for o in options)
+    assert client.put(URL, json=dict(confirmed=True, revision=3, scene="guide.image",
+                                     model="deepseek:deepseek-v4-pro")).status_code == 422
+    change(client, 3, scene="guide.image", model="deepseek:deepseek-flash")
+    change(client, 4, scene="kasiqa.generate", model="openai:gpt-5.4-mini")
+    with SessionLocal() as db:
+        models.load(db)
+    assert models.routes(models.snapshot(), current_mode(), "guide.image") == ["deepseek:deepseek-flash"]
+    cloud = change(client, 5, mode="cloud")
+    assert scene(cloud, "review")["model"] == "openai:gpt-5.4-mini"
+    assert client.put(URL, json=dict(confirmed=True, revision=6, reset_chatgpt=True)).status_code == 422
+    custom = change(client, 6, mode="chatgpt")
+    assert scene(custom, "generate")["model"] == "openai:gpt-5.4-mini"
+    for patch, status in [({"revision":6}, 409), ({"confirmed":False}, 422),
+                          ({"reset_chatgpt":1}, 422), ({"mode":"local"}, 422)]:
+        body = dict(confirmed=True, revision=7, reset_chatgpt=True)
+        assert client.put(URL, json=body | patch).status_code == status
+    restored = change(client, 7, reset_chatgpt=True)
+    assert restored["scenes"] == all_gpt["scenes"]
+    assert change(client, 8, mode="cloud")["scenes"] == cloud["scenes"]
+
+
+def test_chatgpt_respects_server_cloud_permissions(client, monkeypatch):
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "fixture-openai")
+    monkeypatch.setattr(settings, "AI_ALLOW_CLOUD_IMAGES", False)
+    monkeypatch.setattr(settings, "AI_ALLOW_CLOUD_DATA", True)
+    config = change(client, 0, mode="chatgpt")
+    assert config["cloud_data_allowed"] and not config["cloud_images_allowed"]
+    monkeypatch.setattr(settings, "AI_ALLOW_CLOUD_IMAGES", True)
+    assert client.get(URL).json()["cloud_images_allowed"]
+    monkeypatch.setattr(settings, "AI_ALLOW_CLOUD_DATA", False)
+    config = client.get(URL).json()
+    assert not config["cloud_data_allowed"] and not config["cloud_images_allowed"]
+
+
+def test_openai_key_is_separate_and_required(client, monkeypatch):
+    monkeypatch.setattr(settings, "VISION_API_KEY", "separate-vision-key")
+    monkeypatch.setattr(settings, "EMBED_API_KEY", "separate-embed-key")
+    def blocked(revision, **action):
+        reply = client.put(URL, json=dict(confirmed=True, revision=revision, **action))
+        assert reply.status_code == 422 and "OpenAI" in reply.text
+        assert models.snapshot().revision == revision
+    blocked(0, mode="chatgpt")
+    secret = "sk-" + uuid4().hex
+    saved = change(client, 0, credential="openai", key=secret)
+    assert secret not in str(saved) and secret not in client.get(URL).text
+    key_info = next(c for c in saved["credentials"] if c["id"] == "openai")
+    assert key_info["host"] == "api.openai.com" and key_info["source"] == "saved"
+    with SessionLocal() as db:
+        assert secret not in str(db.get(models.Policy, 1).sealed)
+        assert all(secret not in str(op.detail) for op in db.query(Operation))
+        models.load(db)
+    assert models.snapshot().secret("openai") == secret
+    assert models.snapshot().secret("chat") == "existing-secret"
+    change(client, 1, mode="chatgpt")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "env-fallback")
+    cleared = change(client, 2, credential="openai", key=None)
+    assert not models.snapshot().secret("openai")
+    assert cleared["embedding"] == saved["embedding"]
+    assert models.routes(models.snapshot(), current_mode(), "kasiqa.vision") == ["openai:gpt-5.4"]
+    blocked(3, reset_chatgpt=True)
+    change(client, 3, mode="hybrid")
+    blocked(4, mode="chatgpt")
 
 
 def test_change_preserves_inflight_call(client,monkeypatch):

@@ -84,7 +84,7 @@ def _count(value):
 
 def _item(uid, created, scene, provider, model, prompt, trace, references, status='running',
           elapsed=None, incoming=None, outgoing=None):
-    route = {'local':'本地','cloud':'云端','vision':'云端','deepseek':'云端'}.get(provider,'未记录')
+    route = {'local':'本地','cloud':'云端','vision':'云端','deepseek':'云端','openai':'云端'}.get(provider,'未记录')
     created = created.replace(tzinfo=timezone.utc) if created.tzinfo is None else created.astimezone(timezone.utc)
     return dict(id=uid, kind='model', label=label(scene, prompt, trace), model=_model(model),
                 route=route, status=status, created_at=created.isoformat(timespec='microseconds'),

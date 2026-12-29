@@ -144,15 +144,15 @@
 
 | PRD 规则 | 后端自动化（`backend/tests/`） | 浏览器自动化（`backend/tests/`） | L2 回归用例 | 真实联调 / 覆盖缺口 |
 |---|---|---|---|---|
-| `R-GOV-01` 三模推理与本地强制锁 | `test_model_modes.py`, `test_mode_dispatch.py`, `test_mode_embedding.py` | `model-modes.cjs` | `KONE-REG-28` | 真实本机 Ollama `qwen3.8:27b` 队列并发等待与超时实测 |
-| `R-GOV-02` 场景路由与降级 | `test_model_settings.py`, `test_cloud_retry.py`, `test_workspace_assistant.py`, `test_story_impact.py`, `test_prd_precheck_engine.py` | `model-settings.cjs`, `prd-editor.cjs`, `delivery-review.cjs` | `KONE-REG-28`、`KONE-REG-117`、`KONE-REG-177`、`KONE-REG-182`、`KONE-REG-184`、`KONE-REG-185` | 独立云端视觉模型（`VISION_API_KEY`）真实联调未测 |
-| `R-GOV-03` Fernet 密钥加密与 HTTPS | `test_model_settings.py` | `model-settings.cjs` | `KONE-REG-29` | 反向代理 HTTPS 环境下密钥修改与备份恢复演练 |
-| `R-GOV-04` 调用计量与计费日历 | `test_model_billing.py`, `test_platform.py`, `test_runtime_logs.py` | `model-metrics.cjs` | `KONE-REG-29` | 真实 DeepSeek 账单与估算费用抽样核对 |
+| `R-GOV-01` 四种模式、账号权限、云端推理与远程向量限制与本地限制 | `test_model_settings.py`, `test_model_modes.py`, `test_mode_dispatch.py`, `test_mode_embedding.py`, `test_chatgpt_runtime.py` | `model-modes.cjs`, `model-settings.cjs` | `KONE-REG-28` | 真实本机 Ollama `qwen3.8:27b` 队列并发等待与超时实测 |
+| `R-GOV-02` ChatGPT 推荐搭配与恢复、场景独立保存、附件图片外发与降级 | `test_model_settings.py`, `test_chatgpt_runtime.py`, `test_model_evaluation.py`, `test_cloud_retry.py`, `test_workspace_assistant.py`, `test_story_impact.py`, `test_prd_precheck_engine.py` | `model-settings.cjs`, `prd-editor.cjs`, `delivery-review.cjs` | `KONE-REG-28`、`KONE-REG-117`、`KONE-REG-177`、`KONE-REG-182`、`KONE-REG-184`、`KONE-REG-185` | 抽检 GPT 各档模型的图文请求和 DeepSeek 覆盖，另验独立云端视觉模型（`VISION_API_KEY`） |
+| `R-GOV-03` OpenAI 独立密钥及发送域名、Fernet 加密与 HTTPS | `test_model_settings.py`, `test_chatgpt_runtime.py`, `test_model_evaluation.py` | `model-settings.cjs` | `KONE-REG-29` | 反向代理 HTTPS 环境下密钥修改与备份恢复演练 |
+| `R-GOV-04` 模型对比评测、用量、计费日历、GPT 缓存与长输入计价 | `test_model_billing.py`, `test_chatgpt_runtime.py`, `test_model_evaluation.py`, `test_platform.py`, `test_runtime_logs.py` | `model-settings.cjs`, `model-metrics.cjs` | `KONE-REG-29` | 抽查真实模型权限、API 账单与额度。用脱敏样本人工复核误判与遗漏 |
 | `R-GOV-05` AI 执行追踪（仅管理员） | `test_execution_trace.py`, `test_trace_feedback.py` | `execution-trace.cjs`, `trace-feedback.cjs` | `KONE-REG-30` | 无显著缺口 |
 | `R-GOV-06` 追踪脱敏与保留清理 | `test_trace_privacy.py`, `test_execution_trace.py` | `execution-trace.cjs` | `KONE-REG-30` | 无显著缺口 |
 | `R-GOV-07` 对话评分与图文评价 | `test_trace_feedback.py`, `test_support.py`, `test_object_images.py` | `trace-feedback.cjs` | `KONE-REG-31`, `KONE-REG-189` | 核对截图可见范围和保存失败后原评价的完整性 |
 | `R-GOV-08` 顶栏意见反馈工单 | `test_support.py`, `test_trace_feedback.py`, `test_object_images.py` | `support-flow.cjs` | `KONE-REG-31`, `KONE-REG-189` | 核对截图可见范围、撤销写入和删除时的图片保留情况 |
-| `R-GOV-09` 操作指引每章均有问答、点击直读与草稿保留、三级回答与暂缓明细 | `test_operation_guide.py`, `test_guide_updates.py`, `test_guide_impact.py` | `operation-guide.cjs`, `matrix-impact.cjs` | `KONE-REG-32` | 真实截图问答在本地 Qwen 下的响应质量抽检 |
+| `R-GOV-09` 操作指引每章均有问答、点击直读与草稿保留、四种模式的三级回答、截图逐次授权与暂缓明细 | `test_operation_guide.py`, `test_guide_updates.py`, `test_guide_impact.py`, `test_chatgpt_runtime.py` | `operation-guide.cjs`, `matrix-impact.cjs` | `KONE-REG-32` | 抽查本地 Qwen 与云端 GPT 的截图问答质量 |
 | `R-GOV-10` 提示词版本指纹 | `test_platform.py`, `test_execution_trace.py` | — | `KONE-REG-30` | 无显著缺口 |
 | `R-GOV-11` 私有对象存储与历史文件迁移 | `test_object_storage.py`, `test_object_images.py`, `test_attachment_objects.py`, `test_archive_objects.py`, `test_legacy_objects.py`, `test_migrate_objects.py`, `test_operation_guide.py` | `operation-guide.cjs`（指引交互） | `KONE-REG-189`, `KONE-REG-190`, `KONE-REG-191` | 模拟存储验证新旧文件、权限、语雀归档 PNG 内容校验、回读校验、异常保留与跨桶复制。部署后核验原链接、私有桶权限和恢复能力 |
 | `R-GOV-14` 本人调用与权限隔离 | `test_ai_activity.py`, `test_operation_guide.py` | `ai-activity.cjs`, `operation-guide.cjs` | `KONE-REG-207`, `KONE-REG-208` | 核对运行中、筛选、分页、重试与 Token 缺报，多进程环境的运行中记录仅覆盖当前进程 |

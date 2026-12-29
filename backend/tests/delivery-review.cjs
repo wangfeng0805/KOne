@@ -80,7 +80,7 @@ async function main() {
       }
       const empty = {template:'<div></div>'}
       Object.assign(DeliveryHub.components,{DeliveryPortfolio:empty,DeliveryReports:empty})
-      window.vm=Vue.createApp({components:{DeliveryHub},data:()=>({api,opened:[]})}).use(ElementPlus).mount('#app')
+      window.vm=Vue.createApp({components:{DeliveryHub},data:()=>({api,opened:[]})}).provide('modelMode',Vue.ref('chatgpt')).use(ElementPlus).mount('#app')
     })
     await page.waitForFunction(()=>vm.$refs.hub.d)
     await page.evaluate(()=>vm.$refs.hub.selectProject(8,'研发需求'))
@@ -102,7 +102,7 @@ async function main() {
     const skip=button('跳过预检',dialog)
     assert.ok(await check.isVisible(),'送审前可选择 AI 预检')
     assert.ok(await check.isDisabled() && await submit.isDisabled())
-    assert.match(await dialog.innerText(),/当前模型.*脱敏.*现行规则/)
+    assert.match(await dialog.innerText(),/当前模型.*ChatGPT.*脱敏.*现行规则/)
     await button('关联 PRD 评审版本', dialog).click()
     await dialog.getByLabel('PRD 文档',{exact:true}).selectOption('70')
     assert.ok(await submit.isDisabled())

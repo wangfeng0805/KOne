@@ -14,7 +14,7 @@ from .records import Run
 from .interrupts import wait as sleep
 from . import activity, billing, interrupts, model_settings, tracing
 from .registry import AGENTS, Agent, prompt
-from .model_mode import current_mode
+from .model_mode import CLOUD_MODES, current_mode
 from ..services import ollama
 
 _active = ContextVar("ai_run", default=None)
@@ -82,6 +82,16 @@ _INTERNAL_AGENTS = {
     "guide": Agent("系统操作指引", (), ("answer", "image"), True),
 }
 MANAGED = object()
+_MISSING_OPENAI_KEY = "未配置 OpenAI 密钥，请联系管理员在「模型配置」的「云端密钥」中添加"
+
+
+def missing_model_notice(scene):
+    """Use the actual scene provider, including overrides made in ChatGPT mode."""
+    state = model_settings.snapshot()
+    route = model_settings.choice(state, current_mode(), scene)
+    if route.startswith("openai:") and not state.configured("openai"):
+        return _MISSING_OPENAI_KEY
+    return "未配置对话模型，请联系管理员核对「模型配置」中的场景模型和密钥"
 
 
 @contextmanager
@@ -174,7 +184,41 @@ class CloudFailure(RuntimeError):
                          (f"，已自动重试 {retries} 次" if retries else ""))
 
 
-def complete(client, key, *, citations=(), prompt_variant="", **kwargs):
+def _openai_params(model, kwargs, *, evaluation):
+    """Adapt Chat Completions only; never send another provider's sampling hints."""
+    if "max_tokens" in kwargs:
+        kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
+    kwargs.pop("temperature", None)
+    kwargs.pop("extra_body", None)
+    # Luna requires none for tool calls. Keep the same fast profile for
+    # small, structured tasks like intent classification (120 tokens).
+    if model in ("gpt-6-luna", "gpt-6.1-terra"):
+        kwargs["reasoning_effort"] = "none"
+    elif model in ("gpt-6.2-sol", "gpt-6.3-astra"):
+        # Sol/Astra do not accept none. Completion tokens include reasoning,
+        # so leave headroom for the visible JSON. An evaluation's cap is fixed.
+        kwargs["reasoning_effort"] = "low"
+        if not evaluation and kwargs.get("max_completion_tokens"):
+            kwargs["max_completion_tokens"] = min(128000, kwargs["max_completion_tokens"] + 2048)
+
+
+def _evaluation_route(state, client, scene, route):
+    """One paid comparison call, independent of the live team's scene overrides."""
+    from ..services.llm import route_ready
+    if (client is not MANAGED or scene != "kasiqa.analyze" or not isinstance(route, str)
+            or (route not in model_settings.OPENAI_MODELS and route != "deepseek:deepseek-flash")):
+        raise ValueError("不支持该评测模型")
+    if current_mode() == "local" or not settings.AI_ALLOW_CLOUD_DATA:
+        raise RuntimeError("当前配置不允许云端评测")
+    if not route_ready(state, route):
+        if route.startswith("openai:"):
+            raise RuntimeError(_MISSING_OPENAI_KEY)
+        raise RuntimeError("评测模型未配置密钥或服务不可用")
+    return [route]
+
+
+def complete(client, key, *, citations=(), prompt_variant="", allow_cloud_image=False,
+             evaluation_route=None, **kwargs):
     from ..services import llm
     agent, task = key.split(".")
     spec = _INTERNAL_AGENTS.get(agent) or AGENTS[agent]
@@ -185,14 +229,25 @@ def complete(client, key, *, citations=(), prompt_variant="", **kwargs):
     version = "guide.v1" if agent == "guide" else ("vision.v1" if task == "vision" else prompt(prompt_key)[1])
     state = model_settings.snapshot()
     mode = current_mode()
-    routes = model_settings.routes(state,mode,key)
+    if evaluation_route is not None:
+        routes = _evaluation_route(state, client, key, evaluation_route)
+        version = "model-evaluation.v1"
+    else:
+        routes = (llm.managed_routes if client is MANAGED else model_settings.routes)(state, mode, key)
     if client is ollama.LOCAL_ONLY or mode == "local" or (mode=="hybrid" and key=="guide.image"):
         routes = [r for r in routes if r.startswith("local:")]
-    if mode == "cloud":
+    if mode in CLOUD_MODES:
         routes = [r for r in routes if not r.startswith("local:")]
-    if client is MANAGED and mode=="hybrid" and settings.LOCAL_CHAT_MODEL and not state.configured("chat") and (
-        key not in model_settings.VISUAL and key not in state.choices.get(mode, {})):
-        routes = ["local:" + settings.LOCAL_CHAT_MODEL]
+    # A configured model is not permission to upload images. Guide screenshots
+    # require one-shot consent; other images follow the server-wide policy.
+    has_image = any(isinstance(m.get("content"), list) and any(
+        part.get("type") == "image_url" for part in m["content"])
+        for m in kwargs.get("messages", []) if isinstance(m, dict))
+    image_grant = allow_cloud_image is True if key == "guide.image" else settings.AI_ALLOW_CLOUD_IMAGES
+    if not settings.AI_ALLOW_CLOUD_DATA or (has_image and not image_grant):
+        routes = [r for r in routes if r.startswith("local:")]
+        if not routes:
+            raise RuntimeError("当前资料传输设置不允许此次云端调用")
     for i, route in enumerate(routes):
         interrupts.checkpoint()
         provider, _, model = route.partition(":")
@@ -205,17 +260,21 @@ def complete(client, key, *, citations=(), prompt_variant="", **kwargs):
                     return response
             except ollama.LocalModelError:
                 if (i+1 == len(routes) or current_mode()=="local" or client is None or
-                    (client is MANAGED and not state.configured("vision" if key in model_settings.VISUAL else "chat"))):
+                    (client is MANAGED and not llm.route_ready(state, routes[i+1]))):
                     raise
                 tracing.warning("本地模型不可用，转至云端", task=key)
                 continue
-        if current_mode()=="local" or client is None or provider not in ("cloud","vision","deepseek"):
+        if provider == "openai" and (client is None or client is MANAGED) and not state.configured("openai"):
+            raise RuntimeError(_MISSING_OPENAI_KEY)
+        if current_mode()=="local" or client is None or provider not in ("cloud","vision","deepseek","openai"):
             raise RuntimeError("当前模式不允许使用此模型")
-        if provider!="vision" and provider!=model_settings.chat_provider():
+        if provider in ("cloud", "deepseek") and provider != model_settings.chat_provider():
             raise RuntimeError("云端服务已变更，请重新选择模型")
+        if provider == "openai":
+            _openai_params(model, kwargs, evaluation=evaluation_route is not None)
         if provider=="deepseek" and model in ("deepseek-flash","deepseek-v4-flash","deepseek-v4-pro"):
             kwargs["extra_body"] = {"thinking":{"type":"disabled"}}
-        notify = _retry_event.get()
+        notify = _retry_event.get() if evaluation_route is None else None
         for attempt in range(len(DELAYS)+1):
             interrupts.checkpoint()
             try:

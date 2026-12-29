@@ -43,8 +43,13 @@ window.OperationGuide = {
     const hitCount = computed(()=>faqChapters.value.reduce((n,item)=>n+item.questions.length,0));
     const faqChapter = computed(()=>faqChapters.value.find(item=>item.id===active.value) || faqChapters.value[0]);
     const current = computed(()=>faq.value ? faqChapter.value : article.value);
-    const modeLabel = computed(()=>({local:'本地模式',hybrid:'混合模式',cloud:'云端模式'})[props.mode]);
-    const canSend = computed(()=>!sending.value && Boolean(question.value.trim() || image.value));
+    const modeLabel = computed(()=>({local:'本地模式',hybrid:'混合模式',cloud:'云端模式',chatgpt:'ChatGPT 模式'})[props.mode]);
+    const cloudMode = computed(()=>props.mode==='cloud'||props.mode==='chatgpt');
+    const needsConsent = computed(()=>cloudMode.value && !!image.value);
+    const imageConsent = ref(false);
+    Vue.watch([image,()=>props.mode],()=>{imageConsent.value=false;},{flush:'sync'});
+    const canSend = computed(()=>!sending.value && Boolean(question.value.trim() || image.value)
+      && (!needsConsent.value || imageConsent.value));
     const answerSource = computed(()=>{
       const reply = result.value;
       if (!reply) return '';
@@ -156,6 +161,10 @@ window.OperationGuide = {
       body.append('article_id', chapter);
       if (props.jobId && !image.value) body.append('job_id', props.jobId);
       if (image.value) body.append('image', image.value, 'screenshot.'+image.value.type.split('/')[1]);
+      if (needsConsent.value) {
+        body.append('allow_cloud_image','true');
+        imageConsent.value=false;
+      }
       pendingTitle.value = current.value?.title || '';
       suggestions.value = suggest(text);
       const start = Date.now();
@@ -192,7 +201,7 @@ window.OperationGuide = {
       modal.value?.close();
     });
     return {modal,reader,editor,upload,response,pane,faq,faqCount,faqChapter,faqChapters,hitCount,current,expanded,search,groups,byId,article,related,fetching,loadError,
-      pendingTitle,suggestions,elapsed,question,image,preview,dragging,error,sending,result,modeLabel,canSend,answerSource,
+      pendingTitle,suggestions,elapsed,question,image,preview,dragging,error,sending,result,modeLabel,cloudMode,needsConsent,imageConsent,canSend,answerSource,
       load,navigate,toggleQuestion,removeImage,attach,paste,drag,drop,enter,searchFirst,ask,close:()=>emit('close')};
   },
   template: `
@@ -325,6 +334,10 @@ window.OperationGuide = {
                 </div>
                 <textarea ref="editor" v-model="question" rows="3" aria-label="操作问题" placeholder="输入问题，或粘贴、拖入截图"
                   :readonly="sending" enterkeyhint="send" @keydown.enter="enter($event,ask)"></textarea>
+                <label v-if="needsConsent" class="og-consent">
+                  <input type="checkbox" v-model="imageConsent" :disabled="sending">
+                  已遮挡敏感信息，同意本次将截图发送到云端
+                </label>
                 <div class="og-actions">
                   <input hidden type="file" accept="image/png,image/jpeg,image/webp" ref="upload"
                     @change="attach($event.target.files);$event.target.value=''"/>
@@ -338,8 +351,8 @@ window.OperationGuide = {
               <p v-if="error" role="alert" class="og-error">{{error}}</p>
               <p class="og-hint">Enter 发送，Shift + Enter 换行。{{jobId && !image ? '纯文字提问会附带当前任务编号。' : '每次只提交当前问题、章节和所选截图。'}}</p>
               <p class="og-hint">限 1 张 PNG、JPEG 或 WebP，最大 5 MB。<strong>请先遮住敏感内容。</strong></p>
-              <p class="og-hint" :class="{'og-cloud':mode==='cloud'}">
-                <template v-if="mode==='cloud'">需求数据直答和手册直答不会发往云端。其余文字问题交给云端模型。截图需配置云端视觉模型，未配置时只显示手册参考。</template>
+              <p class="og-hint" :class="{'og-cloud':cloudMode}">
+                <template v-if="cloudMode">需求数据直答和手册直答不会发往云端。其他问题可能发送到云端。经本次授权且服务器允许后，截图将发送到配置的云端视觉模型，未配置时只显示手册参考。</template>
                 <template v-else>截图仅由工作台服务器上的千问处理，不可用时显示手册参考。{{mode==='hybrid'?'未匹配的文字问题可能转到云端。':''}}</template>
               </p>
             </div>

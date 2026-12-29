@@ -1,4 +1,4 @@
-"""模型客户端：对话(DeepSeek)、向量(本地 BGE / OpenAI)、视觉(OpenAI) 分开配置。"""
+"""场景模型通过网关选路，向量模型沿用独立的索引与凭据。"""
 import base64
 import logging
 import threading
@@ -18,22 +18,81 @@ _local_st = None
 _local_failed = False
 
 
-def chat_client():
-    # Resolve the actual client at the completion boundary, including each tool round.
-    if current_mode() == "local":
+def route_ready(state, route):
+    provider, _, model = route.partition(":")
+    if provider == "local":
+        return bool(model)
+    if provider not in {"openai", "vision", model_settings.chat_provider()}:
+        return False
+    return state.configured(model_settings.credential_for(provider))
+
+
+def managed_routes(state, mode, scene):
+    # Preserve the local fallback for uncustomized hybrid text scenes only.
+    if (mode == "hybrid" and settings.LOCAL_CHAT_MODEL and not state.configured("chat")
+            and scene not in model_settings.VISUAL and scene not in state.choices.get(mode, {})):
+        return ["local:" + settings.LOCAL_CHAT_MODEL]
+    return model_settings.routes(state, mode, scene)
+
+
+def _scene_ready(state, mode, scene):
+    return any(route_ready(state, r) for r in managed_routes(state, mode, scene))
+
+
+def scene_client(client, scene):
+    """Preserve each scene's no-model fallback, even if a different scene has a key."""
+    if client is not gateway.MANAGED:
+        return client
+    mode = current_mode()
+    if mode == "local":
         return ollama.LOCAL_ONLY
-    if model_settings.snapshot().configured("chat") or (current_mode()=="hybrid" and settings.LOCAL_CHAT_MODEL):
-        return gateway.MANAGED
+    state = model_settings.snapshot()
+    # Without overrides, the default scenes of each modality share the same
+    # credentials (and the same local-only fallback if the chat key is absent).
+    if not state.choices.get(mode):
+        return client
+    return client if _scene_ready(state, mode, scene) else None
+
+
+def _client(*, visual):
+    # A handle may serve multiple scenes. Resolve the specific credential at
+    # completion time, including each tool round and any key rotation.
+    mode = current_mode()
+    if mode == "local":
+        return ollama.LOCAL_ONLY
+    state = model_settings.snapshot()
+    for scene in model_settings.SCENES:
+        if (scene in model_settings.VISUAL) != visual:
+            continue
+        if scene == "guide.image" and mode == "hybrid":
+            continue  # Guide screenshots in hybrid mode use LOCAL_ONLY directly.
+        if _scene_ready(state, mode, scene):
+            return gateway.MANAGED
     return None
+
+
+def chat_client():
+    return _client(visual=False)
+
+
+def vision_client():
+    return _client(visual=True)
+
+
+def _cloud_enabled():
+    return current_mode() != "local" and settings.AI_ALLOW_CLOUD_DATA
 
 
 @contextmanager
 def cloud_client(provider, state):
-    cid = "vision" if provider=="vision" else "chat"
+    if not _cloud_enabled() or provider not in {"openai", "vision", model_settings.chat_provider()}:
+        raise RuntimeError("当前模式不允许使用此模型")
+    cid = model_settings.credential_for(provider)
     secret = state.secret(cid)
-    if not secret or current_mode() == "local":
+    if not secret:
         raise RuntimeError("云端模型未配置或当前模式禁止访问")
-    url = settings.VISION_BASE_URL if cid == "vision" else settings.CHAT_BASE_URL
+    url = {"openai": model_settings.OPENAI_BASE_URL, "chat": settings.CHAT_BASE_URL,
+           "vision": settings.VISION_BASE_URL}[cid]
     client = OpenAI(base_url=url, api_key=secret, timeout=settings.CHAT_TIMEOUT, max_retries=0)
     try:
         yield client
@@ -43,7 +102,7 @@ def cloud_client(provider, state):
 
 
 def _embed_client():
-    if current_mode()=="local":
+    if not _cloud_enabled():
         return None
     secret = model_settings.snapshot().secret("embed")
     if not secret:
@@ -53,7 +112,7 @@ def _embed_client():
 
 def _get_local_embedder(*, offline_only=False):
     global _local_st, _local_failed
-    offline_only = offline_only or current_mode() == "local"
+    offline_only = offline_only or not _cloud_enabled()
     if _local_failed:
         return None
     if _local_st is not None:
@@ -125,7 +184,8 @@ def embed(texts: list[str], is_query: bool = False) -> np.ndarray | None:
     try:
         for i in range(0, len(texts), 64):
             batch = [t[:6000] or " " for t in texts[i:i + 64]]
-            if current_mode()=="local":
+            # Stop an ongoing index rebuild if an administrator revokes cloud access.
+            if not _cloud_enabled():
                 return None
             with gateway.meter("cloud",settings.EMBED_MODEL,"platform.embedding","embedding.v1") as result:
                 resp = client.embeddings.create(model=settings.EMBED_MODEL, input=batch)
@@ -142,22 +202,10 @@ def embed(texts: list[str], is_query: bool = False) -> np.ndarray | None:
     return arr
 
 
-def vision_client():
-    if current_mode()=="local":
-        return ollama.LOCAL_ONLY
-    state = model_settings.snapshot()
-    if state.configured("vision") or (current_mode()=="hybrid" and settings.LOCAL_CHAT_MODEL):
-        return gateway.MANAGED
-    if state.configured("chat") and any(model_settings.choice(state,current_mode(),s).startswith("deepseek:")
-                                        for s in model_settings.VISUAL):
-        return gateway.MANAGED
-    return None
-
-
 def caption_image(path: str, mime: str) -> str:
     """用视觉模型为截图生成检索用描述；未配置则返回空串。"""
     try:
-        client = vision_client()
+        client = scene_client(vision_client(), "kasiqa.vision")
         if client is None:
             return ""
         b64 = base64.b64encode(open(path, "rb").read()).decode()

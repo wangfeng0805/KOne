@@ -27,7 +27,7 @@ def ask(task: Literal["resolve", "review", "repair"], payload: dict) -> dict | N
         raise ValueError("Unknown QA task")
     key = f"kasiqa.{task}"
     try:
-        client = llm.chat_client()
+        client = llm.scene_client(llm.chat_client(), key)
         if not client:
             tracing.warning("模型不可用", task=task)
             return None

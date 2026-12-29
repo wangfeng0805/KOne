@@ -107,7 +107,7 @@ def test_member_cannot_inspect_or_override_mode(client, monkeypatch):
     assert client.get("/api/platform/model-modes", headers=headers).status_code == 403
     assert client.get("/api/auth/me", headers=headers).status_code == 200
     assert client.get("/api/guide", headers={**headers, "X-AI-Mode": "hybrid"}).status_code == 200
-    for mode in ("cloud", "local"):
+    for mode in ("cloud", "local", "chatgpt"):
         r = client.post("/api/guide/ask", data={"question": "什么是测试点"},
                         headers={**headers, "X-AI-Mode": mode})
         assert r.status_code == 403

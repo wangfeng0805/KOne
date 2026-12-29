@@ -84,6 +84,8 @@
 .og-hint { font-size:12px; line-height:1.55; }
 .og-hint+.og-hint { margin-top:4px; }
 .og-cloud,.og-hint strong { color:#925400; }
+.og-consent { display:flex; align-items:flex-start; gap:7px; margin:6px 0; color:#925400; font-size:13px; cursor:pointer; }
+.og-consent input { flex:none; margin:3px 0; width:15px; height:15px; accent-color:var(--og-blue); }
 .og-dialog .og-error { color:#a72a1d; padding:4px 8px; background:#fff2ef; }
 .og-drop { position:absolute; inset:12px; pointer-events:none; display:grid; place-content:center; background:#f2f6fff2; border:2px dashed var(--og-blue); border-radius:13px; font-size:20px; font-weight:650; color:var(--og-blue); }
 @media (max-width:1020px) {

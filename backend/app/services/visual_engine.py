@@ -329,7 +329,7 @@ def analyze(data: bytes, *, actor: str, budget: int, title: str = "") -> dict:
         result = dict(width=width, height=height, nodes=[], edges=[], calls=0,
                       ocr=words, tiles=tiles, warnings=warnings)
         budget = min(max(0, budget), MAX_TILES + 1)
-        client = llm.vision_client() if budget else None
+        client = llm.scene_client(llm.vision_client(), "kasiqa.vision") if budget else None
         if client is None:
             warnings.append("仅使用本机 OCR，流程和分支待确认")
             return _summarize(result, notes)

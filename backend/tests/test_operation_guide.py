@@ -221,6 +221,18 @@ def test_chapter_questions(client):
         ("collaboration", "停止协作会撤销工时吗？", "保留"),
         ("routing", "首页点用模型识别会发送哪些内容？", "问题"),
         ("scene_models", "管理员在哪里设置首页意图识别模型？", "首页意图识别"),
+        ("modes", "如何一键切换到 ChatGPT 模式？", "GPT-5.4"),
+        ("guide", "ChatGPT 模式下如何发送指引截图？", "本次"),
+        ("scene_models", "选了 GPT 为什么仍然无法识别附件图片？", "附件图片"),
+        ("scene_models", "怎么把部分场景改回 DeepSeek？", "下拉"),
+        ("scene_models", "如何全部切回 ChatGPT？", "确认重置"),
+        ("scene_models", "如何应用推荐搭配？", "确认应用"),
+        ("scene_models", "哪些场景用 Luna、Terra 和 Sol？", "GPT-6.2 Sol"),
+        ("model_evaluation", "如何开始模型对比评测？", "确认评测"),
+        ("model_evaluation", "评测会读取真实需求或切换团队模型吗？", "不会读取"),
+        ("costs", "OpenAI 费用怎么估算？", "配置汇率"),
+        ("credentials", "怎么获取 OpenAI API Key？", "Create new secret key"),
+        ("credentials", "ChatGPT 订阅能抵扣 API 费用吗？", "单独计费"),
         ("rd_directory", "关闭「纳入统计」会影响项目总数吗？", "项目总数和原单不变"),
         ("inline_images", "验收标准为空为什么暂停？", "资料范围"),
         ("selection", "为什么新增4却只勾选了1？", "全列表本次只勾选了 1 个测试点"),
@@ -455,7 +467,8 @@ def test_cloud_vision_requires_cloud_selection(client, monkeypatch):
     monkeypatch.setattr(ollama,"complete",unavailable)
     monkeypatch.setattr(llm,"vision_client", lambda: NS(chat=NS(completions=NS(create=create))))
     for mode in ("local","hybrid","cloud"):
-        reply = client.post("/api/guide/ask", files=screenshot(), headers={"X-AI-Mode":mode})
+        reply = client.post("/api/guide/ask", files=screenshot(), headers={"X-AI-Mode":mode},
+                            data={"allow_cloud_image": "true"} if mode == "cloud" else {})
         assert reply.status_code == 200 and "no-store" in reply.headers["cache-control"]
         assert reply.json()["fallback"] == (mode != "cloud")
         assert len(requests) == int(mode == "cloud")
@@ -639,7 +652,10 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("怎么在操作指引里粘贴截图提问？", "guide"),
         ("需求数据直答是什么意思？", "guide"),
         ("在哪里提意见？", "admin"),
+        ("怎么开始模型对比评测？", "model_evaluation"),
         ("如何切换 AI 模型？", "modes"),
+        ("怎么切换到 ChatGPT 模式？", "modes"),
+        ("在哪里申请 ChatGPT Key？", "credentials"),
         ("如何修改 DeepSeek API Key？", "credentials"),
         ("怎么给测试点提取切换模型？", "scene_models"),
         ("为什么本地模型费用是零？", "costs"),
@@ -841,7 +857,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
     ]))
     for question, key in queries:
         assert guide.search(question, "start")[0]["id"] == key, question
-    for mode in ("local", "hybrid", "cloud"):
+    for mode in ("local", "hybrid", "cloud", "chatgpt"):
         for question, key in queries:
             res = client.post("/api/guide/ask", headers={"X-AI-Mode":mode},
                               data={"question":question, "article_id":"start"})
@@ -905,6 +921,8 @@ def test_guide_current_paths_and_discovery():
     modes = guide.excerpt(guide.BY_ID["modes"])
     assert "平台管理 → Agent 管理 → 模型配置" in modes and "管理员" in modes
     assert "在顶栏选择模型模式" not in guide.manual()
+    for phrase in ("模型对比评测", "应用推荐搭配", "GPT-6.3 Astra", "确认评测", "全部切回 ChatGPT"):
+        assert phrase in guide.manual()
 
 
 @pytest.mark.parametrize("question, key, label", [

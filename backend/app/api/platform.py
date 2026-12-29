@@ -35,7 +35,7 @@ def my_activity(response: Response, before: str = Query("", max_length=32), fail
 def model_modes(user: User = Depends(require_admin)):
     from ..ai_platform.model_mode import current_mode
     from ..config import settings
-    from ..services import ollama
+    from ..services import llm, ollama
     from ..ai_platform.model_settings import snapshot, routes
     state = snapshot()
     mode = current_mode()
@@ -45,7 +45,8 @@ def model_modes(user: User = Depends(require_admin)):
     cloud = text if not text.startswith("local:") else routes(state,"cloud","kasiqa.generate")[0]
     available = ollama.available() if local == settings.LOCAL_CHAT_MODEL else local in (ollama.installed() or [])
     return dict(mode=mode, default_mode=state.mode, local_model=local, local_available=available,
-                cloud_model=cloud.partition(":")[2], cloud_configured=state.configured("chat"))
+                cloud_model=cloud.partition(":")[2], cloud_configured=llm.route_ready(state, cloud),
+                chatgpt_configured=state.configured("openai"))
 
 
 class Question(BaseModel):

@@ -5,7 +5,7 @@ window.PrdPrecheck = {
   setup(p, {emit}) {
     const {ref,computed,watch,onBeforeUnmount,inject}=Vue
     const mode=inject('modelMode', ref('hybrid'))
-    const modeName=computed(()=>({local:'本地',cloud:'云端',hybrid:'混合'})[mode.value])
+    const modeName=computed(()=>({local:'本地',cloud:'云端',hybrid:'混合',chatgpt:'ChatGPT'})[mode.value])
     const report=ref(null), error=ref(null), busy=ref(false), skipped=ref(false), changed=ref(false)
     const blocked=computed(()=>p.disabled || !p.request || busy.value)
     let active

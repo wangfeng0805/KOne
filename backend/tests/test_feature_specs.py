@@ -109,6 +109,7 @@ def test_archive_local_asset_security_and_vision_parse(client, tmp_path, monkeyp
     assert client.get(f"{ARCHIVE}/{doc_id}/asset", params={"ref": "/etc/passwd"}).status_code == 400
 
     # Legacy preview also needs review before any evidence is published.
+    monkeypatch.setattr(llm.settings, "AI_ALLOW_CLOUD_IMAGES", True)
     def fake_vision(**kw):
         return NS(
             choices=[NS(message=NS(content="- 步骤1：运营在后台配置渠道二维码\n- 步骤2：用户扫码进入指定项目"))],

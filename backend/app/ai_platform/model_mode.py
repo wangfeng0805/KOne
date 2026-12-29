@@ -2,7 +2,8 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-MODES = ("hybrid", "local", "cloud")
+CLOUD_MODES = ("cloud", "chatgpt")
+MODES = ("hybrid", "local", *CLOUD_MODES)
 _mode = ContextVar("ai_model_mode", default=None)
 
 

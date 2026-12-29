@@ -64,7 +64,7 @@ def ask(db, user, question, conversation, *, standard_only=False, progress=None,
             sys_msg += "\n" + mem_block
         db.commit()  # release the read transaction during the model call
         try:
-            client = llm.chat_client()
+            client = llm.scene_client(llm.chat_client(), "product.answer")
             if client:
                 if progress:
                     progress("generate", "根据检索到的依据整理回答")

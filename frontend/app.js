@@ -66,6 +66,7 @@ const modelModes = {
   local:  { label: '本地模式', detail: '仅调用工作台服务器上的本地模型，不转云端。不可用时部分功能会降级，长资料建议分段。' },
   hybrid: { label: '混合模式', detail: '按场景使用本地或云端。自动选择时本地失败可转云端，固定本地时不转云端。' },
   cloud:  { label: '云端模式', detail: '使用工作台配置的云端模型。' },
+  chatgpt: { label: 'ChatGPT 模式', detail: '按 ChatGPT 模式的场景配置调用云端模型，默认使用 OpenAI。' },
 };
 
 const ModelModePicker = {
@@ -94,7 +95,7 @@ const ModelModePicker = {
         <small>仅对当前浏览器中的管理员本人账号生效。其他账号不受影响。</small>
         <div class="model-mode-choices" role="group" aria-label="选择模型模式">
           <button v-for="(item,id) in modelModes" :key="id" type="button" :aria-label="item.label"
-              :aria-pressed="id===mode" :disabled="platform==='local'" @click="$emit('select',id)">
+              :aria-pressed="id===mode" :disabled="platform==='local'||(id==='chatgpt'&&!status?.chatgpt_configured)" @click="$emit('select',id)">
             <b>{{item.label}}</b><span v-if="id===mode" aria-hidden="true">✓ 已选择</span>
             <small>{{item.detail}}</small>
           </button>
@@ -107,9 +108,10 @@ const ModelModePicker = {
         <div role="status" class="model-mode-status">
           <template v-if="status">
             <div :class="{unavailable:!status.local_available}">{{ status.local_available?'本地可用':'本地不可用' }} · {{ status.local_model || 'Qwen3.8 27B' }}</div>
-            <div :class="{unavailable:!status.cloud_configured}">{{ status.cloud_configured?'云端已配置 · '+status.cloud_model:'云端未配置' }}</div>
+            <div :class="{unavailable:!status.cloud_configured}">{{ status.cloud_configured?'云端用例生成 · '+status.cloud_model:'云端用例生成未配置密钥' }}</div>
+            <div :class="{unavailable:!status.chatgpt_configured}">{{status.chatgpt_configured?'OpenAI 密钥已配置':'OpenAI 密钥未配置，请先在上方「云端密钥」中添加。'}}</div>
           </template>
-          <span v-else-if="failed" class="unavailable">暂时无法检查模型状态，仍可选择模式。</span>
+          <span v-else-if="failed" class="unavailable">暂时无法检查模型状态，请刷新后再选 ChatGPT 模式。</span>
           <span v-else>正在检查模型状态…</span>
         </div>
       </article>`,

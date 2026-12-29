@@ -17,6 +17,79 @@ PEAK = datetime(2026, 12, 21, 1, tzinfo=timezone.utc)  # Monday 09:00 in Beijing
 LOCAL = "qwen3.8:27b-q4_K_M"
 
 
+@pytest.mark.parametrize("model, base, cache, generation", [
+    ("gpt-6-luna", .1, .01, .5),
+    ("gpt-6.1-terra", 1, .05, 5),
+    ("gpt-6.2-sol", 2, .1, 10),
+    ("gpt-6.3-astra", 8, .4, 40),
+    ("gpt-5.4", 2.5, .25, 15),
+    ("gpt-5.4-mini", .75, .075, 4.5),
+])
+def test_openai_standard_long_and_displayed_rates(monkeypatch, model, base, cache, generation):
+    monkeypatch.setattr(settings, "AI_USD_CNY_RATE", 7.2)
+    rate = next(r for r in billing.openai_rates() if r["model"] == model)
+    assert (rate["input"], rate["cached_input"], rate["output"]) == (base, cache, generation)
+    assert rate["configured"] is False
+    assert rate["long_after"] == (None if model == "gpt-5.4-mini" else 272_000)
+    writes = 3_000 if model.startswith("gpt-6") else 0
+    assert rate["cache_write_input"] == (base * 1.25 if writes else None)
+    usage = NS(prompt_tokens_details=NS(cached_tokens=40_000, cache_write_tokens=writes))
+    for n in (272_000, 272_001):
+        # Cached tokens count toward the cutoff, which applies to the whole call.
+        long = n > 272_000 and model != "gpt-5.4-mini"
+        expected = ((n - 40_000 + .25 * writes) * base + 40_000 * cache) * (2 if long else 1)
+        expected += 900 * generation * (1.5 if long else 1)
+        row = billing.charge("openai", model, n, 900, usage=usage)
+        assert row["cached_tokens"] == 40_000
+        assert row["pricing"] == ("openai_long" if long else "openai_standard")
+        assert row["cost"] == pytest.approx(expected * 7.2 / 1_000_000)
+        if long:
+            assert (rate["long_input"], rate["long_cached_input"], rate["long_output"]) == (
+                2 * base, 2 * cache, 1.5 * generation)
+
+
+def test_openai_usage_provider_and_override_isolation(monkeypatch):
+    model = "gpt-6.2-sol"
+    charge = billing.charge
+    assert charge("cloud", model, 1, 1)["cost"] is None
+    assert charge("openai", "gpt-unknown", 1, 1)["cost"] is None
+    assert charge("openai", model, 10_000, 2_000)["cost"] == pytest.approx(.04 * settings.AI_USD_CNY_RATE)
+    for incoming, outgoing in [(None, 5), (-1, 7), (7, None), (True, 0), (1, 2.2)]:
+        assert charge("openai", model, incoming, outgoing)["pricing"] == "unpriced"
+    for details in ({"cached_tokens": -3}, {"cache_write_tokens": False},
+                    {"cached_tokens": 900, "cache_write_tokens": 101}):
+        result = charge("openai", model, 1_000, 2, usage={"prompt_tokens_details": details})
+        assert result["cost"] is None and result["pricing"] == "unpriced"
+    monkeypatch.setattr(settings, "AI_PRICES_JSON", '{"gpt-6.2-sol":{"input":4,"cached_input":2,"output":8}}')
+    assert [r["model"] for r in billing.openai_rates() if r["configured"]] == [model]
+    # Explicit RMB rates are not converted or multiplied by OpenAI's long-context factor.
+    row = charge("openai", model, 500_000, 10_000, usage={"prompt_tokens_details": {"cached_tokens": 100_000}})
+    assert row["cost"] == pytest.approx(1.88) and row["pricing"] == "configured"
+    for broken in ('{"gpt-6.2-sol":{"input":true,"output":1}}', '{"gpt-6.2-sol":"invalid"}', '{'):
+        monkeypatch.setattr(settings, "AI_PRICES_JSON", broken)
+        assert charge("openai", model, 1, 1)["cost"] is None
+        assert len(billing.openai_rates()) == 6
+
+
+def test_openai_estimate_stays_in_yuan_after_rate_changes(client, monkeypatch):
+    model = "gpt-6.2-sol"
+    monkeypatch.setattr(settings, "AI_USD_CNY_RATE", 7.0)
+    with db.SessionLocal() as session:
+        row = Run(trace="exchange-test", actor="price-check", agent="kasiqa", task="analyze",
+                  prompt="v1", status="ok", elapsed_ms=100, model=model, mode="chatgpt",
+                  input_tokens=10_000, output_tokens=2_000, citations=[],
+                  **billing.charge("openai", model, 10_000, 2_000))
+        session.add(row)
+        session.flush()
+        monkeypatch.setattr(settings, "AI_USD_CNY_RATE", 8.0)
+        report = billing.report(session.query(Run).filter(Run.id == row.id))
+        assert report["summary"]["cloud_calls"] == report["summary"]["priced"] == 1
+        assert report["models"][0]["provider"] == "openai"
+        assert report["recent"][0]["pricing"] == "openai_standard"
+        assert report["summary"]["cost"] == pytest.approx(.28)
+        assert billing.charge("openai", model, 10_000, 2_000)["cost"] == pytest.approx(.32)
+
+
 @pytest.mark.parametrize("model, cost", [
     ("deepseek-flash", 5.02), ("deepseek-v4-flash", 5.02), ("deepseek-chat", 5.02),
     ("deepseek-v4-pro", 18.15),

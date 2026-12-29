@@ -40,11 +40,16 @@ class Settings(BaseSettings):
     # 对话模型（DeepSeek，OpenAI 兼容协议）
     CHAT_BASE_URL: str = "https://api.deepseek.com"
     CHAT_API_KEY: str = Field(default="", repr=False)
+    OPENAI_API_KEY: str = Field(default="", repr=False)
     CHAT_MODEL: str = "deepseek-chat"
     CHAT_TIMEOUT: float = 90
     LOCAL_CHAT_MODEL: str = "qwen3.8:27b-q4_K_M"
     LOCAL_CHAT_CONTEXT: int = Field(default=32768, ge=4096, le=131072)
     LOCAL_CHAT_TIMEOUT: float = Field(default=900, gt=0)
+    AI_ALLOW_CLOUD_DATA: bool = True
+    AI_ALLOW_CLOUD_IMAGES: bool = False
+    # Reporting rate only. The provider charges USD, not this RMB estimate.
+    AI_USD_CNY_RATE: float = Field(default=7.0, gt=0, allow_inf_nan=False)
     AI_TASK_MODELS_JSON: str = "{}"
     AI_PRICES_JSON: str = "{}"
 

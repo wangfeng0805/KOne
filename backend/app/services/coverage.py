@@ -76,7 +76,7 @@ def job_sources(db, job, *, original=False):
 
 
 def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on_error=False):
-    client = llm.chat_client()
+    client = llm.scene_client(llm.chat_client(), "kasiqa.coverage")
     if client is None or not docs:
         return []
     budget = max(1, _SOURCE_BUDGET // len(docs))

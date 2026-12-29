@@ -136,7 +136,7 @@ async def no_stale_frontend(request, call_next):
     """前端自有文件每次重新校验，避免升级后浏览器缓存旧 app.js/app.css 导致按钮失效、列错位。"""
     values = request.headers.getlist("x-ai-mode")
     if values and (len(values) != 1 or values[0] not in MODES):
-        return JSONResponse({"detail": "请选择本地、混合或云端模式"}, status_code=400)
+        return JSONResponse({"detail": "请选择本地、混合、云端或 ChatGPT 模式"}, status_code=400)
     default = model_settings.snapshot().mode
     mode = values[0] if values and default != "local" else default
     request.state.runtime_mode = mode

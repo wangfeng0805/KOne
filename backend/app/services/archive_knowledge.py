@@ -1167,7 +1167,7 @@ def analyze_archive_docs(
     )
     db.commit()  # release DB transaction before calling LLM
 
-    client = llm.chat_client()
+    client = llm.scene_client(llm.chat_client(), "kasiqa.analyze")
     if client is None:
         raise HTTPException(503, "当前未配置可用对话模型，请先在「平台管理 → 模型设置」检查配置")
 

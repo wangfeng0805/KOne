@@ -16,6 +16,42 @@ _DEEPSEEK = {
     "deepseek-flash": _FLASH, "deepseek-v4-flash": _FLASH, "deepseek-v4-flash-vision-exp": _FLASH,
     "deepseek-chat": _FLASH, "deepseek-v4-pro": (9, .30, 27),
 }
+
+
+# Standard Chat Completions, USD per million tokens, verified 2026-12-29.
+# https://developers.openai.com/api/docs/pricing
+# https://developers.openai.com/api/docs/guides/prompt-caching
+# The 272k boundary counts cache hits too. Mini has one rate for its full window.
+def _openai_card(base, cached, output, *, writes=False, long_context=True):
+    return dict(input=base, cached_input=cached, output=output,
+                cache_write_input=base * 1.25 if writes else None,
+                long_after=272_000 if long_context else None,
+                long_input=base * 2 if long_context else None,
+                long_cached_input=cached * 2 if long_context else None,
+                long_cache_write_input=base * 2 * 1.25 if writes and long_context else None,
+                long_output=output * 1.5 if long_context else None)
+
+
+_OPENAI = {
+    "gpt-6-luna": _openai_card(.1, .01, .5, writes=True),
+    "gpt-6.1-terra": _openai_card(1, .05, 5, writes=True),
+    "gpt-6.2-sol": _openai_card(2, .1, 10, writes=True),
+    "gpt-6.3-astra": _openai_card(8, .4, 40, writes=True),
+    "gpt-5.4": _openai_card(2.5, .25, 15),
+    "gpt-5.4-mini": _openai_card(.75, .075, 4.5, long_context=False),
+}
+
+
+def openai_rates():
+    """Expose reference USD prices and override flags, never the raw server config."""
+    try:
+        overrides = json.loads(settings.AI_PRICES_JSON)
+    except (ValueError, TypeError):
+        overrides = {}
+    return [dict(model=model, configured=isinstance(overrides, dict) and model in overrides, **card)
+            for model, card in _OPENAI.items()]
+
+
 _BEIJING = timezone(timedelta(hours=8))
 # Published holidays, including adjoining days off. Weekends always use off-peak.
 # https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm
@@ -60,6 +96,8 @@ def charge(provider, model, incoming, outgoing, *, usage=None, at=None):
     if any(type(n) is not int or n < 0 for n in (incoming, outgoing)):
         return fields
     try:
+        writes = 0
+        write_rate = 0
         overrides = json.loads(settings.AI_PRICES_JSON)
         if isinstance(overrides, dict) and model in overrides:
             card = overrides[model]
@@ -68,6 +106,25 @@ def charge(provider, model, incoming, outgoing, *, usage=None, at=None):
                 return fields
             uncached, hit, output = map(float, rates)
             pricing = "configured"
+        elif provider == "openai" and model in _OPENAI:
+            card = _OPENAI[model]
+            long = card["long_after"] is not None and incoming > card["long_after"]
+            prefix = "long_" if long else ""
+            pricing = "openai_long" if long else "openai_standard"
+            fx = settings.AI_USD_CNY_RATE
+            if not math.isfinite(fx) or fx <= 0:
+                return fields
+            uncached, hit, output = (card[prefix + key] * fx for key in ("input", "cached_input", "output"))
+            details = _field(usage, "prompt_tokens_details")
+            if _field(details, "cached_tokens") is not None and cached is None:
+                return fields
+            # GPT-6 default 30-minute cache writes are billed *instead of*
+            # ordinary input. Completion tokens already include reasoning.
+            count = _field(details, "cache_write_tokens")
+            if card["cache_write_input"] is not None and count is not None:
+                if type(count) is not int or not 0 <= count <= incoming - (cached or 0):
+                    return fields
+                writes, write_rate = count, card[prefix + "cache_write_input"] * fx
         elif provider == "deepseek" and model in _DEEPSEEK:
             peak = _peak(at or datetime.now(timezone.utc))
             uncached, hit, output = (v if peak else v / 2 for v in _DEEPSEEK[model])
@@ -78,7 +135,8 @@ def charge(provider, model, incoming, outgoing, *, usage=None, at=None):
             return fields
         # No cache data means no assumed discount.
         hits = cached or 0
-        cost = ((incoming - hits) * uncached + hits * hit + outgoing * output) / 1_000_000
+        cost = ((incoming - hits - writes) * uncached + hits * hit
+                + writes * write_rate + outgoing * output) / 1_000_000
         if math.isfinite(cost):
             return dict(fields, cost=cost, pricing=pricing)
     except (ValueError, TypeError, KeyError, OverflowError):

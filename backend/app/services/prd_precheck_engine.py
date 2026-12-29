@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..ai_platform import gateway, registry
 from ..ai_platform.trace_privacy import sanitize
 from . import feature_prd, llm
+from .llm import scene_client
 
 
 _LIMIT = 18000
@@ -197,7 +198,7 @@ def analyze(actor: str, documents: list[dict], rules: list[dict]) -> dict:
         return dict(mode='local', findings=[], warnings=warnings, rule_count=len(rules))
 
     try:
-        client = llm.chat_client()
+        client = scene_client(llm.chat_client(), "product.review")
         if client is None:
             raise ValueError('未配置模型')
         with gateway.track(actor):
