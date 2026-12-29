@@ -246,7 +246,7 @@ const RegressionSuggestions = {
 
 // A row stays local until its server-owned sources and candidates have been rechecked.
 window.CoverageReview = {
-  components:{ScenarioReview,RegressionSuggestions},
+  components:{ScenarioReview,RegressionSuggestions,JobProcess:window.JobProcess?.Timeline},
   props: ['card', 'busy', 'label', 'historical', 'openDeferred', 'reviewMatrix','api'],
   emits: ['refresh', 'refine', 'scenarios', 'flows', 'risk', 'impact', 'pause', 'submit', 'open'],
   setup(props, {emit}) {
@@ -387,6 +387,11 @@ window.CoverageReview = {
     const analysis = computed(() => props.card.analysis);
     const status = computed(() => analysis.value?.status || 'idle');
     const running = computed(() => !locked.value && ['running','pausing'].includes(status.value));
+    // A stable object keeps the user's expand/collapse choice across progress polls.
+    const batchProcess = {
+      get loading(){return running.value},
+      get process(){return this.loading ? props.card.batch_current : props.card.batch_process},
+    };
     const readonly = computed(() => props.busy || locked.value || running.value);
     const pending = computed(() => Math.max(0, (props.card.total_parts||0) - (props.card.cursor||0)));
     const canRefine = computed(()=>!props.historical && !locked.value && rows.value.length && props.card.total_parts>0 &&
@@ -546,7 +551,7 @@ window.CoverageReview = {
       scenes,flows,view,showingScenes,preselection,narrow,undoNarrow,
       assessment,canRefine,retained,stale,unsaved,markChanged,filters,options,systems,system,filterBy,resetFilters,editingExclusion,
       pageSize,page,pageCount,pageRows,turnPage,expanded,toggleDetail,mergeOptions,markedIds,
-      locked,analysis,status,running,progressLabel,startLabel,percent,number,hasUsage,hasTokens,
+      locked,analysis,status,running,batchProcess,progressLabel,startLabel,percent,number,hasUsage,hasTokens,
       root,explanation,rowName,review,locate,changeAction,restore,batching,marked,targets,allMarked,toggleBatch,applyBatch};
   },
   template:`
@@ -585,6 +590,10 @@ window.CoverageReview = {
           <span v-if="hasTokens">输入 {{number(analysis.input_tokens)}} / 输出 {{number(analysis.output_tokens)}}</span>
         </template>
       </div>
+      <template v-if="batchProcess.process?.length">
+        <div class="cr-meta">{{batchProcess.loading ? '当前批次' : '自动分批记录'}} · 上方统计全部批次的测试点提取。下方仅列自动分批步骤，包含向量检索等调用。</div>
+        <job-process :message="batchProcess"></job-process>
+      </template>
       <div v-if="analysis?.partial_history || (!analysis && card.cursor)" class="cr-meta">部分历史批次缺少记录，仅统计已记录的调用和用量。</div>
       <div v-if="analysis?.unknown_usage" class="cr-meta">有 {{analysis.unknown_usage}} 次调用未返回 Token 用量，统计仅含已知用量。</div>
       <div v-if="running" class="cr-meta">{{card.queued?'当前批次正在排队，接单后自动继续。':'每批完成后自动保存。暂停将在当前批次结束后生效。'}}</div>

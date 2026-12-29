@@ -584,6 +584,7 @@ window.PlatformPanel = {
             <article v-for="(t,i) in turns" :key="i">
               <strong>{{t.q}}</strong>
               <div class="ap-answer">{{t.answer}}</div>
+              <ai-receipt :result="t"></ai-receipt>
               <small v-if="t.mode==='model'">AI 归纳，请核对引用原文</small>
               <small v-if="t.mode==='empty' && user.role==='admin'">可在「企业知识中心 → 管理语雀与飞书文档」检查产品助手授权。</small>
               <details v-for="(s,j) in t.sources" :key="s.id" :open="j===0 && t.mode==='extract'">

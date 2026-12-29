@@ -172,6 +172,7 @@ const workbenchApp = createApp({
     ModelModePicker,
     OperationGuide: window.OperationGuide,
     StoryDeskCenter: window.StoryDesk.Center,
+    JobProcess: window.JobProcess.Timeline,
     DeskPanel: window.WorkspaceAssistant.DeskPanel,
     CollaborationCenter: window.WorkspaceCollaboration.Center,
     DeliveryHub: window.DeliveryHub,
@@ -521,7 +522,7 @@ const workbenchApp = createApp({
           if(user.value!==owner) return;
           aiHome.conversation=r.conversation||'';
           homeDesk.value?.remember('product',text,text);
-          aiHome.turns.push({role:'user',text},{role:'assistant',text:r.answer||r.text||'暂无回答',sources:r.sources||[]});
+          aiHome.turns.push({role:'user',text},{role:'assistant',text:r.answer||r.text||'暂无回答',sources:r.sources||[],receipt:window.AiActivity.receiptOf(r)});
           aiHome.input='';
         }catch(e){
           if(user.value===owner){
@@ -1193,6 +1194,7 @@ const workbenchApp = createApp({
       const ct = res.headers.get('content-type') || '';
       if (!ct.includes('application/json')) return res;
       const body=await res.json();
+      window.AiActivity?.attach(body,res.headers.get('X-AI-Activity'));
       if (path==='/api/platform/model-modes') observeMode(body.default_mode,request);
       return body;
     }
@@ -1415,6 +1417,13 @@ const workbenchApp = createApp({
         try {
           await loadJobs();
           if (employee.value !== owner || jobId.value !== id || !owner.state.awaitingResult) return;
+          if (inProgress(activeJob.value?.status) && !busy.value) {
+            // A delegated job outlives the SSE connection. Poll only its public progress.
+            const data=await api('/api/jobs/'+encodeURIComponent(id)+'/process', {quiet:true,cache:'no-store'}).catch(()=>null);
+            if(employee.value!==owner || jobId.value!==id || !owner.state.awaitingResult)return;
+            if(!runningProcess.value)runningProcess.value={loading:true,process:[]};
+            runningProcess.value.process=Array.isArray(data?.running_process)?data.running_process:[];
+          }
           if (inProgress(activeJob.value?.status) || busy.value) watchRunningJob(id);
           else await resumeJob(id, null, true);
         } catch (e) {
@@ -1430,6 +1439,10 @@ const workbenchApp = createApp({
         const revision = ratingRevision;
         const job = loadedJob || await api('/api/jobs/' + encodeURIComponent(id));
         if (owner !== employee.value) return;
+        // Polling a completed job replaces its saved turns. Keep follow-ups made
+        // while it ran only in this assistant's open conversation.
+        const followUps = keepInput && id === jobId.value && owner.state.awaitingResult
+          ? messages.value.filter(m => m.followUpFor === id) : [];
         resetChat(keepInput);
         owner.progress = statusLabels[job.status] || '待命';
         jobId.value = job.id;
@@ -1452,7 +1465,12 @@ const workbenchApp = createApp({
         messages.value = (job.messages || []).map(m => ({
           ...m, loading: false, cards: (m.cards || []).map(hydrateCard),
         }));
+        messages.value.push(...followUps);
         if (job.status==='queued' && matrixRunning(latestCoverage.value)) latestCoverage.value.queued=true;
+        if (matrixRunning(latestCoverage.value)) {
+          latestCoverage.value.batch_current = job.running_process || [];
+          runningProcess.value = null;
+        } else runningProcess.value = {loading:true, process:job.running_process || []};
         watchRunningJob(job.id,job.status);
         treeOpen.value = false;
         if(matrixMode.value){ matrixFilter.value='全部'; matrixSearch.value=''; }
@@ -2533,6 +2551,7 @@ const workbenchApp = createApp({
     const homeDesk = ref(null);
 
     // ---------- AI 助手：上传 PRD/UI图 + 交互式决策卡片 + 批量生成草稿 ----------
+    const runningProcess = employeeRef('runningProcess', null);
     const messages = employeeRef('messages', []); const chatInput = employeeRef('chatInput', ''); const chatting = employeeRef('chatting', false);
     const pendingFiles = employeeRef('pendingFiles', []); const uploadingChat = ref(false); const chatFileInput = ref(null);
     const processingFiles = ref(false);
@@ -2663,6 +2682,7 @@ const workbenchApp = createApp({
         if (!result.scenarios) delete card.scenarios;
       }
       Object.assign(card, result.items ? hydrateCard(result) : result);
+      if (!matrixRunning(result) || result.queued) delete card.batch_current;
       card.queued = !!result.queued;
       if (assignment.value && changed) aiHome.reportVersion++;
       const entry = activeJob.value;
@@ -2982,6 +3002,7 @@ const workbenchApp = createApp({
         if (employee.value !== owner) return;
         displayStory(r,source,design,request,bot);
       } catch (e) {
+        bot.processState='error';
         bot.text = '读取失败：' + e.message;
       } finally { bot.loading = false; ztLoading.value = false; scrollDown(); }
     }
@@ -3041,6 +3062,7 @@ const workbenchApp = createApp({
         ztUrl.value = '';
       }
       jobId.value = null;
+      runningProcess.value = null;
       employee.value.state.awaitingResult = false;
       employee.value.state.personalRead = false;
       employee.value.progress = '待命';
@@ -3146,11 +3168,18 @@ const workbenchApp = createApp({
       owner.progress = '正在连接';
       let succeeded = false;
       let failed = false;
+      let queued = false;
       owner.state.messages ??= [];
       const history = owner.state.messages;
-      history.push(userBubble);
-      const bot = reactive({ role: 'bot', text: '', cards: [], steps: [], loading: true });
-      history.push(bot);
+      const bot = reactive({ role: 'bot', text: '', cards: [], steps: [], process: [], loading: true, startedAt:Date.now() });
+      if (owner.state.awaitingResult && payload.job_id && payload.card_action?.type === 'question') {
+        userBubble.followUpFor = bot.followUpFor = payload.job_id;
+      }
+      const following = () => {
+        const box=msgBox.value;
+        return employee.value===owner && box && box.scrollHeight-box.scrollTop-box.clientHeight<60;
+      };
+      history.push(userBubble, bot);
       if(employee.value===owner) scrollDown();
       try {
         const request=++issued;
@@ -3162,6 +3191,7 @@ const workbenchApp = createApp({
         observeMode(res.headers.get('X-AI-Default-Mode'),request);
         if (res.status === 401) logout();
         if (!res.ok) {
+          failed = true;
           const detail = await res.json().catch(() => ({}));
           throw new Error(typeof detail.detail === 'string' ? detail.detail : res.statusText);
         }
@@ -3176,6 +3206,10 @@ const workbenchApp = createApp({
             const ev = JSON.parse(line.slice(5));
             if (ev.type === 'job') owner.state.jobId = ev.job_id;
             else if (ev.type === 'done') succeeded = true;
+            else if (ev.type === 'process') {
+              window.JobProcess.update(bot,ev.event);
+              if(ev.event?.label)owner.progress = ev.event.label;
+            }
             else if (ev.type === 'step') {
               bot.steps.push(ev.label);
               owner.progress = ev.label;
@@ -3183,7 +3217,10 @@ const workbenchApp = createApp({
                 owner.state.waiting=ev.waiting;
                 owner.state.phaseStarted=Date.now();
               }
-              if (ev.queued) owner.state.awaitingResult = true;
+              if (ev.queued) {
+                queued = true;
+                owner.state.awaitingResult = true;
+              }
             }
             else if (ev.type === 'token') bot.text += ev.text;
             else if (ev.type === 'card') bot.cards.push(hydrateCard(ev.card));
@@ -3194,7 +3231,7 @@ const workbenchApp = createApp({
               else bot.cards.push(hydrateCard(ev.card));
             }
             else if (ev.type === 'error') { failed = true; bot.text += '\n[错误] ' + ev.message; }
-            scrollDown();
+            if (ev.type!=='heartbeat' && following()) scrollDown();
           }
         }
         if (!succeeded && !failed) bot.text += '\n连接中断，请从任务历史检查进度。';
@@ -3203,8 +3240,10 @@ const workbenchApp = createApp({
           : '\n[请求失败] ' + e.message; }
       finally {
         bot.loading = false;
+        bot.duration = Date.now()-bot.startedAt;
+        bot.processState = failed ? 'error' : !succeeded ? 'interrupted' : queued ? 'queued' : '';
         owner.state.chatting = owner.state.waiting = false;
-        owner.progress = owner.state.awaitingResult ? '排队中' : failed ? '执行失败，请查看原因' : succeeded ? '等待确认 / 已回复' : '请求中断，请检查任务';
+        owner.progress = queued ? '排队中' : failed ? '执行失败，请查看原因' : succeeded ? '等待确认 / 已回复' : '请求中断，请检查任务';
         if (user.value && employees.includes(owner) && owner.state.jobId) {
           await loadJobs();
           if (employee.value === owner) watchRunningJob(owner.state.jobId);
@@ -3221,7 +3260,7 @@ const workbenchApp = createApp({
         if (bot.cards.some(c=>c.type==='coverage' && !c._submitted)) {
           await nextTick();
           msgBox.value?.querySelector('.cr-review')?.scrollIntoView({block:'start'});
-        } else scrollDown();
+        } else if (following()) scrollDown();
       }
       return (succeeded && !failed) || canRetry.value;
     }
@@ -3619,7 +3658,7 @@ const workbenchApp = createApp({
       newCase, openCase, checkSimilar, onEditHierarchyChange, stepNo, moveStep, saveCase,
       triggerCaseUpload, onCaseFilesSelected, onEditorPaste, deleteAttachment, editorStep, uploadingCase,
       importOpen, importFile, confirmWrite, openImport, closeImport, finishImport, homeDesk,
-      messages, chatInput, chatSource, chatting, pendingFiles, uploadingChat, chatFileInput,
+      messages, runningProcess, chatInput, chatSource, chatting, pendingFiles, uploadingChat, chatFileInput,
       ztUrl, ztLoading, ztInput, integrations, reader, yuque, openYuque, syncYuque, saveYuque, canFill, missingYuque, readZentaoStory, confirmZentaoTasks, skipZentaoTasks,
       readSupplementLink, confirmMaterials, materialBlocker, showReviewFiles, srcIcon, okCount, taskBusy, fileGroups, openFile,
       pendingDownloads, hasPending, pickedFiles, selectedSize, reviewFiles, processingFiles,
@@ -3663,4 +3702,6 @@ workbenchApp.config.globalProperties.$enter = (event, action) => {
 workbenchApp.config.errorHandler = error => { window.reportVueError?.(error); console.error(error); };
 workbenchApp.directive('ghost',window.AssistMemory.ghost);
 workbenchApp.component('visual-reading',window.VisualReview);
+workbenchApp.component('ai-activity',window.AiActivity.Drawer);
+workbenchApp.component('ai-receipt',window.AiActivity.Receipt);
 workbenchApp.mount('#app');

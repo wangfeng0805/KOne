@@ -68,6 +68,9 @@ def test_pause_mid_call_and_resume_once(client, monkeypatch):
         assert started.wait(4)
         progress = client.get(url).json()
         assert "items" not in progress and progress["cursor"] == 1
+        active = progress["batch_current"]
+        assert any(e["kind"]=="model" and e["status"]=="running" for e in active)
+        assert "资料分段" in str(active) and "出票记录序号" not in str(active)
         run = {"run_id":progress["analysis"]["run_id"]}
         assert client.post(url,json=payload(card)).status_code == 409
         assert client.post(url.removesuffix("/analysis"),json=payload(card)).status_code == 409
@@ -81,10 +84,15 @@ def test_pause_mid_call_and_resume_once(client, monkeypatch):
     paused = wait_for(client,url,"paused")
     assert len(calls)==paused["cursor"]==2
     assert paused["analysis"]["input_tokens"]==50
+    assert paused["batch_process"][-1]["status"]=="ok"
+    assert "汇入覆盖矩阵" in str(paused["batch_process"])
     assert client.post(url,json=payload(card)).status_code==409
     assert client.post(url,json=payload(paused)).status_code==202
     assert client.post(url+"/pause",json=run).status_code==409
     done = wait_for(client,url,"completed")
+    # The timeline also includes optional vector searches, which do not count as extraction.
+    attempts = [e for e in done["batch_process"] if e["kind"]=="model" and e["label"]=="测试点提取"]
+    assert len({e["id"] for e in attempts}) == len(attempts) == 3
     stats = done["analysis"]
     assert done["cursor"]==stats["batches"]==stats["calls"]==len(set(calls))==len(calls)==4
     assert (stats["input_tokens"],stats["output_tokens"],stats["unknown_usage"])==(75,21,1)
@@ -106,6 +114,7 @@ def test_auto_failure_does_not_consume_segment(client,monkeypatch):
     assert client.post(url,json=payload(card)).status_code==202
     stopped = wait_for(client,url,"failed")
     assert stopped["cursor"]==1 and stopped["analysis"]["calls"]==2
+    assert stopped["batch_process"][-1]["status"]=="error"
     assert stopped["analysis"]["unknown_usage"]==1 and "private" not in str(stopped)
     assert client.post(url,json=payload(stopped)).status_code==202
     done = wait_for(client,url,"completed")

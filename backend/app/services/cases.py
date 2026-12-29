@@ -1,4 +1,5 @@
 """用例业务服务：增改、历史、索引同步、Qdrant 向量补算、双模式检索与相似用例。"""
+from contextlib import nullcontext
 from datetime import date, datetime, time, timedelta
 import logging
 from fastapi import HTTPException
@@ -6,6 +7,7 @@ import threading
 
 from sqlalchemy.orm import Session, undefer_group
 
+from ..ai_platform import gateway
 from ..ai_platform.model_mode import current_mode, use_mode
 from ..config import settings
 from ..db import SessionLocal
@@ -187,9 +189,10 @@ def update_case(db: Session, case: TestCase, data: dict, user: str, note: str = 
 
 def _background_embeddings(case_ids: list[int]) -> None:
     mode = current_mode()
+    actor = gateway.current_actor()
 
     def run():
-        with use_mode(mode):
+        with use_mode(mode), (gateway.track(actor) if actor else nullcontext()):
             embed_cases(case_ids)
 
     threading.Thread(target=run, daemon=True).start()

@@ -1,6 +1,8 @@
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from queue import Empty, Queue
 from time import monotonic
 
@@ -26,7 +28,7 @@ from ..db import SessionLocal, get_db
 from ..models import GenerationJob, DraftReceipt, RatingImage, User, TestCase
 from ..services import delivery_review, matrix, matrix_batches, refinement
 from ..schemas import ChatRequest
-from ..services import jobs, object_storage, regression_suggestions, yuque_agent
+from ..services import jobs, job_process, object_storage, regression_suggestions, yuque_agent
 from ..services.auth import current_user, require_qa
 from ..services.zentao import story_command_id
 from ..services.uploads import max_upload_mb, read_screenshot
@@ -76,6 +78,21 @@ def list_jobs(user: User = Depends(require_qa)):
         return [dict(summary(j, names), rating_images=images.get(j.id, [])) for j in rows]
 
 
+@router.get("/jobs/{job_id}/process")
+def running_process(job_id: str, response: Response, user: User = Depends(require_qa)):
+    response.headers["Cache-Control"] = "private, no-store"
+    with SessionLocal() as db:
+        # Polling must not deserialize a growing matrix or any conversation body.
+        job = db.query(GenerationJob.id, GenerationJob.owner, GenerationJob.status,
+                       GenerationJob.state["delivery_review"].label("review")).filter_by(
+                           id=job_id, owner=user.username).first()
+        if not job:
+            raise HTTPException(404, "任务不存在")
+        if job.review:
+            delivery_review.authorize_review(db, user, **job.review)
+        return dict(status=job.status, running_process=job_process.running(job))
+
+
 @router.get("/jobs/{job_id}")
 def get_job(job_id: str, user: User = Depends(require_qa)):
     with SessionLocal() as db:
@@ -111,6 +128,7 @@ def get_job(job_id: str, user: User = Depends(require_qa)):
                   if k in assignment} if assignment else None
         return dict(summary(job, names), rating_images=jobs.rating_images(db, [job.id]).get(job.id, []),
                     personal_read=bool(job.state.get("personal_story") and not jobs.card_of(job, "zentao_story")),
+                    running_process=job_process.running(job),
                     delegation=public, library_id=job.state.get("library_id"), project=job.state.get("project",""), messages=messages,
                     design_sources=job.state.get("design_sources", []))
 
@@ -470,7 +488,12 @@ def log_job_failure(job, reason, started, cause=""):
 def process(job_id, owner, queue, *, close_stream=True):
     emit = queue.put if queue is not None else lambda event: None
     started = monotonic()
-    with track(owner, job_id), SessionLocal() as db, job_retries(emit):
+    def retry(event):
+        job_process.retry(event)
+        emit(event)
+
+    with (track(owner, job_id), SessionLocal() as db, job_retries(retry),
+          job_process.capture(emit, owner, job_id)):
         try:
             jobs.execute(db, jobs.load(db, owner, job_id), emit)
         except Exception as exc:
@@ -506,7 +529,8 @@ def process(job_id, owner, queue, *, close_stream=True):
                              status="error", summary=type(exc).__name__)
             if job.state.get("delegation"):
                 job.state["delegation"]["reason"] = message
-            jobs.append(job, message)
+            jobs.append(job, message, process=job_process.finish(
+                "任务执行失败", "请核对错误提示、资料和模型设置后重试。", "error"))
             db.commit()
             emit({"type": "error", "message": message})
         finally:
@@ -552,26 +576,51 @@ def conversation(owner, body, live):
             yield {"type": "heartbeat"}
         yield {"type": "step", "waiting": False, "label": "已开始处理提问。"}
 
-    def chunks():
-        with use_mode(live.ai_mode), track(owner, body.job_id), SessionLocal() as db:
+    # The synchronous model call can block between two run_chat yields.
+    # Publish progress independently, only after acquiring the scheduler slot.
+    pending = Queue()
+    stopped = Event()
+
+    def produce():
+        with (use_mode(live.ai_mode), track(owner, body.job_id), SessionLocal() as db,
+              job_process.capture(pending.put)):
             actor = db.query(User).filter_by(username=owner).one()
             require_qa(actor, db)
             started = monotonic()
-            chunks = []
-            for event in run_chat(db, owner, body.message, body.session_id, body.library_id, body.module_id,
-                                  attachment_ids=body.attachment_ids, card_action=body.card_action):
-                if body.job_id and event["type"] == "token":
-                    chunks.append(event["text"])
-                yield event
-            if body.job_id:
-                tracing.activity("需求内追问", {"question":body.message, "response":"".join(chunks)}, started)
+            tokens = []
+            try:
+                for event in run_chat(db, owner, body.message, body.session_id, body.library_id, body.module_id,
+                                      attachment_ids=body.attachment_ids, card_action=body.card_action):
+                    if stopped.is_set():
+                        return
+                    if body.job_id and event["type"] == "token":
+                        tokens.append(event["text"])
+                    pending.put(event)
+                if body.job_id:
+                    tracing.activity("需求内追问", {"question":body.message, "response":"".join(tokens)}, started)
+            except Exception:
+                job_process.finish("问答未完成", "请检查请求和服务状态。", "error")
+                raise
+            job_process.finish("本轮问答结束")
 
-    context, stream = copy_context(), chunks()
-    try:
-        while (chunk := context.run(next, stream, None)) is not None:
-            yield chunk
-    finally:
-        context.run(stream.close)
+    # A detached question must not release its slot while its model is still
+    # running. Never use the job executor here: it can itself be waiting for us.
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="qa-question") as pool:
+        future = pool.submit(copy_context().run, produce)
+        future.add_done_callback(lambda _: pending.put(None))
+        try:
+            while True:
+                try:
+                    event = pending.get(timeout=5)
+                except Empty:
+                    yield {"type":"heartbeat"}
+                    continue
+                if event is None:
+                    future.result()
+                    break
+                yield event
+        finally:
+            stopped.set()
 
 
 @router.post("/chat/stream", dependencies=[Depends(yuque_agent.select_reader)])

@@ -7,6 +7,8 @@
 <title>KASI ONE · AI NATIVE WORKSPACE</title>
 <link rel="stylesheet" href="/static/vendor/index.css">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/job-process.css">
+<link rel="stylesheet" href="/static/ai-activity.css">
 <link rel="stylesheet" href="/static/bugs.css">
 <link rel="stylesheet" href="/static/enterprise.css">
 <link rel="stylesheet" href="/static/archive-knowledge.css">
@@ -52,6 +54,7 @@
       </button>
       <el-radio-group :model-value="uiStyle" @change="setUiStyle" size="small" aria-label="界面风格"><el-radio-button value="traditional">传统风格</el-radio-button><el-radio-button value="ai" class="ai-native-style-toggle"><span class="ai-native-style-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 20.2 7v10L12 21.5 3.8 17V7Z" fill="none" stroke="currentColor" stroke-width="1.4"/><ellipse cx="12" cy="12" rx="9.5" ry="3.6" transform="rotate(-35 12 12)" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".75"/><path d="m12 6 1.7 4.3L18 12l-4.3 1.7L12 18l-1.7-4.3L6 12l4.3-1.7Z" fill="currentColor"/><circle cx="19.6" cy="6.7" r="1.6" fill="currentColor"/></svg>AI Native 风格</span></el-radio-button></el-radio-group>
       <div class="topbar-help" role="group" aria-label="帮助与反馈">
+        <ai-activity :api="api" :key="user.username"></ai-activity>
         <button type="button" class="operation-guide-trigger" @click="guideOpen=true" aria-haspopup="dialog" aria-label="系统操作指引" title="系统操作指引">
           <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>
@@ -820,7 +823,7 @@
           <div class="conversation-view-actions">
           <el-button size="small" @click="chatExpanded=!chatExpanded" :aria-pressed="chatExpanded">{{chatExpanded?'退出全域 ↙':'全域对话 ⛶'}}</el-button>
           </div>
-          <div v-if="!chatting && inProgress(activeJob?.status)" class="steps" aria-live="polite">
+          <div v-if="!chatting && !runningProcess?.process.length && inProgress(activeJob?.status)" class="steps" aria-live="polite">
             {{activeJob.status==='queued' ? '排队中，接单后将自动继续…' : activeJob.status==='reviewing' ? '小卡正在自检用例草稿，完成后会自动显示结果…' : '任务处理中，完成后会自动显示结果…'}}
           </div>
           <div v-if="!messages.length" class="ai-tips">
@@ -837,7 +840,7 @@
                 {{ kindIcon(f.kind) }} {{ f.filename }}
               </span>
             </div>
-            <div v-if="m.steps && m.steps.length && m.loading" class="steps">{{ m.steps[m.steps.length-1] }}…</div>
+            <job-process v-if="m.role==='bot' && (m.process?.length || m.steps?.length || m.startedAt)" :message="m"></job-process>
             <div class="bubble" v-if="m.text && m.role==='user'">{{ m.text }}</div>
             <div class="bubble md" v-if="m.text && m.role!=='user'" v-html="renderMd(m.text)" @click="onMdClick"></div>
 
@@ -1210,7 +1213,8 @@
           <div v-if="canRetry && !draftCard?.recovery" class="msg bot generation-recovery">
             <el-button type="warning" :disabled="busy" @click="retryJob">重试</el-button>
           </div>
-          <div v-if="activeJob" :key="activeJob.id" class="job-rating" @paste.stop="pastePhoto"
+          <job-process v-if="!chatting && runningProcess?.process.length && inProgress(activeJob?.status)" :message="runningProcess"></job-process>
+          <div v-if="activeJob && !chatting && !ztLoading && !inProgress(activeJob.status)" :key="activeJob.id" class="job-rating" @paste.stop="pastePhoto"
                @dragover.stop.prevent @drop.stop.prevent="addPhotos($event.dataTransfer.files)" role="group" aria-label="对话结果评分">
             <strong>结果评分</strong>
             <div class="rating-stars">
@@ -1903,6 +1907,8 @@
 <script src="/static/prd-templates.js"></script>
 <script src="/static/prd-precheck.js"></script>
 <script src="/static/feature-specs.js"></script>
+<script src="/static/job-process.js"></script>
+<script src="/static/ai-activity.js"></script>
 <script src="/static/matrix.js"></script>
 <script src="/static/client-excel.js"></script>
 <script src="/static/step-files.js"></script>

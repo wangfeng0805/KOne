@@ -12,7 +12,7 @@ from ..ai_platform import tracing
 from ..db import SessionLocal, engine
 from ..domain.enums import JobStatus
 from ..models import GenerationJob
-from . import delegation, jobs, matrix
+from . import delegation, job_process, jobs, matrix
 from .audit import record
 
 log = logging.getLogger(__name__)
@@ -101,14 +101,18 @@ def start(db, owner, job_id, items, revision):
 
 
 def progress(db, owner, job_id):
+    def live(batch, status):
+        return dict(batch, queued=status == JobStatus.QUEUED,
+                    batch_current=job_process.running_for(owner, job_id))
+
     row = db.query(GenerationJob.status, GenerationJob.state["matrix_run"]).filter(
         GenerationJob.id == job_id, GenerationJob.owner == owner,
         GenerationJob.state["delivery_review"].as_string().is_(None)).first()
     if row and row[1]:
-        return dict(row[1], queued=True) if row.status == JobStatus.QUEUED else row[1]
+        return live(row[1], row.status)
     job = jobs.load(db, owner, job_id)
     if batch := job.state.get("matrix_run"):
-        return dict(batch, queued=True) if job.status == JobStatus.QUEUED else batch
+        return live(batch, job.status)
     card = jobs.card_of(job, "coverage")
     if not card:
         raise HTTPException(409, "当前任务没有测试范围")
@@ -153,6 +157,7 @@ def fail(owner, job_id, run_id, records=(), exc=None):
         card = jobs.card_of(job, "coverage")
         matrix.count_usage(card["analysis"], records)
         message = "本批分析失败，已保留此前进度。请检查模型和资料权限后重试。"
+        job_process.checkpoint(card, "本批分析未完成", message, "error")
         _checkpoint(job, card, "failed", message)
         tracing.snapshot(db, job, "分批分析中断", {"analysis":card["analysis"],
                          "error":tracing.error_info(exc) if exc else message}, kind="error", status="error")
@@ -162,6 +167,11 @@ def fail(owner, job_id, run_id, records=(), exc=None):
 
 def advance(owner, job_id, run_id):
     """Compute without a write lock, then merge with any concurrent pause request."""
+    with job_process.capture(lambda _: None, owner, job_id):
+        return _advance(owner, job_id, run_id)
+
+
+def _advance(owner, job_id, run_id):
     records = []
     try:
         with track(owner, job_id) as records, SessionLocal() as db:
@@ -173,7 +183,8 @@ def advance(owner, job_id, run_id):
             if card["analysis"]["status"] == "running":
                 delegation.check_access(db, job)
                 jobs.verify_files(db, owner, job.state["attachment_ids"])
-                matrix.extend(db, job, card, jobs.build_coverage, automatic=True)
+                with job_process.operation("自动分批提取测试点"):
+                    matrix.extend(db, job, card, jobs.build_coverage, automatic=True)
                 if card["cursor"] <= cursor:
                     raise ValueError("Coverage cursor did not advance")
             # This session never writes the job. Its snapshot may predate a pause.
@@ -185,6 +196,9 @@ def advance(owner, job_id, run_id):
             if saved["revision"] != revision or saved["cursor"] != cursor:
                 return False
             paused = saved["analysis"]["status"] == "pausing"
+            if card["cursor"] > cursor:
+                job_process.checkpoint(card, "本批提取完成",
+                                       f"资料已处理 {card['cursor']} / {card['total_parts']} 段。")
             saved.update(card, revision=revision + 1)
             done = saved["cursor"] >= saved["total_parts"]
             status = "completed" if done else "paused" if paused else "running"

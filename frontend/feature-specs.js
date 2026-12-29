@@ -784,6 +784,7 @@ window.FeatureWorkspace = {
         <el-button type="primary" :loading="synLoading" @click="runSynthesize">开始合成初稿</el-button>
         <template v-if="synResult">
           <el-alert v-for="(w, i) in synResult.warnings" :key="i" type="warning" :title="w" :closable="false" style="margin-top:8px"/>
+          <ai-receipt :result="synResult"></ai-receipt>
           <pre class="fw-syn-out">{{ synResult.draft_prd }}</pre>
         </template>
         <template #footer v-if="synResult">

@@ -137,10 +137,26 @@ const root = path.resolve(__dirname, '../../frontend');
     await page.getByText('核销回答',{exact:true}).waitFor();
     await home();
     await progress.locator('button').filter({hasText:'测试助手3'}).click();
-    await page.evaluate(()=>{window.questions[1].finish('联票回答');window.questions[0].finish('退款回答')});
+    // 两个助手交错收到同名步骤，独立记录完成状态和内容。
+    await page.evaluate(()=>{
+      const progress=(label,status)=>({type:'process',event:{id:'same-id',kind:'step',label,status}});
+      window.questions[1].send(progress('核对联票规则','running'));
+      window.questions[0].send(progress('核对退款规则','ok'));
+      window.questions[1].send(progress('核对联票规则','ok'));
+      window.questions[1].finish('联票回答');
+      window.questions[0].finish('退款回答');
+    });
+    const timeline=page.locator('.ai-msgs .jp-timeline');
+    const verify=async label=>{
+      await timeline.getByText('已结束',{exact:true}).waitFor();
+      await timeline.getByRole('button').click();
+      assert.deepEqual(await timeline.locator('.jp-label').allTextContents(),[label]);
+    };
     await page.getByText('联票回答',{exact:true}).waitFor();
+    await verify('核对联票规则');
     await page.locator('.employee-select').nth(1).click();
     await page.getByText('退款回答',{exact:true}).waitFor();
+    await verify('核对退款规则');
     await page.locator('.employee-select').first().click();
     assert.equal(await chat.inputValue(),'未发送的原始草稿');
     assert.deepEqual(errors,[]);

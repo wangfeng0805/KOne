@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .api import archive, case_reviews, deletions, features, platform, enterprise, bugs, operations, knowledge, auth, cases, catalog, chat, test_plans, zentao
 from .api import story_impact, collaboration, workspace_assistant, home_documents, home_shelf, delivery, delivery_delegate, export_templates, delegation, support, guide, traces, runtime_logs, memory
-from .ai_platform import dispatch, model_settings, tracing, gateway
+from .ai_platform import activity, dispatch, model_settings, tracing, gateway
 from .api.model_settings import router as model_router
 from .ai_platform.model_mode import MODES, use_mode
 from .api import reading
@@ -95,7 +95,7 @@ async def collect_model_calls(request: HTTPConnection):
         return
     # Uploads and searches may call models without an explicit job trace.
     # Nested track() scopes own their own records and are never counted twice.
-    with gateway.collect() as records:
+    with gateway.collect(request_state=request.state) as records:
         try:
             yield
         finally:
@@ -145,6 +145,11 @@ async def no_stale_frontend(request, call_next):
     p = request.scope["path"]
     if p.startswith("/api/"):
         resp.headers["X-AI-Default-Mode"] = model_settings.snapshot().mode
+        if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("application/json"):
+            summary = activity.receipt(request.state)
+            if summary:
+                resp.headers["X-AI-Activity"] = summary
+                resp.headers["Cache-Control"] = "private, no-store"
     if p == "/" or (p.startswith("/static/") and not p.startswith("/static/vendor/")):
         resp.headers.setdefault("Cache-Control", "no-cache, must-revalidate")
     return resp
@@ -183,7 +188,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 @app.get("/")
 def home():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
-    for name in ("workspace-assistant.js", "assist-memory.js", "assist-memory.css", "next-work.css", "simple-workspace.js", "simple-workspace.css",
+    for name in ("ai-activity.js", "ai-activity.css", "job-process.js", "job-process.css", "workspace-assistant.js", "assist-memory.js", "assist-memory.css", "next-work.css", "simple-workspace.js", "simple-workspace.css",
                  "delivery-patrol.js", "delivery-patrol.css", "delivery-overview.js", "delivery-overview.css",
                  "home-desk.css", "home-desk.js", "smart-import.css", "smart-import.js",
                  "delivery-execution.css", "delivery-execution.js", "delivery-trace.js", "delivery-trace.css",

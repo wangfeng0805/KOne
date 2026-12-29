@@ -20,7 +20,7 @@ from ..domain.text_rules import (
     split_lines as _lines,
 )
 from ..models import Attachment
-from . import advice, decision_scope, design_assist, llm
+from . import advice, decision_scope, design_assist, job_process, llm
 from . import cases as cases  # retained for coverage search integrations
 
 log = logging.getLogger(__name__)
@@ -220,6 +220,7 @@ def build_coverage(db: Session, user, library_id, attachment_ids, confirmed_meta
     extracted = _model_points(docs, scopes, design_references, exclusions, stop_on_error)
     extracted = [row for row in extracted if not decision_scope.excluded(row[1], ignored)]
     if extracted:
+        job_process.mark("核对模型候选", f"{len(extracted)} 项通过原文引用、数值和忽略范围检查。")
         budget = max(1, _SOURCE_BUDGET // len(docs))
         for title, body in docs.values():
             if len(body) > budget:
@@ -229,6 +230,7 @@ def build_coverage(db: Session, user, library_id, attachment_ids, confirmed_meta
                 rows.append((_dimension(scope), scope, "确认范围", False))
         rows.extend(extracted)
     else:
+        job_process.mark("使用原文规则", "本批没有可用的模型候选，依据资料和已确认范围提取。")
         rows.extend(_fallback(docs, scopes))
     rows = [row for row in rows if not decision_scope.excluded(row[1], ignored)]
     rows.extend(row for row in _risk_questions(rows) if not decision_scope.excluded(row[1], ignored))
@@ -251,6 +253,11 @@ def build_coverage(db: Session, user, library_id, attachment_ids, confirmed_meta
                "source": source, "unclear": unclear, **(details[0] if details else {})}
         match_point(db, library_id, row, confirmed, database=database)
         result.append(row)
+    if database:
+        linked = sum(bool(row.get("candidates")) for row in result)
+        job_process.mark("核对历史用例", f"本批 {linked} 个测试点有历史候选，待澄清项不参与匹配。")
+    else:
+        job_process.mark("跳过历史用例匹配", "本次未授权使用历史用例库。")
     return result
 
 

@@ -12,7 +12,7 @@ from ..agent.tools import TurnContext, ask_user_decision
 from ..domain.cards import card_of
 from ..domain.enums import JobStatus, MatrixAction, RUNNING_JOB_STATUSES
 from ..models import Attachment, GenerationJob, RatingImage, User
-from . import advice, bugs, cases, decision_scope, design_assist, matrix, scope
+from . import advice, bugs, cases, decision_scope, design_assist, job_process, matrix, scope
 from . import delegation as delegated_work
 from . import review_files, zentao
 from .coverage import build_coverage, coverage_prompt
@@ -121,10 +121,13 @@ def save(job):
     flag_modified(job, "state")
 
 
-def append(job, text, cards=(), role="bot"):
+def append(job, text, cards=(), role="bot", *, process=None):
     for card in cards:
         card["job_id"] = job.id
-    job.state.setdefault("messages", []).append({"role": role, "text": text, "cards": list(cards), "files": [], "steps": []})
+    message = {"role": role, "text": text, "cards": list(cards), "files": [], "steps": []}
+    if process:
+        message["process"] = process
+    job.state.setdefault("messages", []).append(message)
     save(job)
 
 
@@ -342,6 +345,7 @@ def decision(db, job, emit, files):
     if sources and "design_references" not in state:
         emit({"type": "step", "label": "匹配辅助设计资料（模拟）"})
         state["design_references"] = design_assist.retrieve(sources, job.title, state["message"], files)
+        job_process.mark("匹配辅助设计资料（模拟）", f"已选择 {len(sources)} 类模拟来源。")
         # Pin the same references for retries, matrix expansion and every generation batch.
         save(job)
         db.commit()
@@ -395,6 +399,10 @@ def _review(db, job, emit, points, drafts):
     result["duplicates_removed"] = removed
     result["groups"] = groups(result["issues"])
     delegated_work.check_access(db, job)
+    job_process.mark("核对草稿与测试范围",
+                     f"检查 {result['checked']} 条，修正 {result['fixed']} 条，提示 {len(result['issues'])} 项。"
+                     + ("模型自检未完成，请人工复核。" if result["status"] == "unavailable" else ""),
+                     warning=result["status"] in ("attention","unavailable"))
     result["acknowledged"] = False
     if result["status"] == "attention":
         job.state["delegation"]["reason"] = f"自检发现 {len(result['groups'])} 组问题，共 {len(result['issues'])} 条提示，请核对后审核草稿。"
@@ -414,11 +422,13 @@ def generate(db, job, emit, *, retry_missing=True):
     drafts = state.setdefault("generated", [])
     covered = {pid for draft in drafts for pid in draft["point_ids"]}
     pending = [p for p in requested if p["id"] not in covered]
+    job_process.mark("核对生成范围", f"需生成 {len(requested)} 项，尚待处理 {len(pending)} 项。")
     for start in range(0, len(pending), 6):
         if state.get("delegation"):
             delegated_work.check_access(db, job)
         batch = pending[start:start+6]
         emit({"type": "step", "label": f"生成测试点 {start+1}–{start+len(batch)} / {len(pending)}"})
+        job_process.mark("分批处理测试点", f"第 {start+1}–{start+len(batch)} 项，共 {len(pending)} 项。")
         enriched = matrix.attach_context(db,job,batch)
         prompt = state["message"] + "\n" + coverage_prompt(enriched)
         prompt += "\n业务规则以确认结果及来源为准。未确认预期不要编造，禁止为范围外的测试点生成用例。"
@@ -473,6 +483,7 @@ def generate(db, job, emit, *, retry_missing=True):
     missing = [p["id"] for p in pending if p["id"] not in covered]
     if missing and state.get("delegation") and retry_missing:
         emit({"type": "step", "label": f"小卡正在补齐 {len(missing)} 个遗漏的测试点"})
+        job_process.mark("补齐遗漏测试点", f"还剩 {len(missing)} 项，自动重试。")
         tracing.warning("自动重试遗漏测试点", points=missing)
         return generate(db, job, emit, retry_missing=False)
     if missing:
@@ -513,19 +524,24 @@ def record_generation(db, job, points, drafts):
 def _step(db, job, emit):
     state = job.state
     files = verify_files(db, job.owner, state["attachment_ids"])
+    job_process.mark("核对资料", "已核对本轮评审权限，使用本轮锁定资料。" if state.get("delivery_review")
+                     else f"本次关联 {len(files)} 份资料，已核对归属。")
     if state.get("decision_rules"):
         matrix.evidence(db, job, state["decision_rules"])
     if state["stage"] == "analyze":
         tracing.snapshot(db, job, "本次分析输入", {"attachments":tracing.inputs(files),
                          "note":state.get("message")}, summary=f"共 {len(files)} 份资料")
-        status, text, cards = decision(db, job, emit, files)
+        with job_process.operation("分析需求与待确认问题"):
+            status, text, cards = decision(db, job, emit, files)
     elif state["stage"] == "confirm_generation" and decision_scope.all_ignored(
             card_of(job, "decision_card") or {}, state["confirmed"]):
+        job_process.mark("跳过测试点提取", "本次已忽略全部测试范围。")
         status, text, cards = "completed", "本次已忽略全部测试范围，未生成测试点或用例。", []
     elif state["stage"] == "confirm_generation":
         label = "提取测试点并匹配历史用例" if matrix.source_allowed(job, "database") else "提取测试点"
         emit({"type": "step", "label": label})
-        card = matrix.draft_card(db, job, build_coverage)
+        with job_process.operation(label):
+            card = matrix.draft_card(db, job, build_coverage)
         if state.get("delegation"):
             # Each pass must consume at least one of the original document windows.
             for _ in range(card["cursor"], card["total_parts"]):
@@ -540,7 +556,8 @@ def _step(db, job, emit):
         cards = [card]
         status, text = "coverage", "请核对规则依据和候选差异，再确认复用或生成范围。"
     else:
-        status, text, cards = generate(db, job, emit)
+        with job_process.operation("处理用例草稿"):
+            status, text, cards = generate(db, job, emit)
     return status, text, cards
 
 
@@ -573,7 +590,8 @@ def execute(db, job, emit):
                 reopen_decision(job, decision)
                 text = "查证时使用的规则已变化，请重新确认相关问题。"
                 assigned["reason"] = text
-                append(job, text, [decision])
+                append(job, text, [decision], process=job_process.finish(
+                    "查证依据已变化", "请重新确认相关问题。", "warning"))
                 db.commit()
                 emit({"type": "token", "text": text})
                 emit({"type": "card", "card": decision})
@@ -591,7 +609,8 @@ def execute(db, job, emit):
             if "重新匹配" not in text:
                 text += "。请重新匹配后核对测试范围。"
             job.state["delegation"]["reason"] = text
-            append(job, text)
+            append(job, text, process=job_process.finish(
+                "引用依据已变化", "请重新匹配后核对测试范围。", "warning"))
             db.commit()
             emit({"type": "token", "text": text})
             emit({"type": "matrix_reopened", "card": matrix.display(db, job, card)})
@@ -600,7 +619,9 @@ def execute(db, job, emit):
         action = None
         if assigned and status in ("decision", "coverage"):
             delegated_work.check_access(db, job)
-            action, reason = delegated_work.next_action(db, job, cards[0], verify_access=delegated_work.check_access)
+            with job_process.operation("核对自动处理条件") as progress:
+                action, reason = delegated_work.next_action(db, job, cards[0], verify_access=delegated_work.check_access)
+                progress["detail"] = "可继续下一阶段。" if action else "需要人工核对，请查看下方提示。"
             delegated_work.check_access(db, job)
             if reason:
                 assigned["reason"] = reason
@@ -614,7 +635,7 @@ def execute(db, job, emit):
         stage_name = {"analyze":"需求分析与澄清", "confirm_generation":"测试点与覆盖矩阵",
                       "confirm_coverage":"用例草稿与自检"}.get(job.state.get("stage"), "阶段结果")
         tracing.snapshot(db, job, stage_name, result, start=started, summary=text)
-        append(job, text, cards)
+        append(job, text, cards, process=job_process.job_result(status, cards))
         if action:
             # Commit the submitted card and the next running stage together.
             # Never publish an editable intermediate card or a transient todo.

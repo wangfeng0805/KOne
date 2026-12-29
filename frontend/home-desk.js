@@ -224,6 +224,7 @@ window.HomeDesk = (() => {
         <article v-for="(turn,i) in h.turns" :key="i" :class="['hc-turn',turn.role]">
           <strong>{{turn.role==='user'?'你':turn.label||'产品数字员工'}}</strong>
           <p>{{turn.text}}</p><small v-for="s in turn.sources" :key="s.id">{{s.title}} </small>
+          <ai-receipt :result="turn.receipt"></ai-receipt>
           <desk-result v-if="turn.result" :desk="desk" :result="turn.result"/>
           <span v-if="turn.archived" class="muted">历史摘要 · 如需继续分析，请重新上传原文件。</span>
           <button v-if="turn.imported && canQa" class="hc-link" @click="$emit('cases')">查看用例库 →</button>
@@ -236,6 +237,7 @@ window.HomeDesk = (() => {
           </div>
           <p v-if="doc.intent" class="hc-intent">{{doc.intent}}</p>
           <p>{{result.summary}}</p>
+          <ai-receipt :result="result"></ai-receipt>
           <div v-for="s in result.sections" :key="s.title" class="hc-section">
             <b>{{s.title}}</b><ul><li v-for="(item,i) in s.items" :key="i">{{item}}</li></ul>
           </div>
