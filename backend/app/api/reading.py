@@ -1,19 +1,26 @@
 """Review only the original document's authorised, currently attached evidence."""
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 from ..db import get_db
 from ..models import ArchiveDocument, FeatureSpec, User
-from ..services import archive_knowledge, design_graph, document_flow, feature_prd, visual_review as vr
+from ..services import archive_knowledge, design_graph, document_flow, feature_prd, product_citations, visual_review as vr
 from ..services.audit import record
-from ..services.auth import require_qa
+from ..services.auth import current_user, require_qa
 from .features import document_user, author_only
 
 router = APIRouter(prefix="/api/enterprise", tags=["图文与影响"])
+
+
+@router.get("/product-citations/{passage_id}")
+def product_citation(passage_id: str, response: Response, learn: bool = False,
+                     db: Session = Depends(get_db), user: User = Depends(current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return product_citations.read(db, user, passage_id, learn)
 
 
 class Node(BaseModel):

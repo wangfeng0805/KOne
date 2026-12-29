@@ -18,11 +18,17 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..domain.product_catalog import search_terms_for_product
+from ..ai_platform.registry import JOBS
+from ..domain.product_catalog import (
+    PRODUCT_FULL_LABEL, STANDARD_PRODUCTS, exact_product_aliases, search_terms_for_product,
+)
 from ..models import (
+    ArchiveDocument,
     EnterpriseChange as Change,
     EnterprisePassage as Passage,
     EnterpriseSource as Source,
+    FeatureSpec,
+    Profile,
     Space,
     User,
 )
@@ -31,6 +37,10 @@ from .audit import record
 from .search_index import tokenize
 
 log = logging.getLogger(__name__)
+
+_LEARNING_PRODUCTS = frozenset(
+    label for name in STANDARD_PRODUCTS for label in (*exact_product_aliases(name), PRODUCT_FULL_LABEL[name])
+)
 
 
 def canonical_url(value: str) -> str:
@@ -302,8 +312,20 @@ _lock = threading.RLock()
 _cache: OrderedDict[tuple, _Catalog] = OrderedDict()
 
 
-def _scope(library_id, project, product, version, for_model, *, module="", space_id="", domain="", knowledge_type=""):
+def _scope(library_id, project, product, version, for_model, *, module="", space_id="", domain="",
+           knowledge_type="", standard_only=False):
     scope = [Source.status == "active"]
+    if standard_only:
+        # 部分历史入库记录没有保留项目名。核对主字典，并排除从客户项目发布的文档及 PRD。
+        scope.extend([Source.project == "", Source.product.in_(_LEARNING_PRODUCTS),
+                      Source.knowledge_type != "已上线规则"])
+        for origin in (ArchiveDocument, FeatureSpec):
+            # 排除列表包含当前账号不可见的项目，仅用于否决，绝不返回其内容。
+            cols = origin.__table__.c
+            scope.append(Source.id.not_in(select(cols.promoted_source_id).where(
+                cols.promoted_source_id.is_not(None), cols.project != "",
+            )))
+        space_id = space_id or "*"
     if space_id:
         # Product Q&A may span all registered spaces. Both grants are still mandatory.
         space = Source.space_id.in_(select(Space.id)) if space_id == "*" else Source.space_id == space_id
@@ -433,7 +455,19 @@ def _passages(db: Session, ids: list[str], scope: list | tuple) -> list[dict]:
     return [by_id[i] for i in ids if i in by_id]
 
 
-def _known_user(db: Session, username: str) -> bool:
+def can_learn(db: Session, user: User | None) -> bool:
+    """学习入口要求真实的在用岗位，不能把旧账号默认的 QA 身份当作授权。"""
+    if user is None:
+        return False
+    if user.role == "admin":
+        return True
+    profile = db.get(Profile, user.id, populate_existing=True)
+    return bool(profile and isinstance(profile.jobs, list) and any(job in JOBS for job in profile.jobs))
+
+
+def _known_user(db: Session, username: str, *, standard_only=False) -> bool:
+    if standard_only:
+        return bool(username) and can_learn(db, db.query(User).filter_by(username=username).populate_existing().first())
     return bool(username and db.query(User.id).filter_by(username=username).first())
 
 
@@ -447,14 +481,25 @@ def resolve(
     product: str = "",
     module: str = "",
     version: str = "",
-    space_id: str = "", domain: str = "", knowledge_type: str = "",
+    space_id: str = "", domain: str = "", knowledge_type: str = "", standard_only: bool = False,
 ) -> list[dict]:
     """Recheck current team/AI grants and exact revision before sending selected evidence."""
-    if not ids or not _known_user(db, username):
+    if not ids or not _known_user(db, username, standard_only=standard_only):
         return []
     keys = list(dict.fromkeys(i for i in ids if isinstance(i, str) and len(i) <= 80))
-    scope = _scope(library_id, project, product, version, True, module=module, space_id=space_id, domain=domain, knowledge_type=knowledge_type)
-    return [item for i in range(0, len(keys), 200) for item in _passages(db, keys[i : i + 200], scope)]
+    scope = _scope(library_id, project, product, version, True, module=module, space_id=space_id,
+                   domain=domain, knowledge_type=knowledge_type, standard_only=standard_only)
+    items = [item for i in range(0, len(keys), 200) for item in _passages(db, keys[i : i + 200], scope)]
+    if space_id or standard_only:
+        for item in items:
+            # 旧版离线归档以语雀形式的占位地址作为内部唯一键，不能把它当成源站链接。
+            try:
+                link = canonical_url(item["url"])
+            except ValueError:
+                link = ""
+            item["reference_url"] = item["url"] = "" if is_local_snapshot_url(link) else link
+            item["local_url"] = f"/api/enterprise/product-citations/{item['id']}" + ("?learn=true" if standard_only else "")
+    return items
 
 
 def retrieve(
@@ -467,16 +512,17 @@ def retrieve(
     product: str = "",
     module: str = "",
     version: str = "",
-    space_id: str = "", domain: str = "", knowledge_type: str = "",
+    space_id: str = "", domain: str = "", knowledge_type: str = "", standard_only: bool = False,
     limit: int = 4,
     for_model: bool = True,
 ) -> list[dict]:
     """Retrieve from an authorized product corpus. Model consumers default to AI-approved only."""
     query = (query or "").strip()[:2000]
-    if not query or limit < 1 or not _known_user(db, username):
+    if not query or limit < 1 or not _known_user(db, username, standard_only=standard_only):
         return []
     limit = min(50, limit)
-    scope = _scope(library_id, project, product, version, for_model, module=module, space_id=space_id, domain=domain, knowledge_type=knowledge_type)
+    scope = _scope(library_id, project, product, version, for_model, module=module, space_id=space_id,
+                   domain=domain, knowledge_type=knowledge_type, standard_only=standard_only)
     return ranked_passages(db, scope, query, limit)
 
 

@@ -1,4 +1,12 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+import asyncio
+import json
+import logging
+from threading import Event
+from time import monotonic
+
+import anyio
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -6,11 +14,11 @@ from sqlalchemy.orm import Session
 
 from ..ai_platform import activity, pool, product, registry, scheduling, work_report, workforce
 from ..ai_platform.records import Profile, Space, Run, RequirementLink, Feedback
-from ..db import get_db
+from ..db import SessionLocal, get_db
 from ..models import User
 from ..services.auth import current_user, require_admin, require_qa
 from ..services.audit import record
-from ..services.enterprise import Source
+from ..services.enterprise import Source, can_learn
 from .enterprise import Label
 
 router = APIRouter(prefix="/api/platform", tags=["AnTank AI"])
@@ -92,16 +100,99 @@ def assign(body: Assignment, user: User=Depends(require_admin), db: Session=Depe
     return {"jobs":jobs}
 
 
-@router.post("/product")
-def answer(body: Question, user: User=Depends(current_user), db: Session=Depends(get_db)):
+def _check_product_access(body, user, db, standard_only):
+    if standard_only:
+        if not can_learn(db, user):
+            raise HTTPException(403, "需要授权岗位才能访问标准产品知识")
+        if body.space_id != "*" or any(body.model_dump(exclude={"space_id", "question", "conversation"}).values()):
+            raise HTTPException(422, "标准产品学习仅查询公开给员工的产品资料，不支持指定空间或筛选条件")
+        return
     if registry.visible(db, user).get("product", {}).get("planned", True):
         raise HTTPException(403,"未开放产品知识助手")
     if body.space_id != "*" and not db.get(Space,body.space_id):
         raise HTTPException(404,"知识空间不存在")
-    result = product.ask(db, user, **body.model_dump())
-    work_report.record_work(db, user.username, **{result["mode"]: 1})
-    db.commit()
+
+
+def _product_answer(body, user, db, standard_only, progress=None):
+    result = product.ask(db, user, **body.model_dump(), standard_only=standard_only, progress=progress)
+    if not standard_only:
+        work_report.record_work(db, user.username, **{result["mode"]: 1})
+        db.commit()
     return result
+
+
+async def _product_events(body, uid, bind, state, standard_only):
+    # 同步检索和模型调用在同一工作线程完成。仅发送预定义的步骤和耗时，
+    # 等资料版本、授权和引用再次核实后，才会一次性发出答案与原文。
+    started = monotonic()
+    loop = asyncio.get_running_loop()
+    queue = asyncio.Queue()
+    stopped = Event()
+
+    def step(stage, label):
+        if stopped.is_set():
+            raise asyncio.CancelledError
+        loop.call_soon_threadsafe(queue.put_nowait, {
+            "type": "step", "stage": stage, "label": label,
+            "elapsed_ms": int((monotonic() - started) * 1000),
+        })
+
+    def produce():
+        try:
+            with SessionLocal(bind=bind) as db:
+                user = db.get(User, uid)
+                if not user or user.username != state.metrics_actor:
+                    raise HTTPException(401, "请重新登录")
+                _check_product_access(body, user, db, standard_only)
+                result = _product_answer(body, user, db, standard_only, step)
+            step("complete", {"model": "回答已生成", "extract": "已整理原文供核对", "empty": "检索已完成"}[result["mode"]])
+            event = {"type": "done", "result": result, "receipt": activity.receipt(state)}
+        except asyncio.CancelledError:
+            if stopped.is_set():
+                return
+            event = {"type": "error", "status": 503, "message": "问答已中断，请重试。"}
+        except HTTPException as exc:
+            event = {"type": "error", "status": exc.status_code, "message": exc.detail}
+        except Exception as exc:
+            logging.getLogger(__name__).warning("产品知识问答未完成 (%s)", type(exc).__name__)
+            event = {"type": "error", "status": 500, "message": "产品知识问答暂时不可用，请稍后重试。"}
+        loop.call_soon_threadsafe(queue.put_nowait, event)
+
+    # to_thread 继承本次请求的模型模式和用量统计上下文，连接中断后也要释放会话。
+    worker = asyncio.create_task(asyncio.to_thread(produce))
+    try:
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=10)
+            except asyncio.TimeoutError:
+                event = {"type": "heartbeat"}
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            if event["type"] in ("done", "error"):
+                return
+    finally:
+        stopped.set()
+        with anyio.CancelScope(shield=True):
+            await worker
+
+
+def _respond_product(request, body, user, db, *, standard_only):
+    _check_product_access(body, user, db, standard_only)
+    if "text/event-stream" not in request.headers.get("accept", ""):
+        return _product_answer(body, user, db, standard_only)
+    events = _product_events(body, user.id, db.get_bind(), request.state, standard_only)
+    db.close()  # 等待模型期间不占用鉴权连接。
+    return StreamingResponse(events, media_type="text/event-stream",
+                             headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"})
+
+
+@router.post("/product")
+def answer(request: Request, body: Question, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return _respond_product(request, body, user, db, standard_only=False)
+
+
+@router.post("/product/learn")
+def learn(request: Request, body: Question, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return _respond_product(request, body, user, db, standard_only=True)
 
 
 @router.get("/scheduler")
