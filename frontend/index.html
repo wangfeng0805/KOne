@@ -109,7 +109,7 @@
       <el-alert v-if="aiHome.error && !aiHome.optionsOpen" :title="aiHome.error" type="error"/>
       <p v-if="!aiCapabilities.length && !desk.actions.length">当前角色尚无已开放的对话能力，请联系管理员。</p>
       <div class="ai-native-shortcuts"><el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button><el-button @click="navigate('links')">需求池</el-button><el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button><el-button @click="navigate('knowledge')">知识库</el-button></div>
-      <work-report :simple="true" :active-job-id="jobId" @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" :patrol-only="!aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
+      <work-report :simple="true" :active-job-id="jobId" @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" :patrol-only="!aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="employeeLocked" :version="aiHome.reportVersion" :personal-version="aiHome.personalVersion" :live-tasks="liveTasks" @assistant="openAssistant" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </main>
     <el-dialog v-model="aiHome.optionsOpen" class="assign-story" width="min(94vw,580px)" append-to-body
       :title="aiHome.step==='assign'?'确认委派给小卡':aiHome.step==='bug'?'确认缺陷来源':'这次测试由谁来做？'"
@@ -117,7 +117,7 @@
       <div class="assign-goal">{{aiHome.pendingText}}</div>
       <template v-if="aiHome.step==='choose'">
         <p>已识别到你具有测试身份。你想自己测试，还是交给测试数字员工小卡？</p>
-        <div class="assign-path"><strong>自己测试</strong><span>进入测试工作台，先读取禅道需求，再由你确认资料和测试范围。</span></div>
+        <div class="assign-path"><strong>自己测试</strong><span>后台读取禅道需求，繁忙时自动排队。读完由你确认资料和测试范围。</span></div>
         <div class="assign-path"><strong>交给小卡</strong><span>小卡会根据资料分析需求、生成并自检草稿。需要你决策或审核时，任务会出现在「我的待办」。</span></div>
       </template>
       <template v-else-if="aiHome.step==='assign'">
@@ -136,7 +136,7 @@
             </select>
           </label>
         </div>
-        <small>{{aiHome.workerId?'指定员工忙碌时，任务会排队等候。':'优先分给空闲的常驻员工，额度允许时自动启用临时员工。'}}系统先按账号公平分配，再按优先级接单。续办任务优先（P0），等待过久会自动提升优先级。</small>
+        <small>{{aiHome.workerId?'指定员工忙碌时，任务会排队等候。':'优先分给空闲的常驻员工，额度允许时自动启用临时员工，全部忙碌时自动排队。'}}系统先按账号公平分配，再按优先级接单。续办任务优先（P0），等待过久会自动提升优先级。</small>
         <p>小卡将读取禅道需求正文及关联文档。请选择本次任务可使用的其他资料。</p>
         <label class="assign-source">
           <input type="checkbox" v-model="aiHome.includeTasks" :disabled="aiHome.busy">
@@ -160,15 +160,15 @@
           <el-button type="primary" :loading="aiHome.busy" @click="delegateStory()">确认委派</el-button>
         </div>
         <div class="assign-actions" v-else>
-          <el-button text @click="aiHome.optionsOpen=false">返回修改</el-button>
-          <el-button @click="selfTest" :disabled="busy" :type="aiHome.step==='bug'?'primary':'default'">{{aiHome.step==='bug'?'核对缺陷':'自己测试'}}</el-button>
-          <el-button type="primary" v-if="aiHome.step==='choose'" @click="chooseWorker">交给数字员工</el-button>
+          <el-button text :disabled="aiHome.busy" @click="aiHome.optionsOpen=false">返回修改</el-button>
+          <el-button @click="selfTest" :loading="aiHome.busy" :disabled="aiHome.step==='bug' && employeeLocked" :type="aiHome.step==='bug'?'primary':'default'">{{aiHome.step==='bug'?'核对缺陷':'自己测试'}}</el-button>
+          <el-button type="primary" v-if="aiHome.step==='choose'" :disabled="aiHome.busy" @click="chooseWorker">交给数字员工</el-button>
         </div>
       </template>
     </el-dialog>
     <agent-hub :active-page="area==='work' && inHub && uiStyle==='traditional'" :patrol="patrolItems" @patrol="openPatrol" :jobs="jobs" :labels="statusLabels" :busy="busy" @refresh="loadJobs" @resume="goJob" ref="hub" v-show="area==='work' && inHub && uiStyle==='traditional'" v-if="user.agents" :key="user.id" :api="api" :user="user"
       @workspace="enterQA" @navigate="navigate" v-slot="{inRole}">
-      <work-report @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" v-if="uiStyle==='traditional' && area==='work' && inHub" :patrol-only="inRole || !aiCapabilities.length" :api="api" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
+      <work-report @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" v-if="uiStyle==='traditional' && area==='work' && inHub" :patrol-only="inRole || !aiCapabilities.length" :api="api" :busy="employeeLocked" :version="aiHome.reportVersion" :personal-version="aiHome.personalVersion" :live-tasks="liveTasks" @assistant="openAssistant" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </agent-hub>
     <platform-panel ref="control" v-if="user.agents && area==='manage'" :api="api" :user="user" :key="'manage'+user.id" @logs="openLogs">
       <template #prd-templates>
@@ -772,7 +772,7 @@
           <div v-for="member in employees" :key="member.id" class="employee-card" :class="{selected:member.id===employeeId}">
             <button class="employee-select" :disabled="employeeLocked" @click="switchEmployee(member.id)">
               <strong>{{ member.name }}</strong>
-              <span>{{ member.state.chatting ? '● 工作中 · ' : '○ ' }}{{ member.progress }}</span>
+              <span>{{ member.state.waiting ? '◷ 排队中 · ' : member.state.chatting ? '● 工作中 · ' : '○ ' }}{{ member.progress }}</span>
             </button>
             <div class="employee-actions">
               <el-button link :aria-label="'重命名' + member.name" @click="renameEmployee(member)">重命名</el-button>

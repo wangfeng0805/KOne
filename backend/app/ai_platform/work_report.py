@@ -1,6 +1,7 @@
 """Private daily activity and outstanding work for enabled digital employees."""
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
+from itertools import chain
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, func, or_
@@ -97,14 +98,14 @@ def _stats(tasks, analyses, totals, prefix=""):
                 **{k: sum(t[k] for t in tasks) for k in ("reviews", "clarifications", "conflicts")})
 
 
-def _add_turns(db, actor, group):
+def _add_turns(db, actor, *groups):
     from . import dispatch
 
     config = scheduling.get_config(db)
     rows = [r for r in dispatch.snapshot(db, config, actor=actor) if r["actor"] == actor]
     live = {(row["id"], row["status"]): row for row in rows if row["role"] == "kasiqa"}
     for collection in ("running", "queued"):
-        for item in group[collection]:
+        for item in chain.from_iterable(group[collection] for group in groups):
             turn = live.get((item["id"], collection))
             if turn:
                 item.update({key: turn[key] for key in scheduling.TURN_FIELDS})
@@ -138,25 +139,25 @@ def _testing(db, user, start, totals, worker_totals):
     done = and_(GenerationJob.status == "completed",
                 GenerationJob.updated_at >= start, GenerationJob.updated_at < end)
     rows = (db.query(GenerationJob).filter_by(owner=actor)
-            .filter(or_(GenerationJob.status.in_(PENDING),
-                        and_(employee == "kasiqa", or_(active, done))))
+            .filter(or_(GenerationJob.status.in_(PENDING), active,
+                        and_(employee == "kasiqa", done)))
             .order_by(GenerationJob.updated_at.desc(), GenerationJob.id).yield_per(25))
-    personal, queue_order = [], {}
+    personal, queue_order = dict(tasks=[], running=[], queued=[]), {}
     # Calculate pending counts only once per job. Unassigned and historical jobs
     # contribute to the aggregate but never to an arbitrary employee.
     grouped = defaultdict(lambda: dict(tasks=[], running=[], completed=[], queued=[]))
     for job in delivery_review.visible_jobs(db, user, rows):
         delegation = job.state.get("delegation") or {}
-        if not delegation:
-            personal.append(_pending(db, job))
-            continue
-        if delegation.get("employee") != "kasiqa":
+        if delegation and delegation.get("employee") != "kasiqa":
             continue
         worker_id = delegation.get("worker_id")
         if worker_id not in names:
             worker_id = None
         if job.status in PENDING:
             collection = "tasks"
+            if not delegation:
+                personal[collection].append(_pending(db, job))
+                continue
             retry_read = not delegation.get("delivery") and job.status in ("tasks", "failed") and (
                 not job.state.get("messages") or not jobs.card_of(job, "zentao_story"))
             item = dict(_pending(db, job), reason=delegation.get("reason", ""), retry_read=retry_read)
@@ -175,24 +176,34 @@ def _testing(db, user, start, totals, worker_totals):
             collection = "running" if job.status in RUNNING else job.status
             item = dict(id=job.id, title=job.title, status=job.status)
             if job.status == "queued":
-                queue_order[job.id] = delegation.get("queue_order", 0)
+                queue_order[job.id] = (delegation or job.state).get("queue_order", 0)
+            if not delegation:
+                personal[collection].append(dict(item, worker_id=None, worker_name="本人操作"))
+                continue
         item.update(worker_id=worker_id, worker_name=names.get(worker_id, ""))
         grouped[None][collection].append(item)
         if worker_id:
             grouped[worker_id][collection].append(item)
 
-    # Per-worker groups share each task with the aggregate.
-    capacity = _add_turns(db, actor, grouped[None])
+    # 本人任务和委派任务共用同一份调度快照，避免刷新时重复计数或显示不同的等待时间。
+    # 分员工视图复用委派汇总里的任务对象，只需给汇总补一次实时状态。
+    capacity = _add_turns(db, actor, personal, grouped[None])
+
+    def queue_rank(item):
+        # 与调度器一致，先看等待提级后的优先级，同级按入队顺序排列。
+        return item["effective_priority"], queue_order[item["id"]]
 
     def summary(worker_id=None):
         group = grouped[worker_id]
-        group["queued"].sort(key=lambda item: (item["effective_priority"], queue_order[item["id"]]))
+        group["queued"].sort(key=queue_rank)
         return dict(_stats(group["tasks"], analyses[worker_id] if worker_id else sum(analyses.values()),
                            worker_totals[worker_id] if worker_id else totals, "delegated."),
                     assigned=assigned.get(worker_id, 0) if worker_id else sum(assigned.values()),
                     running=group["running"], completed=group["completed"], queued=group["queued"])
 
-    return dict(kasiqa=_stats(personal, personal_count, totals),
+    personal["queued"].sort(key=queue_rank)
+    return dict(kasiqa=dict(_stats(personal["tasks"], personal_count, totals),
+                            running=personal["running"], queued=personal["queued"]),
                 delegated=dict(summary(), capacity=capacity, workers=[dict(w, **summary(w["id"])) for w in workers]))
 
 

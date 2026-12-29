@@ -19,3 +19,23 @@
   .work-report .wr-heading:has(.nw-link) strong{font-size:15px}
 }
 .ak-last-upload{margin:0 0 14px;overflow-wrap:anywhere}
+
+.nw-progress{margin:12px 0;padding:10px 14px;background:#f6f9ff;border-radius:10px;color:#183965}
+.nw-count{display:flex;align-items:center;gap:16px;font-size:13px;color:#536b8e;flex-wrap:wrap}
+.nw-count strong{font-size:14px;color:#213e67}
+.nw-progress button:not(.nw-link){display:grid;grid-template-columns:auto minmax(0,1fr) fit-content(58%) auto;gap:10px;align-items:center;width:100%;border:0;background:none;font:inherit;font-size:13px;color:#2256bc;text-align:left;cursor:pointer;padding:9px 0}
+.nw-progress button+button:not(.nw-link){border-top:1px solid #e0e9f6}
+.nw-progress button:not(.nw-link):hover{background:#eaf2ff}
+.nw-progress button:disabled{cursor:wait;opacity:.65}
+.nw-state{border-radius:5px;background:#e0edff;color:#174bb6;padding:3px 7px;font-size:12px}
+.nw-state.waiting{background:#fff0d9;color:#904700}
+.nw-task{display:flex;align-items:center;min-width:0;gap:8px;color:#213e67}
+.nw-task b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nw-task small,.nw-detail{font-size:12px;color:#526882;overflow-wrap:anywhere}
+.nw-task small{flex:none;max-width:42%}
+.nw-detail{justify-self:end}
+@media(max-width:760px){
+  .nw-progress button:not(.nw-link){grid-template-columns:auto minmax(0,1fr) auto;gap:4px 8px}
+  .nw-detail{grid-row:2;grid-column:2/4;justify-self:start}
+  .nw-task b{white-space:normal;overflow-wrap:anywhere}
+}

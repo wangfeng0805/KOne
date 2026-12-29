@@ -109,6 +109,7 @@ def get_job(job_id: str, user: User = Depends(require_qa)):
         public = {k: assignment[k] for k in ("sources", "employee", "worker_id", "include_tasks", "reason", "delivery")
                   if k in assignment} if assignment else None
         return dict(summary(job, names), rating_images=jobs.rating_images(db, [job.id]).get(job.id, []),
+                    personal_read=bool(job.state.get("personal_story") and not jobs.card_of(job, "zentao_story")),
                     delegation=public, library_id=job.state.get("library_id"), project=job.state.get("project",""), messages=messages,
                     design_sources=job.state.get("design_sources", []))
 
@@ -544,9 +545,11 @@ def conversation(owner, body, live):
     from contextvars import copy_context
 
     if not live.ready.is_set():
-        yield {"type": "step", "label": "提问已排队，资源可用后将优先处理。"}
+        # 在线提问排队时保持连接。只有转入后台的任务才发送 queued 让前端结束本轮接收。
+        yield {"type": "step", "waiting": True, "label": "提问已排队，资源可用后将优先处理。"}
         while not live.ready.wait(timeout=1):
             yield {"type": "heartbeat"}
+        yield {"type": "step", "waiting": False, "label": "已开始处理提问。"}
 
     def chunks():
         with use_mode(live.ai_mode), track(owner, body.job_id), SessionLocal() as db:

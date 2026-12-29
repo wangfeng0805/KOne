@@ -78,7 +78,13 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
         }
         await materials.getByText(/Story #4482/).waitFor();
         assert.equal(reads.length, count+1);
-        assert.deepEqual(reads.at(-1),{url:text===link ? link : '4482',design_sources:entry==='home'?[]:['knowledge']});
+        const {request_id,library_id,note,...read}=reads.at(-1);
+        assert.deepEqual(read,{url:text===link ? link : '4482',design_sources:entry==='home'?[]:['knowledge']});
+        if(entry==='home'){
+          assert.match(request_id,/^[0-9a-f]{32}$/);
+          assert.equal(library_id,1);
+          assert.equal(note,text===link?'':text);
+        } else assert.deepEqual([request_id,library_id,note],[undefined,undefined,undefined]);
         assert.equal(await materials.locator('textarea').inputValue(),text===link ? '' : instruction);
         assert.equal(chats.length,0);
         if (entry==='home' && text===instruction) await page.reload();

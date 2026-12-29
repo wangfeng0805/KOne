@@ -65,7 +65,9 @@ def story_number(job):
             if card.get("type") == "zentao_story":
                 code = str((card.get("story") or {}).get("id", ""))
                 return code if re.fullmatch(r"[0-9]{1,32}", code) else ""
-    if job.state.get("delegation") and (m := re.match(r"^#([0-9]{1,32}) ", job.title)):
+    # 首页自己测试与委派都可能在生成资料卡之前排队或读取失败。
+    if ((job.state.get("delegation") or job.state.get("personal_story"))
+            and (m := re.match(r"^#([0-9]{1,32}) ", job.title))):
         return m[1]
     return ""
 

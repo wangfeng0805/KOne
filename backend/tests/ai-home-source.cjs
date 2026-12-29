@@ -3,6 +3,9 @@ const source=fs.readFileSync(require('node:path').join(__dirname,'../../frontend
 const context={URL};vm.createContext(context);
 vm.runInContext(source.match(/function parseTestSource\(text\) \{[\s\S]*?\n    \}/)[0],context);
 const sourceOf=text=>context.parseTestSource(text)?.url || '';
+assert.equal(sourceOf('用例编写 禅道号4482'),'4482');
+assert.equal(sourceOf('用例编写 禅道任务号4482'),'');
+assert.equal(sourceOf('用例编写 禅道号0'),'');
 for(const input of ['分析禅道需求：#4482，编写测试用例','分析禅道需求: #4482','禅道需求 #4482','禅道需求编号：4482','chandao story ID: #4482','zentao需求：＃4482'])assert.equal(sourceOf(input),'4482',input);
 assert.equal(sourceOf('https://lengliwh.chandao.net/story-view-4482.html 编写测试用例'),'https://lengliwh.chandao.net/story-view-4482.html');
 assert.equal(sourceOf('帮我写测试用例'),'');

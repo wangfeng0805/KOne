@@ -27,6 +27,17 @@ CHROMIUM_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrom
 node backend/tests/p0-workbench.cjs
 ```
 
+## 首页多任务与调度
+
+`KONE-REG-211` 至 `KONE-REG-214` 核对空白助手复用、并发回复归属、自己测试后台读取和失败重试、委派分配、排队优先级与本人进度。用隔离测试库、两个账号和模拟禅道、模型响应，保留一项慢请求观察其他任务。区分工作概览「刷新」与重新加载网页，临时提问依赖当前连接。用例详情见[回归库](regression-cases.md)。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_personal_story.py tests/test_fair_dispatch.py tests/test_home_progress.py tests/test_work_report.py tests/test_operation_guide.py tests/test_guide_updates.py)
+node backend/tests/home-parallel.cjs
+env -u DATABASE_URL KASIQA_TEST_MODE=1 KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/home-queue-flow.cjs
+node backend/tests/operation-guide.cjs
+```
+
 ## 票务测试范围审核
 
 `KONE-REG-186` 和 `KONE-REG-187` 用虚构票务资料核对五层审核。原检查点编号、要求和勾选应可回读，异常及时间边界单列，不能从其他业务借用支付步骤。执行 `(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_ticketing_matrix.py)`。真实脱敏样本和人工标注仍按 Eval-04 另行验证。

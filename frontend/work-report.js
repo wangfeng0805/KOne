@@ -114,8 +114,8 @@ const WorkerRoster = {
 
 window.WorkReport = {
   components:{WorkerRoster, PlatformPanel:window.PlatformPanel, PatrolInbox:window.PatrolInbox},
-  props: {api: Function, user: Object, busy: Boolean, patrolOnly: Boolean, simple:Boolean, activeJobId:[String,Number], version: Number, productVersion: Number},
-  emits: ['resume', 'retry-read', 'roster', 'worker-changed', 'patrol-update', 'patrol'],
+  props: {api: Function, user: Object, busy: Boolean, patrolOnly: Boolean, simple:Boolean, activeJobId:[String,Number], version: Number, personalVersion:Number, productVersion: Number, liveTasks:Array},
+  emits: ['assistant', 'resume', 'retry-read', 'roster', 'worker-changed', 'patrol-update', 'patrol'],
   setup(props,{emit}) {
     const {ref, computed, watch, onMounted, onUnmounted} = Vue;
     const report = ref(null), loading = ref(false), error = ref(false);
@@ -232,14 +232,46 @@ window.WorkReport = {
       else parts.push(phases[item.status] || '处理中');
       return parts.join(' · ');
     }
-    const expanded = ref(false), allOpen = ref(false);
+    const expanded = ref(false), allOpen = ref(false), showAllProgress=ref(false);
+    const now=ref(Date.now());
+    // 即时问答随当前页面的连接更新。持久任务由工作概览轮询，按任务编号去重。
+    watch(()=>!!props.liveTasks?.length, (active,previous,cleanup)=>{
+      if(!active)return;
+      now.value=Date.now();
+      const clock=setInterval(()=>{now.value=Date.now()},1000);
+      cleanup(()=>clearInterval(clock));
+    },{immediate:true});
+    const progress=computed(()=>{
+      const rows=[], seen=new Set();
+      if(props.simple && !expanded.value){
+        for(const group of ['queued','running']){
+          const waiting=group==='queued';
+          for(const team of [report.value?.kasiqa,report.value?.delegated]){
+            for(const item of team?.[group] || []){
+              if(seen.has(item.id))continue;
+              seen.add(item.id);
+              const owner=team===report.value?.kasiqa?'本人':item.worker_name || (waiting?'自动分配':'小卡');
+              rows.push({key:'job-'+item.id,item,owner,waiting,detail:progressText(item,waiting)});
+            }
+          }
+        }
+      }
+      for(const item of props.liveTasks || []){
+        if(item.jobId && seen.has(item.jobId))continue;
+        const time=elapsed(Math.max(0,Math.floor((now.value-item.since)/1000)));
+        rows.push({key:'assistant-'+item.assistant,item,waiting:item.waiting,
+          detail:(item.waiting?'已等待 ':'已运行 ')+time+' · '+item.label});
+      }
+      rows.sort((a,b)=>Number(b.waiting)-Number(a.waiting));
+      return {rows,queued:rows.filter(r=>r.waiting).length};
+    });
     // Only resolve the remembered id against jobs that are visible in the current report.
     const nextWork = computed(() => {
       const data = report.value || {};
       const last = props.activeJobId || window.AssistMemory?.get('lastWorkJob','');
       const mine = data.kasiqa, team = data.delegated;
       const jobs = [mine,team].flatMap(group =>
-        [group?.tasks, group?.running, group?.queued, group?.completed].flatMap(items => items || []));
+        [group?.tasks, group?.completed].flatMap(items => items || []));
       const previous = last && jobs.find(item => String(item.id) === String(last));
       const pending = [], seen = new Set(previous ? [String(previous.id)] : []);
       const addJob = (item,owner) => {
@@ -255,12 +287,12 @@ window.WorkReport = {
         addJob(personal[i],'本人');
         addJob(delegated[i],delegated[i]?.worker_name || '小卡');
       }
-      return {previous,pending,progress:(team?.running?.length || 0)+(team?.queued?.length || 0)};
+      return {previous,pending};
     });
     function openJob(item) {
       emit(item.retry_read?'retry-read':'resume',item.id,item.worker_id || '');
     }
-    let request = 0, timer, disposed = false;
+    let request = 0, timer, disposed = false, retries = 0;
     async function refresh(poll=false) {
       if (disposed) return;
       clearTimeout(timer);
@@ -268,8 +300,9 @@ window.WorkReport = {
       loading.value = !poll;
       error.value = false;
       try {
-        const data = await props.api('/api/platform/work-report', {cache:'no-store'});
+        const data = await props.api('/api/platform/work-report', {cache:'no-store',quiet:poll});
         if (seq !== request) return;
+        retries=0;
         report.value = data;
         emit('patrol-update',data.patrol || []);
         const workers=data.delegated?.workers || [];
@@ -283,6 +316,7 @@ window.WorkReport = {
         if (!data.product) productOpen.value = false;
       } catch {
         if (seq === request) {
+          retries=Math.min(retries+1,5);
           error.value = true;
           report.value = null;
           emit('patrol-update',[]);
@@ -292,13 +326,17 @@ window.WorkReport = {
           loading.value = false;
           // Delivery decisions can arrive while no conversation or QA job is active.
           const team = report.value?.delegated;
-          const progressing = team?.running?.length || team?.queued?.length || team?.capacity?.running;
-          if (!document.hidden) timer = setTimeout(() => refresh(true), progressing ? 4000 : 60000);
+          const mine = report.value?.kasiqa;
+          const progressing = mine?.running?.length || mine?.queued?.length ||
+            team?.running?.length || team?.queued?.length || team?.capacity?.running;
+          const delay = retries ? Math.min(60000,4000*2**(retries-1)) : progressing ? 4000 : 60000;
+          if (!document.hidden) timer = setTimeout(() => refresh(true), delay);
         }
       }
     }
     const onVisible = () => { if (document.hidden) clearTimeout(timer); else refresh(); };
     watch(() => props.version, () => {section.value='delegated';selectedRole.delegated='delegated';selectedId.value='';refresh();});
+    watch(() => props.personalVersion, () => {section.value='personal';selectedRole.personal='kasiqa';selectedId.value='';refresh();});
     watch(() => props.productVersion, () => {section.value='personal';selectedRole.personal='product';refresh();});
     onMounted(() => {
       refresh();
@@ -310,7 +348,7 @@ window.WorkReport = {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
     });
-    return {report, expanded, allOpen, nextWork, openJob, sections, section, current, selectedRole, active, digitalProduct, productOpen, selectedId, rosterChanged, qa, groups, loading, error, refresh, taskOwner, taskSummary, progressText, phases,
+    return {report, expanded, allOpen, progress, showAllProgress, nextWork, openJob, sections, section, current, selectedRole, active, digitalProduct, productOpen, selectedId, rosterChanged, qa, groups, loading, error, refresh, taskOwner, taskSummary, progressText, phases,
       handoff, candidates, workerStatus, chooseOwner, saveOwner};
   },
   template: `
@@ -319,13 +357,29 @@ window.WorkReport = {
     <button type="button" v-if="simple && report?.patrol?.length>3" class="nw-link" :aria-expanded="allOpen"
             @click="allOpen=!allOpen">{{allOpen?'收起':'查看全部巡检待办（'+report.patrol.length+'）'}}</button>
   </template>
-  <section v-else-if="sections.length || report?.patrol?.length || loading || error" class="work-report" aria-label="今日工作概览" :aria-busy="loading">
+  <section v-else-if="sections.length || report?.patrol?.length || liveTasks?.length || loading || error" class="work-report" aria-label="今日工作概览" :aria-busy="loading">
     <header class="wr-heading">
       <strong>{{simple && !expanded ? '今天需要你处理' : '今日工作概览'}}</strong>
       <el-button link type="primary" :loading="loading" @click="refresh()">刷新</el-button>
       <button v-if="simple && report" class="nw-link" type="button" :aria-expanded="expanded"
               @click="expanded=!expanded">{{expanded?'收起工作概览':'展开工作概览'}}</button>
     </header>
+    <section v-if="progress.rows.length" class="nw-progress" aria-label="任务进度">
+      <div class="nw-count" aria-live="polite">
+        <strong>任务进度</strong>
+        <span>进行中 {{progress.rows.length-progress.queued}}</span>
+        <span v-if="progress.queued">排队中 {{progress.queued}}</span>
+      </div>
+      <button type="button" v-for="row in (showAllProgress ? progress.rows : progress.rows.slice(0,4))"
+              :key="row.key" :disabled="busy || handoff.saving"
+              @click="row.item.assistant ? $emit('assistant',row.item.assistant) : openJob(row.item)">
+        <span class="nw-state" :class="{waiting:row.waiting}">{{row.waiting?'排队中':'进行中'}}</span>
+        <span class="nw-task"><b :title="row.item.title">{{row.item.title}}</b><small v-if="row.owner">{{row.owner}}</small></span>
+        <span class="nw-detail">{{row.detail}}</span><span aria-hidden="true">→</span>
+      </button>
+      <button type="button" v-if="progress.rows.length>4" class="nw-link" :aria-expanded="showAllProgress"
+              @click="showAllProgress=!showAllProgress">{{showAllProgress?'收起进度':'查看全部进度（'+progress.rows.length+'）'}}</button>
+    </section>
     <template v-if="simple && !expanded && report">
       <button v-if="nextWork.previous" class="nw-continue" type="button" :disabled="busy || handoff.saving"
               @click="openJob(nextWork.previous)">
@@ -340,14 +394,10 @@ window.WorkReport = {
           </button>
         </li>
       </ul>
-      <div v-else-if="!nextWork.previous && !nextWork.progress" class="wr-note">暂无待处理事项</div>
-      <div v-if="nextWork.pending.length>3 || nextWork.progress" class="nw-foot">
+      <div v-else-if="!nextWork.previous && !progress.rows.length" class="wr-note">暂无待处理事项</div>
+      <div v-if="nextWork.pending.length>3" class="nw-foot">
         <button v-if="nextWork.pending.length>3" class="nw-link" type="button" :aria-expanded="allOpen"
                 @click="allOpen=!allOpen">{{allOpen?'收起待办':'查看全部待办（'+nextWork.pending.length+'）'}}</button>
-        <button v-if="nextWork.progress" class="nw-link" type="button"
-                @click="section='delegated';selectedRole.delegated='delegated';selectedId='';expanded=true">
-          查看进行中和排队任务（{{nextWork.progress}}）
-        </button>
       </div>
     </template>
     <template v-else>

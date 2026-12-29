@@ -1,7 +1,7 @@
 # 03 · 需求分析、覆盖矩阵与五层精简漏斗（Test Design & Matrix）
 
 - **版本基线**：`v1.2.0`
-- **关联源码**：`backend/app/services/jobs.py`、`services/zentao.py`、`services/external_docs.py`、`services/review_files.py`、`services/yuque_agent.py`、`services/coverage.py`、`services/matrix.py`、`services/matrix_batches.py`、`services/delivery_analysis.py`、`api/delivery_delegate.py`、`services/refinement.py`、`services/point_evaluation.py`、`services/business_scenarios.py`、`services/business_flows.py`、`services/risk_scope.py`、`services/change_impact.py`、`services/bugs.py`、`services/design_assist.py`、`chrome-yuque/`
+- **关联源码**：`backend/app/services/jobs.py`、`api/zentao.py`、`services/zentao.py`、`services/external_docs.py`、`services/review_files.py`、`services/yuque_agent.py`、`services/coverage.py`、`services/matrix.py`、`services/matrix_batches.py`、`services/delivery_analysis.py`、`api/delivery_delegate.py`、`services/refinement.py`、`services/point_evaluation.py`、`services/business_scenarios.py`、`services/business_flows.py`、`services/risk_scope.py`、`services/change_impact.py`、`services/bugs.py`、`services/design_assist.py`、`chrome-yuque/`
 
 ## 1. 定位与非目标
 
@@ -12,10 +12,12 @@
 
 ```mermaid
 stateDiagram-v2
-    [*] --> reading: 委派禅道需求
+    [*] --> queued: 首页自己测试或委派禅道需求
+    queued --> reading: 取得读取名额
     [*] --> queued: 委派当前已通过评审的研发需求
     [*] --> tasks: 手动读取禅道 Story/Bug
-    reading --> tasks: 读取完成(遇未处理附件/超20任务则暂停)
+    reading --> tasks: 自己测试待确认资料，委派遇附件或任务范围待确认时暂停
+    reading --> analysis: 委派资料齐全且可继续
     reading --> failed: 上游读取失败
     tasks --> queued: 提交分析(确认任务与附件)
     queued --> analysis: 调度器派单
@@ -39,7 +41,7 @@ stateDiagram-v2
 
 | 编号 | 规则说明 | 状态 |
 |---|---|---|
-| `R-MAT-01` | **禅道需求与关联任务分步确认**：读取禅道 Story（含描述、验收标准、正文内嵌图本地 OCR 及附件清单）后，列出关联研发任务由测试人员勾选读取或跳过；同批重复的语雀/飞书链接自动去重，避免重复计入上下文。 | `[已实现]` |
+| `R-MAT-01` | **禅道需求与关联任务分步确认**：首页可将「用例编写 禅道号4482」识别为测试禅道 Story #4482。选择「自己测试」后创建本人任务，按账号与请求编号去重，后台读取并保留原指令。读取失败可重试原任务，成功后等待本人确认资料才可分析。读取禅道 Story（含描述、验收标准、正文内嵌图本地 OCR 及附件清单）后，列出关联研发任务由测试人员勾选读取或跳过；同批重复的语雀/飞书链接自动去重，避免重复计入上下文。 | `[已实现]` |
 | `R-MAT-02` | **个人浏览器语雀通道（1.5.1）**：未配置语雀 Token 时，通过用户本机 Chrome 扩展经 WebSocket 回传正文与附件清单。扩展按下载请求的完整 Origin 校验授权，不接收 KasiQA JWT 或导出语雀 Cookie；读取通道强绑定发起用户，离线即报错，不借用服务器或其他同事身份。 | `[已实现]` |
 | `R-MAT-03` | **语雀附件手动上传与显式跳过**：语雀附件自动下载已关闭，界面列出名称与大小由用户自行下载并在对应行上传（服务端校验归属、阶段、文件名与重名序号）。存在未处理可选附件时，允许点击「使用现有资料，分析测试范围」经二次确认显式跳过。 | `[已实现]` |
 | `R-MAT-04` | **决策确认卡与范围排除**：常规分析资料后弹出 `decision_card`（研发评审委派按 R-MAT-14 直接生成矩阵），确认四级归属、版本、多份 PRD/设计文档引用、产品规则候选（最多 3 条）及待澄清问题。支持逐项标记「本次需求忽略此范围」，排除清单贯穿提取与生成；若全部范围忽略则确认后直接结束任务。 | `[已实现]` |
