@@ -93,7 +93,7 @@ window.AiActivity = (() => {
         if(open.value)load()
       })
       onBeforeUnmount(stop)
-      return {open,loading,error,failed,rows,next,older,active,load,duration,usage,
+      return {open,loading,error,failed,rows,next,older,active,load,duration,usage,show(){failed.value=false;open.value=true},
         stamp:s=>stamp.format(new Date(s)),
         status:{running:'进行中',ok:'成功',error:'失败'}}
     },

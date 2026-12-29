@@ -53,13 +53,13 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     const tab = name => admin.getByRole('navigation',{name:'平台管理菜单'}).getByRole('button',{name,exact:true}).click();
     await tab('权限管理');
     const row = admin.locator('.kw-staff').filter({hasText:'transfer_QA'});
-    await admin.locator('.kw-staff').filter({hasText:'transfer_PM'}).getByText('请先在「角色管理」分配测试角色').waitFor();
+    await admin.locator('.kw-staff').filter({hasText:'transfer_PM'}).getByText('请先在「用户与角色」分配测试角色').waitFor();
     const grant = name => row.getByRole('checkbox', {name, exact:true});
     const save = async () => {
       const saved = admin.waitForResponse(r => r.url().endsWith('/api/platform/transfer'));
       await row.getByRole('button',{name:'保存权限'}).click();
       assert((await saved).ok());
-      await tab('用户管理');
+      await tab('用户与角色');
       await tab('权限管理');
       await row.waitFor();
     };

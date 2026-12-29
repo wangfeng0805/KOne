@@ -28,6 +28,7 @@ const root = path.resolve(__dirname, '../../frontend');
       window.dispatchEvent(new Event('kone:knowledge-access'));
     });
     const dialog = page.getByRole('dialog');
+    await dialog.getByRole('tab',{name:'项目授权'}).waitFor();
     const save = () => dialog.getByRole('button',{name:'保存策略'}).click();
     const choose = async (i, text) => {
       await dialog.locator('.el-tab-pane:visible .el-select').nth(i).click();

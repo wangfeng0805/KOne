@@ -12,7 +12,7 @@
 
 | 文档 | 覆盖域 | 规则编号前缀 | 落地状态 |
 |---|---|---|---|
-| [01-workspace-and-rbac.md](01-workspace-and-rbac.md) | 双风格工作台、首页多角色分流与追问、跨角色任务协作、研发决策驾驶舱、权限和演示态边界 | `R-WS-*` | 已实现（首页可查真实交付记录，标有演示的页面仍使用样例） |
+| [01-workspace-and-rbac.md](01-workspace-and-rbac.md) | 双风格首页、导航和个人设置、多角色分流与追问、跨角色任务协作、研发决策驾驶舱、权限和演示态边界 | `R-WS-*` | 已实现（首页可查真实交付记录，标有演示的页面仍使用样例） |
 | [02-case-library-and-search.md](02-case-library-and-search.md) | 四级目录、用例资产、版本回退、三类检索与客户导出 | `R-CASE-*` | 已实现 |
 | [03-test-design-and-matrix.md](03-test-design-and-matrix.md) | 禅道/语雀/飞书/Figma 接入、研发评审资料、覆盖矩阵、归并澄清、五层精简漏斗与 Bug 回归 | `R-MAT-*` | 已实现（五层精简待泛化至非停车域） |
 | [04-digital-workforce-and-autonomy.md](04-digital-workforce-and-autonomy.md) | 禅道与研发需求委派、双审自动入队、数字员工编制、弹性公平调度、委派自主澄清与独立自检 | `R-WF-*` | 已实现 |

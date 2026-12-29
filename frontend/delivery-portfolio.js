@@ -99,20 +99,21 @@ window.DeliveryLinkedProjects={
 }
 
 // The overview receives only summaries of workspaces visible to this account.
+const tabs={
+  我的产品:'集中查看产品进展，安排下一轮迭代或规划版本。',
+  跨项目研发大盘:'按团队跟进研发进展、发布风险和巡检待办。',
+  迭代看板:'按结束时间查看进行中的迭代，打开看板跟进需求和任务。',
+  版本发布:'按目标发布日期查看计划中的版本，进入对应团队跟进发布。',
+  项目交付:'为客户交付单独管理范围、团队、里程碑和验收记录。',
+  团队管理:'查看各产品和交付项目的团队，按权限调整岗位和模块分工。'
+}
 window.DeliveryPortfolio = {
+  tabs,
   components:{ProjectFilters,ProjectStatus,DeliveryOverview:window.DeliveryOverview},
   props: ['d','tab','busy','catalog'],
   emits: ['tab','enter','refresh','guide','product','delivery','inspect'],
   setup(props,{emit}) {
     const {ref,computed,watch}=Vue
-    const tabs={
-      我的产品:'集中查看产品进展，安排下一轮迭代或规划版本。',
-      跨项目研发大盘:'按团队跟进研发进展、发布风险和巡检待办。',
-      迭代看板:'按结束时间查看进行中的迭代，打开看板跟进需求和任务。',
-      版本发布:'按目标发布日期查看计划中的版本，进入对应团队跟进发布。',
-      项目交付:'为客户交付单独管理范围、团队、里程碑和验收记录。',
-      团队管理:'查看各产品和交付项目的团队，按权限调整岗位和模块分工。'
-    }
     const query=ref('')
     const contains=value=>value.toLowerCase().includes(query.value.trim().toLowerCase())
     const title=p=>p.kind==='product'?p.product:p.title

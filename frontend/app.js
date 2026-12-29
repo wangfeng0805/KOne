@@ -386,7 +386,9 @@ const workbenchApp = createApp({
 
     const workspace = ref('cases'), matrixMode=ref(false);
     function goHome(){
-      area.value='work';inHub.value=!!user.value.agents;hub.value?.pick('home');
+      rolePage.value=false;
+      if(!user.value?.agents) return switchWorkspace('cases');
+      area.value='work';inHub.value=true;hub.value?.pick('home');
     }
     async function goJob(id){
       switchWorkspace('analysis');
@@ -734,7 +736,10 @@ const workbenchApp = createApp({
         return;
       }
       if (id==='delivery' && area.value==='delivery') return deliveryRef.value?.home('我的产品');
-      if (id==='knowledge' && canQA.value) return switchWorkspace('knowledge');
+      if(id==='knowledge'){
+        knowledge.rulesOpen=false;
+        if(canQA.value)return switchWorkspace('knowledge');
+      }
       if (id==='manage') return onUserCmd('metrics');
       area.value=id;
       if (id==='work') goHome();
@@ -1048,6 +1053,44 @@ const workbenchApp = createApp({
     Vue.provide('canDownloadOriginal',canDownloadOriginal);
     const control = ref(null), inHub = ref(false);
     const canQA = computed(()=>Boolean(user.value && (!user.value.agents || (user.value.agents.kasiqa && !user.value.agents.kasiqa.planned))));
+    const rolePage=ref(false), platformTab=ref('metrics');
+    const activityRef=ref(null), templatesRef=ref(null), homeActionsRef=ref(null);
+    const prdListRef=ref(null), enterpriseRef=ref(null);
+    const clientExcel=ref(null);
+    const canPool=computed(()=>window.canOpenPool(user.value));
+    const mainNav=computed(()=>{
+      const account=user.value;
+      if(!account)return [];
+      const a=account.agents;
+      const items=[{id:'work',label:'首页',tags:['工作台','我的工作台','返回工作台','首页概览','返回首页']}];
+      if(a)items.push({id:'links',label:'需求中心',tags:canPool.value?['需求池']:[]});
+      if(a)items.push({id:'delivery',label:'研发管理',tags:['项目交付']});
+      if(canQA.value || account.jobs?.includes('PM') || (a?.product && !a.product.planned))
+        items.push({id:'knowledge',label:'企业知识中心',tags:['知识库','知识搜索']});
+      if(a)items.push({id:'manage',label:'平台管理',tags:['管理后台']});
+      return items;
+    });
+    const personalItems=[
+      {id:'localMemory',label:'本地记忆',tags:['清空','浏览器','提示','偏好','补全']},
+      {id:'memories',label:'我的记忆'},
+      {id:'mySupport',label:'我的意见'},
+      {id:'traditional',label:'传统风格',style:'traditional',divided:true,tags:['界面风格']},
+      {id:'ai',label:'AI Native 风格',style:'ai',tags:['界面风格']}
+    ];
+    function showHub(id){
+      const view=hub.value;
+      if(!view)return;
+      if(Object.hasOwn(view.panels,id))view.mine(id);
+      else if(view.list.some(a=>a.id===id))view.pick(id);
+      else return;
+      rolePage.value=true;
+      area.value='work';inHub.value=true;
+    }
+    async function openDeliveryEntry(label){
+      area.value='delivery';
+      await nextTick();
+      return deliveryRef.value?.openEntry(label);
+    }
     const {reader, header:readerHeader} = useYuqueReader(computed(()=>canQA.value ? user.value : null), token);
     const loginForm = reactive({ username: '', password: '' });
     const loggingIn = ref(false);
@@ -1640,6 +1683,7 @@ const workbenchApp = createApp({
     }
 
     async function init() {
+      rolePage.value=false;
       inHub.value = !!user.value.agents && (uiStyle.value==='ai' || user.value.role==='admin' || !canQA.value || Object.keys(user.value.agents).length>1);
       if(!canQA.value) {
         await openSharedPrd();
@@ -3605,6 +3649,15 @@ const workbenchApp = createApp({
         memoryOpen.value = true;
         return;
       }
+      if(cmd==='mySupport'){supportSection.value='mine';return;}
+      if(cmd==='logout')return logout();
+      const style=personalItems.find(i=>i.id===cmd)?.style;
+      if(style){
+        if(style!==uiStyle.value)setUiStyle(style);
+        return;
+      }
+      if(!window.platformEntries(user.value).some(i=>i.id===cmd))return;
+      if(cmd==='templates')return templatesRef.value?.load(true);
       if (cmd === 'support') {
         if (user.value.role === 'admin') supportSection.value = 'all';
         return;
@@ -3622,16 +3675,15 @@ const workbenchApp = createApp({
         finally { systemParameters.loading = false; }
         return;
       }
-      if (cmd === 'logout') return logout();
       if (cmd === 'logs') return openLogs();
+      platformTab.value=cmd;
+      if(area.value==='manage' && control.value)return control.value.show(cmd);
       area.value='manage';
-      await nextTick();
-      await control.value?.show(cmd);
     }
     function enterQA(target) {
       if (!canQA.value) return;
       if(target==='home')return goHome();
-      if(target==='overview'){area.value='work';inHub.value=true;hub.value?.pick('kasiqa');return;}
+      if(target==='overview')return showHub('kasiqa');
       if(target==='matrix'){showMatrix();return;}
       switchWorkspace(target);
       if(target==='analysis') nextTick(()=>ztInput.value?.focus());
@@ -3726,7 +3778,10 @@ const workbenchApp = createApp({
     const memory=window.AssistMemory;
     let restoreScope=false, knowledgeRequest=0;
     const simple=window.SimpleWorkspace.create({user,libraryId,area,uiStyle,inHub,workspace,jobId,activeJob,canQA,
-      aiHome,desk,navigate,enterQA,newCase,openImport,openCreateFeature,guideOpen,knowledge,findKnowledge});
+      aiHome,desk,navigate,enterQA,newCase,openImport,openCreateFeature,guideOpen,knowledge,findKnowledge,
+      mainNav,personalItems,onUserCmd,activityRef,supportSection,hub,showHub,openDeliveryEntry,openAssistantView,
+      homeDesk,homeActionsRef,aiCapabilities,enterpriseRef,archiveRef,prdListRef,chooseKind,clearFeatureSelection,
+      plansViewRef,openReviewsCenter,clientExcel,addModule});
     watch([user,libraryId],([account,library],[,previous])=>{
       knowledgeRequest++;
       treeRequest++;
@@ -3775,6 +3830,7 @@ const workbenchApp = createApp({
     return {
       simple, planScope, caseScope, knowledgeDirectory, showCases, viewDirectory, onArchiveScopeChange, widenKnowledge, desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
       employees, employeeId, employee, employeeLocked, liveTasks, openAssistant, switchEmployee, addEmployee, renameEmployee, deleteEmployee,
+      mainNav,canPool,clientExcel,personalItems,platformTab,rolePage,activityRef,templatesRef,homeActionsRef,enterpriseRef,prdListRef,
       matrixLoading,exampleOpen,matrixExample:window.matrixExample,matrixMode,goHome,goJob,chooseKind,area, navigate, hub, control, inHub, enterQA, canQA, workspace, switchWorkspace, currentStory, canSupplement, showFilters, treeOpen, jobs, jobId, loadJobs, resumeJob, statusLabels, activeJob, rateJob, ratingPending, ratingComment, commentChanged, saveComment,
       ratingPhotos, ratingPicker, addPhotos, removePhoto, pastePhoto, hasReview,
       latestCoverage, allDrafts, matrixRows, matrixStats, visibleMatrix, matrixFilter, matrixSearch, showMatrix, reviewPoints, coverageLabel, selectedCount, confirmCoverage,

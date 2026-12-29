@@ -69,9 +69,9 @@ const root=path.resolve(__dirname,'../../frontend');
     for(const [name,key] of [['需求中心','requirements'],['平台管理','management'],['企业知识中心','knowledge']]){
       await top(name);await check(key,menu);
     }
-    await top('工作台');
+    await top('首页');
     for(const [key,title] of Object.entries(agents)){
-      await pick(title+' Agent');await check(key,menu);await pick('返回工作台');
+      await pick(title+' Agent');await check(key,menu);await pick('返回首页');
     }
     await pick('测试 Agent');await pick('用例管理');
     const catalog=visible('.aside:not(.job-list)'), jobs=visible('.job-list'), overview=visible('.overview');
@@ -114,9 +114,9 @@ const root=path.resolve(__dirname,'../../frontend');
     await pick('用例管理');assert.equal(await width(catalog),custom);
     await page.reload();await pick('测试 Agent');await pick('用例管理');
     assert.equal(await width(catalog),custom,'remember width across reload');
-    await top('工作台');await drag('home',90);await shot('home');
+    await top('首页');await drag('home',90);await shot('home');
     user={...user,id:20,agents:{product:{name:'产品 Agent'}}};
-    await page.reload();await top('工作台');await menu.waitFor();
+    await page.reload();await top('首页');await menu.waitFor();
     assert.equal(await width(menu),218,'layout isolated by user');
     await top('企业知识中心');await check('knowledge',menu);
     assert.deepEqual(errors,[]);

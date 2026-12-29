@@ -169,9 +169,9 @@ window.EnterpriseKnowledge = {
         await reload();
       }
     }
-    function manage() {
+    function manage(target) {
       tab.value = syncing.value ? 'result' : 'list';
-      if (!directory.items.length && !syncing.value) prepare();
+      if ((target==='add'||!directory.items.length) && !syncing.value) prepare();
       open.value = true;
     }
     watch(scope, invalidate);

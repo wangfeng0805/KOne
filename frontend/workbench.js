@@ -16,7 +16,7 @@ const agentViews={
 window.TestRail={
   props:['page','native'],emits:['go'],
   template:`<nav class="ks-menu ks-qa" aria-label="测试工作区">
-    <button aria-label="返回工作台" class="ks-back" @click="$emit('go','home')">返回工作台</button>
+    <button aria-label="返回首页" class="ks-back" @click="$emit('go','home')">返回首页</button>
     <strong>{{native?'AI 工作空间':'测试 Agent · 小卡'}}</strong>
     <template v-if="native"><button :class="{current:page==='analysis'}" @click="$emit('go','analysis')">AI 对话</button><p style="padding:0 16px;color:#71829a;font-size:12px">需求、用例与覆盖矩阵可从助手快捷入口打开</p></template>
     <template v-else>
@@ -420,7 +420,7 @@ window.PatrolInbox = {
 
 window.AgentHub={
   components:{StoryPreview,ProjectPreview,TestRail:window.TestRail,PlatformPanel:window.PlatformPanel,PatrolInbox:window.PatrolInbox},
-  props:['activePage','user','api','jobs','labels','busy','patrol'], emits:['workspace','navigate','refresh','resume','patrol'],
+  props:['activePage','user','api','jobs','labels','busy','patrol'], emits:['workspace','navigate','refresh','resume','patrol','home'],
   setup(props,{emit}){
     const {computed,ref}=Vue;
 
@@ -468,7 +468,8 @@ window.AgentHub={
     }
     const detail=computed(()=>selected.value==='development' && devTab.value ? null : active.value?.steps?.[stage.value]);
     const personal=ref('home'), recent=ref([]);
-    const panels={todo:'我的待办',recent:'最近使用',needs:'最近参与的需求'};
+    const panels={todo:'我的待办',recent:'最近使用'};
+    if(props.user.agents.kasiqa && !props.user.agents.kasiqa.planned)panels.needs='最近参与的需求';
     const pending=computed(()=>props.jobs.filter(j=>!['completed','queued','reading','analysis','generating','reviewing'].includes(j.status)));
     function mine(id){
       pick('home'); personal.value=id;
@@ -484,9 +485,9 @@ window.AgentHub={
   template:`
   <section class="kw">
     <split-pane :name="selected">
-      <test-rail v-if="selected==='kasiqa'" page="overview" @go="id=>id==='home'?pick('home'):id==='overview'?pick('kasiqa'):$emit('workspace',id)"/>
+      <test-rail v-if="selected==='kasiqa'" page="overview" @go="id=>id==='home'?$emit('home'):id==='overview'?pick('kasiqa'):$emit('workspace',id)"/>
       <nav v-else-if="active" class="ks-menu" aria-label="岗位工作区">
-        <button aria-label="返回工作台" class="ks-back" @click="pick('home')">返回工作台</button>
+        <button aria-label="返回首页" class="ks-back" @click="$emit('home')">返回首页</button>
         <strong>{{active.name}}</strong>
         <template v-if="selected==='product'">
           <button :class="{current:productTab==='qa'}" @click="productTab='qa'">产品知识问答</button>
@@ -519,8 +520,8 @@ window.AgentHub={
           <button v-for="name in ({development:['技术知识问答','API 接口设计','数据库设计','代码辅助','Code Review'],devops:['CI/CD','发布执行','运行监控']})[selected]" disabled>{{name}}</button>
         </template>
       </nav>
-      <nav v-else class="ks-menu" aria-label="工作台菜单">
-        <button class="ks-root" :class="{current:personal==='home'}" @click="pick('home')">我的工作台</button>
+      <nav v-else class="ks-menu" aria-label="首页菜单">
+        <button class="ks-root" :class="{current:personal==='home'}" @click="pick('home')">首页概览</button>
         <button class="ks-child" v-for="(title,id) in panels" :key="id" :class="{current:personal===id}" @click="mine(id)">{{title}}</button>
         <small v-if="list.length">研发协作</small>
         <button v-for="a in list" :key="a.id" @click="pick(a.id)">
@@ -577,7 +578,7 @@ window.AgentHub={
           </div>
         </div>
         <div v-if="active" :style="{'--tone':active.color}">
-          <div class="kw-crumb"><button @click="pick('home')">工作台总览</button>　/　{{active.name}}</div>
+          <div class="kw-crumb"><button @click="$emit('home')">首页概览</button>　/　{{active.name}}</div>
           <div class="kw-row kw-title"><i class="kw-icon"><svg viewBox="0 0 24 24"><path :d="active.icon"/></svg></i>
             <h1>{{active.name}}</h1><span v-if="showStories" class="kw-tag ready">已接入研发管理</span><span v-else-if="demo || (selected==='product' && productTab!=='qa')" class="kw-tag">演示 · 示例数据</span><span v-else :class="['kw-tag',{ready:!active.planned}]">{{active.planned?'规划中 · 示例数据':active.id==='product'?'已启用 · 只读':'已启用'}}</span>
           </div>

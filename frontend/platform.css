@@ -213,6 +213,29 @@
   .ap-scheduler .aps-scroll tr,.aps-capacity,.aps-fields.aps-resident{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 
+/* Platform management */
+.ap-page-title{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:16px}
+.ks-layout .ka-page .ap-page-title h1{margin:0}
+.ap-usage-tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:18px;border-bottom:1px solid #dce4ef}
+.ap-usage-tabs button{border:0;border-bottom:2px solid transparent;background:transparent;color:#435c7c;font:inherit;font-size:14px;padding:8px 14px;cursor:pointer}
+.ap-usage-tabs button:hover,.ap-usage-tabs button[aria-pressed=true]{color:#2156c9}
+.ap-usage-tabs button[aria-pressed=true]{font-weight:600;border-bottom-color:currentColor}
+.apu-adoption h2{margin:0;font-size:16px}
+.apu-adoption strong{font-size:24px;color:#2156ce}
+@media(max-width:900px){
+  .ap-menu{scroll-padding-inline:108px 6px}
+  .ap-menu .ks-back{position:sticky;left:0;box-shadow:-6px 0 #fff}
+}
+@media(max-width:540px){
+  .ks-layout .ka-page .ap-page-title h1{font-size:22px}
+  .ap-usage-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+  .ap-usage-tabs button{padding:7px 5px}
+  .antank-panel .kw-checks{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .antank-panel .kw-checks .el-checkbox{padding-inline:6px}
+  .antank-panel .kw-staff{grid-template-columns:minmax(0,1fr) auto;gap:8px}
+  .antank-panel .kw-staff>div:first-child{grid-column:1/-1}
+}
+
 /* Model usage and pricing */
 .ap-usage{container-type:inline-size;color:#263f61;font-size:14px;font-variant-numeric:tabular-nums}
 .apu-bar,.apu-feedback{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;color:#526882;font-size:13px}

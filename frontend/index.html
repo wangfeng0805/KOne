@@ -44,20 +44,20 @@
   <el-container v-else class="layout" :class="{'desk-docked':desk.s.visible && !desk.s.collapsed}">
     <case-file-viewer ref="fileViewer" :token="token"></case-file-viewer>
     <el-header class="topbar">
-      <div class="brand"><span class="brand-badge">K</span><span>KASI ONE<span class="brand-subtitle"> · <strong>AI NATIVE</strong> WORKSPACE</span></span></div>
+      <button class="brand home-brand" type="button" title="返回首页" aria-label="KASI ONE 首页" @click="goHome">
+        <span class="brand-badge">K</span><span>KASI ONE</span>
+      </button>
       <nav class="workspace-nav" aria-label="工作区">
-        <button v-for="(label,id) in {work:'工作台',links:'需求中心',delivery:'研发管理',knowledge:'企业知识中心',manage:'平台管理'}"
-          :class="{current:area===id}" :aria-current="area===id?'page':null" @click="navigate(id)">{{label}}</button>
+        <button v-for="item in mainNav" :key="item.id" type="button"
+          :class="{current:area===item.id}" :aria-current="area===item.id?'page':null" @click="navigate(item.id)">{{item.label}}</button>
       </nav>
-      <el-button v-if="uiStyle==='ai' && canQA && !(area==='work' && (inHub || (workspace==='analysis' && !matrixMode)))" link type="primary" @click="enterQA('analysis')">返回 AI 对话</el-button>
       <div class="spacer"></div>
       <button class="sc-trigger" type="button" aria-label="全部功能" :title="'搜索功能 '+simple.keyLabel" aria-haspopup="dialog" @click="simple.show">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
         <span>全部功能</span><kbd>{{simple.keyLabel}}</kbd>
       </button>
-      <el-radio-group :model-value="uiStyle" @change="setUiStyle" size="small" aria-label="界面风格"><el-radio-button value="traditional">传统风格</el-radio-button><el-radio-button value="ai" class="ai-native-style-toggle"><span class="ai-native-style-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 20.2 7v10L12 21.5 3.8 17V7Z" fill="none" stroke="currentColor" stroke-width="1.4"/><ellipse cx="12" cy="12" rx="9.5" ry="3.6" transform="rotate(-35 12 12)" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".75"/><path d="m12 6 1.7 4.3L18 12l-4.3 1.7L12 18l-1.7-4.3L6 12l4.3-1.7Z" fill="currentColor"/><circle cx="19.6" cy="6.7" r="1.6" fill="currentColor"/></svg>AI Native 风格</span></el-radio-button></el-radio-group>
       <div class="topbar-help" role="group" aria-label="帮助与反馈">
-        <ai-activity :api="api" :key="user.username"></ai-activity>
+        <ai-activity ref="activityRef" :api="api" :key="user.username"></ai-activity>
         <button type="button" class="operation-guide-trigger" @click="guideOpen=true" aria-haspopup="dialog" aria-label="系统操作指引" title="系统操作指引">
           <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>
@@ -71,23 +71,32 @@
           <span>提意见</span>
         </button>
       </div>
-      <el-dropdown @command="onUserCmd">
-        <span class="user-name"><span>{{ user.display_name || user.username }}</span> ▾</span>
-        <template #dropdown><el-dropdown-menu>
-          <el-dropdown-item v-if="user.role==='admin'" command="systemParameters">系统参数配置</el-dropdown-item>
-          <el-dropdown-item v-if="user.role==='admin'" command="newUser">新建用户</el-dropdown-item>
-          <el-dropdown-item v-if="user.role==='admin'" command="staff">角色管理</el-dropdown-item>
-          <el-dropdown-item v-if="user.role==='admin'" command="support">意见管理</el-dropdown-item>
-          <el-dropdown-item command="localMemory">本地记忆</el-dropdown-item>
-          <el-dropdown-item command="memories">我的记忆</el-dropdown-item>
-          <el-dropdown-item command="metrics">AI 调用与反馈</el-dropdown-item>
-          <el-dropdown-item v-if="canQA" command="logs">操作日志</el-dropdown-item>
-          <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
-        </el-dropdown-menu></template>
+      <el-dropdown trigger="click" placement="bottom-end" popper-class="personal-menu" @command="onUserCmd">
+        <button type="button" class="user-name personal-trigger" aria-label="个人设置" title="个人设置">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>
+          </svg><span>个人设置</span><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
+        </button>
+        <template #dropdown>
+          <div class="personal-identity">
+            <strong>{{ user.display_name || user.username }}</strong>
+            <small v-if="user.display_name && user.display_name!==user.username">{{user.username}}</small>
+          </div>
+          <el-dropdown-menu>
+            <el-dropdown-item v-for="item in personalItems" :key="item.id" :command="item.id"
+              :divided="item.divided" :class="{'is-current-style':item.style===uiStyle}">
+              <span>{{item.label}}</span><span v-if="item.style===uiStyle" aria-hidden="true">✓</span>
+            </el-dropdown-item>
+            <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
       </el-dropdown>
     </el-header>
     <collaboration-center v-if="desk.collab.enabled" :ctrl="desk.collab"></collaboration-center>
     <story-desk-center v-if="desk.story?.enabled" :ctrl="desk.story" :status-labels="statusLabels" :job-busy="busy" @open-job="openDeliveryJob"></story-desk-center>
+    <home-actions v-if="uiStyle==='traditional' && user.agents" ref="homeActionsRef" :menu-only="true"
+        :api="api" :desk="desk" :library-id="libraryId" :state="aiHome" :can-qa="canQA" :parse-story="parseTestSource"
+        @story="startQuickStory" @uploaded="openPrdJob" @knowledge="knowledge.productOpen=true"></home-actions>
     <desk-panel v-if="desk.s.visible" :desk="desk"></desk-panel>
     <delivery-hub @assistant-scope="desk.changeScope" v-if="area==='delivery'" :key="'rd'+user.id" ref="deliveryRef" :status-labels="statusLabels" @open-job="openDeliveryJob" :api="api" :library-id="libraryId" :prd-author="user.jobs?.includes('PM')" @asset="jumpToProductAsset" @plan="jumpToPlan"></delivery-hub>
     <operation-guide v-if="guideOpen" :job-id="canQA && !inHub && area==='work' && workspace==='analysis' ? jobId : ''" :api="api" :mode="modelMode" :show-mode="user.role==='admin'" @close="guideOpen=false"></operation-guide>
@@ -102,7 +111,7 @@
                  'above-composer':area==='work' && !inHub && matrixMode}"
         @open="enterQA('analysis')"></xiaoka-launcher>
 
-    <main v-if="uiStyle==='ai' && area==='work' && inHub" class="ai-native-home">
+    <main v-if="uiStyle==='ai' && area==='work' && inHub && !rolePage" class="ai-native-home">
       <div class="ai-native-identity">
         <span class="ai-native-wordmark">KASI ONE · <strong>AI NATIVE</strong> WORKSPACE</span>
         <img src="/static/xiaoka-ai.svg" alt="AI 助手"/>
@@ -112,13 +121,19 @@
       <home-desk ref="homeDesk" :desk="desk" :key="user.id" :api="api" :state="aiHome" :can-qa="canQA" :capabilities="aiCapabilities"
         :jobs="jobs" :load-jobs="loadJobs" :submit-text="submitAiHome" :confirm-write="confirmWrite"
         @import="openImport" @resume="openReportTask" @cases="enterQA('cases')">
-        <home-actions :api="api" :desk="desk" :library-id="libraryId" :state="aiHome" :can-qa="canQA"
+        <home-actions ref="homeActionsRef" :api="api" :desk="desk" :library-id="libraryId" :state="aiHome" :can-qa="canQA"
           :parse-story="parseTestSource" @story="startQuickStory" @uploaded="openPrdJob"
           @knowledge="knowledge.productOpen=true"></home-actions>
       </home-desk>
       <el-alert v-if="aiHome.error && !aiHome.optionsOpen" :title="aiHome.error" type="error"/>
       <p v-if="!aiCapabilities.length && !desk.actions.length">当前角色尚无已开放的对话能力，请联系管理员。</p>
-      <div class="ai-native-shortcuts"><el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button><el-button @click="navigate('links')">需求池</el-button><el-button @click="navigate('cockpit')">研发决策驾驶舱</el-button><el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button><el-button @click="navigate('knowledge')">知识库</el-button></div>
+      <div class="ai-native-shortcuts">
+        <el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button>
+        <el-button v-if="canPool" @click="navigate('links')">需求池</el-button>
+        <el-button @click="navigate('cockpit')">研发决策驾驶舱</el-button>
+        <el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button>
+        <el-button v-if="mainNav.some(item=>item.id==='knowledge')" @click="navigate('knowledge')">知识库</el-button>
+      </div>
       <work-report :simple="true" :active-job-id="jobId" @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" :patrol-only="!aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="employeeLocked" :version="aiHome.reportVersion" :personal-version="aiHome.personalVersion" :live-tasks="liveTasks" @assistant="openAssistant" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </main>
     <el-dialog v-model="aiHome.optionsOpen" class="assign-story" width="min(94vw,580px)" append-to-body
@@ -177,14 +192,12 @@
         </div>
       </template>
     </el-dialog>
-    <agent-hub :active-page="area==='work' && inHub && uiStyle==='traditional'" :patrol="patrolItems" @patrol="openPatrol" :jobs="jobs" :labels="statusLabels" :busy="busy" @refresh="loadJobs" @resume="goJob" ref="hub" v-show="area==='work' && inHub && uiStyle==='traditional'" v-if="user.agents" :key="user.id" :api="api" :user="user"
-      @workspace="enterQA" @navigate="navigate" v-slot="{inRole}">
-      <work-report @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" v-if="uiStyle==='traditional' && area==='work' && inHub" :patrol-only="inRole || !aiCapabilities.length" :api="api" :busy="employeeLocked" :version="aiHome.reportVersion" :personal-version="aiHome.personalVersion" :live-tasks="liveTasks" @assistant="openAssistant" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
+    <agent-hub :active-page="area==='work' && inHub && (uiStyle==='traditional' || rolePage)" :patrol="patrolItems" @patrol="openPatrol" :jobs="jobs" :labels="statusLabels" :busy="busy" @refresh="loadJobs" @resume="goJob" ref="hub" v-show="area==='work' && inHub && (uiStyle==='traditional' || rolePage)" v-if="user.agents" :key="user.id" :api="api" :user="user"
+      @workspace="enterQA" @navigate="navigate" @home="goHome" v-slot="{inRole}">
+      <work-report @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" v-if="(uiStyle==='traditional' || rolePage) && area==='work' && inHub" :patrol-only="inRole || !aiCapabilities.length" :api="api" :busy="employeeLocked" :version="aiHome.reportVersion" :personal-version="aiHome.personalVersion" :live-tasks="liveTasks" @assistant="openAssistant" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </agent-hub>
-    <platform-panel ref="control" @knowledge-access="navigate('knowledgeAccess')" v-if="user.agents && area==='manage'" :api="api" :user="user" :key="'manage'+user.id" @logs="openLogs">
-      <template #prd-templates>
-        <prd-templates :api="api" can-manage manage-only menu></prd-templates>
-      </template>
+    <prd-templates v-if="user.role==='admin'" ref="templatesRef" :api="api" can-manage manage-only menu></prd-templates>
+    <platform-panel ref="control" @knowledge-access="navigate('knowledgeAccess')" v-if="user.agents && area==='manage'" :api="api" :user="user" :key="'manage'+user.id" :initial-tab="platformTab" @action="onUserCmd" @home="goHome">
       <template #model>
         <model-mode-picker v-if="user.role==='admin'" :api="api" :mode="modelMode" :platform="platformMode" :preference="personalMode" @select="setModelMode"></model-mode-picker>
       </template>
@@ -235,7 +248,7 @@
     <section v-if="area==='knowledge' && !canQA" class="ks-layout">
       <split-pane name="knowledge">
         <nav class="ks-menu" aria-label="知识分类">
-          <button class="ks-back" aria-label="返回工作台" @click="goHome">返回工作台</button>
+          <button class="ks-back" aria-label="返回首页" @click="goHome">返回首页</button>
           <strong>企业知识中心</strong>
           <button v-if="user.jobs?.includes('PM')" :class="{current:!knowledge.rulesOpen}" @click="knowledge.rulesOpen=false">我的 PRD</button>
           <button v-if="user.jobs?.includes('PM')" :class="{current:knowledge.rulesOpen}" @click="knowledge.rulesOpen=true">业务规则</button>
@@ -254,7 +267,7 @@
         <strong>{{featureState.scope.product}}</strong>
         <el-button link type="primary" @click="clearFeatureSelection">查看我的全部 PRD</el-button>
       </div>
-      <prd-files v-if="user.jobs?.includes('PM')" :api="api" :library-id="libraryId" :product="featureState.scope?.product" author-only
+      <prd-files ref="prdListRef" v-if="user.jobs?.includes('PM')" :api="api" :library-id="libraryId" :product="featureState.scope?.product" author-only
         @create="openCreateFeature" @edit="featureState.id=$event"></prd-files>
       <template v-if="user.agents?.product"><p>当前角色可以通过产品 Agent 查询已授权资料。</p>
       <el-button type="primary" @click="knowledge.productOpen=true">打开产品知识问答</el-button></template>
@@ -264,7 +277,7 @@
       <split-pane :name="area==='work'?'qa':'knowledge'">
         <test-rail v-if="area==='work'" :native="uiStyle==='ai'" :page="matrixMode?'matrix':workspace" @go="enterQA"></test-rail>
         <nav v-else class="ks-menu ks-knowledge-menu" aria-label="知识分类">
-          <button aria-label="返回工作台" class="ks-back" @click="goHome">返回工作台</button>
+          <button aria-label="返回首页" class="ks-back" @click="goHome">返回首页</button>
           <strong>企业知识中心</strong>
           <div class="br-nav" role="group" aria-label="知识分类导航">
             <small>产品知识</small>
@@ -280,7 +293,6 @@
               @click="knowledge.rulesOpen=false;clearFeatureSelection();chooseKind(k)">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="k==='all'?'M10 3a7 7 0 1 1 0 14 7 7 0 1 1 0-14M15 15l6 6':k==='case'?'M4 7h3M10 7h10M4 12h3M10 12h10M4 17h3M10 17h10':'M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4M16 9h1'"/></svg>{{title}}</button>
           </div>
-          <button v-if="user.agents?.product" @click="knowledge.productOpen=true">产品知识问答</button>
           <feature-tree-nav ref="featureTreeRef" :api="api" :library-id="libraryId"
             :active-feature-id="featureState.id" :active-scope="featureState.scope"
             @select-feature="id => { knowledge.rulesOpen=false; featureState.id = id; featureState.scope = null; }"
@@ -410,7 +422,7 @@
             {{ selected.length ? `导出已选 (${selected.length})` : (inSearchMode ? `导出搜索结果 (${total})` : '导出Excel') }}
           </el-button>
           <el-button v-else disabled title="请联系管理员在权限管理中授权导出用例">导出未授权</el-button>
-          <client-excel v-if="user.role==='admin' || user.transfer?.export" :api="api" :export-cases="exportCases" :loading="loading"
+          <client-excel ref="clientExcel" v-if="user.role==='admin' || user.transfer?.export" :api="api" :export-cases="exportCases" :loading="loading"
              :count="selected.length || total" :classification="activeClassifications"
              :scope="selected.length ? '已选用例' : (inSearchMode ? '搜索结果' : '当前筛选')"></client-excel>
           <el-dropdown :disabled="!selected.length" @command="batch($event)">
@@ -658,7 +670,7 @@
               @open-case="openCase"
               @promoted="$refs.enterpriseRef?.reload?.()"
               @create-feature="openCreateFeature"></feature-workspace>
-          <prd-files v-if="!featureState.id && ['all','document'].includes(knowledge.kind)"
+          <prd-files ref="prdListRef" v-if="!featureState.id && ['all','document'].includes(knowledge.kind)"
             :api="api" :library-id="libraryId" :in-scope="!!featureState.scope" :can-manage="user.role==='admin'"
             :product="knowledge.product" :module-name="knowledge.module" :query="knowledge.q"
             @loaded="featureState.files=$event" @create="openCreateFeature" @edit="featureState.id=$event"></prd-files>
@@ -1819,17 +1831,21 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="simple.open" class="sc-dialog" title="全部功能" width="min(580px,94vw)" append-to-body destroy-on-close @opened="simple.focus">
+    <el-dialog v-model="simple.open" class="sc-dialog" title="全部功能" width="min(680px,94vw)" append-to-body destroy-on-close @opened="simple.focus">
       <input id="sc-query" v-model="simple.query" autocomplete="off" role="combobox" aria-label="搜索功能" aria-controls="sc-list" aria-expanded="true"
         :aria-activedescendant="simple.options.length?'sc-item-'+simple.cursor:undefined" placeholder="搜索功能或输入问题"
         @keydown.down.prevent="simple.move(1)" @keydown.up.prevent="simple.move(-1)" @keydown.enter="$enter($event,()=>simple.run())" />
+      <div class="sc-categories" role="group" aria-label="功能分类">
+        <button type="button" v-for="group in simple.categories" :key="group" :aria-pressed="simple.category===group"
+           @click="simple.selectCategory(group)">{{group}}</button>
+      </div>
       <div id="sc-list" role="listbox" aria-label="可用功能">
         <div v-for="(opt,i) in simple.options" :id="'sc-item-'+i" :key="i" role="option" :aria-selected="i===simple.cursor" @click="simple.run(i)">
           <small>{{opt.section}}</small><span>{{opt.name}}</span><b v-if="i===simple.cursor" aria-hidden="true">↵</b>
         </div>
         <div v-if="!simple.options.length" class="sc-empty">暂未找到可用功能，请换个关键词</div>
       </div>
-      <div class="sc-help">↑ ↓ 选择　 Enter 打开　 Esc 关闭</div>
+      <div class="sc-help"><span aria-live="polite">{{simple.options.length}} {{simple.query.trim()?'条结果':'个可用入口'}}</span><span>↑ ↓ 选择　Enter 打开　Esc 关闭</span></div>
     </el-dialog>
     <el-dialog v-model="simple.settings" class="local-options" title="本地记忆" width="min(440px,94vw)" append-to-body destroy-on-close>
       <label><input type="checkbox" :checked="simple.enabled" @change="simple.toggle($event.target.checked)"> 记住常用问题和选择</label>

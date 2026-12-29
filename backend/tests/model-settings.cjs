@@ -113,7 +113,7 @@ const root = path.resolve(__dirname, '../../frontend');
     const open=async(origin='http://127.0.0.1:17403')=>{
       await page.goto(origin+'/');
       await page.locator('.workspace-nav').getByText('平台管理',{exact:true}).click();
-      await button('调用统计').waitFor();
+      await page.getByRole('navigation',{name:'平台管理菜单'}).getByRole('button',{name:'AI 调用与反馈'}).waitFor();
     };
     await page.addInitScript(()=>{
       localStorage.setItem('tc_token','fixture');
@@ -127,6 +127,7 @@ const root = path.resolve(__dirname, '../../frontend');
     await open();
     assert.ok(!(await entry.textContent()).includes('规划中'));
     await entry.click();
+    assert.equal(await entry.getAttribute('aria-current'),'page');
     const panel=page.locator('.model-settings');
     const coverage=panel.getByLabel('测试点提取模型',{exact:true});
     const chat=panel.getByLabel('小卡对话模型',{exact:true});

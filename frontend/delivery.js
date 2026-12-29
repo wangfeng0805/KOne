@@ -6,6 +6,27 @@
     ['研发交付',['任务与测试','测试总览','Bug 管理','待发版']],
     ['管理',['项目设置','维护人员','流程与规范']]
   ]
+  const productMenu=(qa,prdAuthor)=>[
+    ['总览',['产品概览',...groups[0][1].slice(1)]],
+    ['产品与计划',['产品路线图',...groups[1][1]]],
+    groups[2],
+    ['产品资产',[...(qa?['产品知识库','测试用例库']:prdAuthor?['产品知识库']:[]),'关联交付项目']],
+    ['管理',['产品团队','维护人员','流程与规范']]
+  ]
+  const tabs=Object.keys(window.DeliveryPortfolio?.tabs||{})
+  const createTabs=new Map([['新建产品','我的产品'],['新建交付项目','项目交付']])
+  const isAsset=label=>label==='产品知识库'||label==='测试用例库'
+  const hasMenu=(menu,label)=>menu.some(([,items])=>items.includes(label))
+  // Keep the directory independent of any particular team's records.
+  window.deliveryEntries=user=>{
+    if(!user)return []
+    const qa=user.agents?.kasiqa
+    const product=productMenu(qa&&!qa.planned,user.jobs?.includes('PM'))
+    const entries=new Map(tabs.map(label=>[label,'研发管理']))
+    if(user.role==='admin')for(const [label,group] of createTabs)entries.set(label,group)
+    for(const [group,items] of [...groups,...product])for(const label of items)entries.set(label,group)
+    return Array.from(entries,([label,group])=>({label,group}))
+  }
   const routes={requests:'需求与工单',tickets:'需求与工单',stories:'研发需求',tasks:'任务与测试',bugs:'Bug 管理',iterations:'迭代与版本',versions:'迭代与版本'}
   const labels={patrol:'小卡巡检',requests:'用户需求',tickets:'工单',stories:'研发需求',tasks:'任务',bugs:'Bug',iterations:'迭代',versions:'版本'}
   const names={title:'名称',status:'状态',module:'模块',customer:'客户',category:'类别',priority:'优先级',type:'类型',severity:'严重程度',description:'描述',criteria:'验收标准',prd:'PRD',prototype:'原型链接',design:'技术设计',ui:'需要设计',goal:'目标',start:'开始日期',end:'截止日期',date:'目标发布',promised:'承诺交付',size:'规模',estimate:'预计工时',spent:'已用工时',remaining:'剩余工时',result:'交付结果',review_due:'评审期限',review_decision:'评审结论',review_note:'评审意见',expected_date:'期望上线',source:'来源',company:'企业',impact:'影响范围',terminal:'终端',environment:'环境',version:'影响版本',probability:'复现概率',occurred_at:'发生时间',steps:'复现步骤',actual:'实际结果',expected:'期望结果',screenshot:'脱敏截图',fix_note:'修复说明',failure_note:'退回原因',failure_evidence:'退回证据',resolution:'处理结果',reopens:'重新激活',release_version:'发布版本',release_note:'发版记录',released_at:'上线时间',branch:'分支',retrospective:'复盘',created:'创建时间',updated:'最近更新',done_at:'完成时间'}
@@ -40,13 +61,8 @@
       const summary=computed(()=>d.value?.projects.find(p=>p.id===project.value?.id))
       const linked=computed(()=>d.value.projects.filter(p=>p.kind!=='product'&&(p.products||[p.product]).includes(project.value.product)))
       const productId=name=>d.value.projects.find(p=>p.kind==='product'&&p.product===name)?.id
-      const menus=computed(()=>isProduct.value?[
-        ['总览',['产品概览',...groups[0][1].slice(1)]],
-        ['产品与计划',['产品路线图',...groups[1][1]]],
-        groups[2],
-        ['产品资产',[...(d.value.can_qa?['产品知识库','测试用例库']:props.prdAuthor?['产品知识库']:[]),'关联交付项目']],
-        ['管理',['产品团队','维护人员','流程与规范']]
-      ]:groups)
+      const productMenus=computed(()=>productMenu(d.value?.can_qa,props.prdAuthor))
+      const menus=computed(()=>isProduct.value?productMenus.value:groups)
       const manager=computed(()=>d.value?.admin||project.value?.roles[d.value.me]?.includes('项目管理员'))
       const config=computed(()=>draft.value||project.value)
       const all=computed(()=>Object.keys(routes).flatMap(k=>d.value[k].map(row=>({...row,kind:k}))))
@@ -138,7 +154,7 @@
         ['需求跟踪矩阵','测试总览'].includes(page.value)?'DeliveryTrace':
         ['产品路线图','产品计划总览','待发版'].includes(page.value)?'DeliveryRelease':['待指派','分流总览'].includes(page.value)?'DeliveryDispatch':(page.value==='产品概览'||groups[0][1].includes(page.value))?'DeliveryReports':page.value==='Bug 管理'?'DeliveryBugs':Object.values(routes).includes(page.value)?'DeliveryWork':'')
       const reset=ref(0)
-      let serial=0,timer
+      let serial=0,timer,firstLoad,entryRequest=0
       const paused=()=>busy.value||switching.value||draft.value||productForm.value||
         Array.from(document.querySelectorAll('.rd-dialog')).some(el=>el.getClientRects().length)
       // Recheck authorization and identity on a fresh workspace snapshot. A card
@@ -240,7 +256,7 @@
         link:(id,token)=>patrolAction({decision_id:id,token},'link')})
       function go(target,id=0,fromAssistant=false){
         if(target==='测试计划'){emit('plan',id,d.value.plans.find(x=>x.id===id)?.library_id);return}
-        if(target==='产品知识库'||target==='测试用例库'){emit('asset',target,project.value);return}
+        if(isAsset(target)){emit('asset',target,project.value);return}
         if(isProduct.value&&target==='项目设置')target='产品团队'
         if(isProduct.value&&target==='研发健康度')target='产品概览'
         page.value=target;focusId.value=target==='产品路线图'?-1:id
@@ -332,14 +348,49 @@
           return true
         }finally{switching.value=false}
       }
+      const picker=ref(null)
+      async function openEntry(label){
+        const request=++entryRequest
+        if(!d.value)await firstLoad
+        if(request!==entryRequest||!d.value||paused()||detail.value||todo.value||picker.value)return false
+        const create=d.value.admin&&createTabs.has(label)
+        if(tabs.includes(label)||create){
+          const next=create?createTabs.get(label):label
+          if(!atHome.value||page.value==='流程与规范')home(next)
+          else tab.value=next
+          if(create)label==='新建产品'?newProduct():configure(true)
+          return true
+        }
+        if(label==='流程与规范'||(!atHome.value&&project.value&&hasMenu(menus.value,label))){
+          go(label)
+          return true
+        }
+        const product=hasMenu(productMenus.value,label),delivery=hasMenu(groups,label)
+        if(!product&&!delivery)return false
+        // Only the authenticated overview identifies workspaces available to the user.
+        // Never infer the target from the first row or a previously visited team.
+        picker.value={label,kind:product&&delivery?'产品或项目':product?'产品':'交付项目',
+          choices:d.value.projects.filter(p=>p.kind==='product'?product:delivery)}
+        return true
+      }
+      async function chooseEntry(id){
+        if(!picker.value?.choices.some(p=>p.id===id))return
+        const {label}=picker.value
+        picker.value=null
+        if(!isAsset(label))return selectProject(id,label)
+        // Product assets open outside the hub. Recheck access after fetching the product.
+        if(!await selectProject(id))return
+        if(hasMenu(menus.value,label))go(label)
+        else error.value='此功能已不可用，请核对当前账号和权限。'
+      }
       function refreshVisible(){if(!document.hidden)load(undefined,true)}
       onMounted(()=>{
-        load(0);timer=setInterval(refreshVisible,15000)
+        firstLoad=load(0);timer=setInterval(refreshVisible,15000)
         document.addEventListener('visibilitychange',refreshVisible)
       })
       onBeforeUnmount(()=>{
         document.removeEventListener('visibilitychange',refreshVisible)
-        clearInterval(timer);serial++
+        clearInterval(timer);serial++;entryRequest++
       })
       const storyDesk=Vue.inject('storyDesk',null)
       function panorama(){
@@ -348,7 +399,7 @@
         storyDesk.show(item)
       }
       return {storyDesk,panorama,reset,inspect,d,error,busy,updated,page,focusId,pane,groups,project,manager,screen,go,open,act,load,
-        configure,selectProject,openAssistantItem,draft,editing,person,config,directory,candidates,mods,saveProject,
+        configure,selectProject,openAssistantItem,openEntry,picker,chooseEntry,draft,editing,person,config,directory,candidates,mods,saveProject,
         routes,labels,personName,stamp,detail,chosen,reviewed,links,fields,history,todos,todo,comment,reply,
         stateOf,options,others,atHome,tab,work,home,switching,productForm,catalog,newProduct,saveProduct,shortcut,
         isProduct,summary,linked,productId,menus,
@@ -438,6 +489,18 @@
               <p>未分配测试的模块会交给研发负责人转派。{{project.modules.filter(m=>!project.qa_map[m]).join('、')||'所有模块均已分配测试。'}}</p>
             </div>
           </template>
+          <el-dialog v-if="picker" :model-value="true" @close="picker=null" width="min(92vw,460px)"
+            class="rd-dialog rd-entry" append-to-body :title="'选择'+picker.kind">
+            <p class="rd-muted">打开「{{picker.label}}」</p>
+            <div class="rd-entry-list" v-if="picker.choices.length">
+              <button v-for="p in picker.choices" :key="p.id" type="button" class="rd-btn" @click="chooseEntry(p.id)">
+                <span class="rd-tag" :class="{ok:p.kind==='product'}">{{p.kind==='product'?'产品':'项目'}}</span>
+                <span>{{p.kind==='product'?p.product:p.product+' / '+p.title}}</span>
+              </button>
+            </div>
+            <p v-else role="status" class="rd-context">暂无可访问的{{picker.kind}}，请联系管理员核对团队分工。</p>
+            <template #footer><button type="button" class="rd-btn" @click="picker=null">取消</button></template>
+          </el-dialog>
           <el-dialog :model-value="!!productForm" @close="productForm=null" width="min(94vw,560px)" class="rd-dialog rdp-create" append-to-body title="新建产品" :close-on-click-modal="false">
             <form v-if="productForm" @submit.prevent="saveProduct" class="rd-fields">
               <div class="rd-wide rd-bar">

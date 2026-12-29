@@ -107,6 +107,41 @@ def test_manual(client):
     assert "单独输入数字或 # 加数字会按禅道研发需求处理" not in md.text
 
 
+def test_navigation_paths_in_manual(client):
+    manual = client.get("/api/guide/manual.md").text
+    for key, paths in {
+        "navigation": ("首页", "首页概览", "返回首页", "传统风格", "AI Native 风格", "退出登录"),
+        "simple_workspace": ("个人设置 → 本地记忆", "个人设置 → 我的记忆", "Ctrl+K", "⌘K", "业务规则",
+                             "新建测试计划", "多维统计报告", "长期未使用自动复核", "上传文档（含 Figma）"),
+        "rd_cockpit": ("需求中心 → 决策与度量 → 研发决策驾驶舱", "需求池权限"),
+        "ai_efficiency": ("需求中心 → 决策与度量 → AI 效能评估", "平台管理 → AI 服务 → AI 效能评估"),
+        "admin": ("成员与权限", "权限管理", "安全事件", "AI 效能评估"),
+        "product": ("首页 → 产品 Agent → 产品知识问答", "标准产品", "查看本地原文"),
+        "roles": ("平台管理 → 成员与权限 → 用户与角色", "新建用户", "标准产品学习", "平台管理 → 成员与权限 → 权限管理"),
+        "ai_security": ("平台管理 → 成员与权限 → 安全事件",),
+        "knowledge_access": ("平台管理 → 成员与权限 → 安全事件",),
+        "schedule": ("平台管理 → AI 服务 → 数字员工调度",),
+        "modes": ("平台管理 → AI 服务 → 模型配置", "ChatGPT 模式"),
+        "scene_models": ("平台管理 → AI 服务 → 模型配置", "四种模式", "应用推荐搭配"),
+        "model_evaluation": ("平台管理 → AI 服务 → 模型配置", "AI 服务 → AI 调用与反馈 → 调用统计"),
+        "credentials": ("平台管理 → AI 服务 → 模型配置 → 云端密钥", "OpenAI"),
+        "ai_usage": ("平台管理 → AI 服务 → AI 调用与反馈", "调用统计", "Token 消耗", "成本统计", "反馈与采纳率"),
+        "trace": ("平台管理 → AI 服务 → AI 执行追踪",),
+        "limits": ("平台管理 → 系统管理 → 系统参数配置",),
+        "undo": ("平台管理 → 系统管理 → 操作日志",),
+        "feedback": ("个人设置 → 我的意见", "平台管理 → 系统管理 → 意见管理"),
+        "guide": ("关闭指引", "原来", "ChatGPT 模式", "重新勾选"),
+    }.items():
+        chapter = manual.split(f'<a id="{key}"></a>', 1)[1].split('<a id=', 1)[0]
+        for path in paths:
+            assert path in chapter, (key, path)
+    for obsolete in ("在顶栏切换风格", "账号菜单", "返回工作台", "返回 AI 对话", "工作台 →",
+                     "平台管理 → 组织与权限", "平台管理 → AI 安全治理", "平台管理 → Agent 管理", "平台管理 → AI 使用分析", "AI 使用分析 →"):
+        assert obsolete not in manual
+    assert {"admin", "simple_workspace", "feedback", "product", "desk_assistant", "home_files"} <= set(guide.BY_ID["navigation"]["related"])
+    assert {"roles", "ai_security", "modes", "ai_usage", "ai_efficiency", "trace", "limits", "feedback", "undo", "runtime"} <= set(guide.BY_ID["admin"]["related"])
+
+
 def test_chapter_questions(client):
     articles = client.get("/api/guide").json()["articles"]
     manual = client.get("/api/guide/manual.md").text
@@ -125,6 +160,31 @@ def test_chapter_questions(client):
     assert guide.direct_match("现行 PRD 版本冲突怎么办？请帮我覆盖 #123 的内容") is None
     for key, prompt, expected in [
         ("navigation", "输入框里怎么换行？按回车就发出去了", "Shift"),
+        ("navigation", "在哪里切换首页风格？", "个人设置"),
+        ("navigation", "怎么返回首页？", "首页概览"),
+        ("navigation", "怎么退出登录？", "个人设置"),
+        ("navigation", "个人设置里有哪些功能？", "我的意见"),
+        ("navigation", "首页有哪些快捷操作？", "产品知识问答"),
+        ("navigation", "怎么从全部功能打开首页常用操作？", "全部功能"),
+        ("guide", "怎么关闭操作指引，回到刚才的页面？", "关闭指引"),
+        ("simple_workspace", "全部功能为什么搜不到某个入口？", "权限"),
+        ("simple_workspace", "为什么要先选择产品或项目？", "详情"),
+        ("simple_workspace", "怎么按旧名称找功能？", "AI 使用分析"),
+        ("simple_workspace", "本地记忆和我的记忆有什么区别？", "长期记忆"),
+        ("admin", "为什么我的平台管理菜单比管理员少？", "测试权限"),
+        ("admin", "在哪里查看 Agent 列表？", "AI 服务"),
+        ("admin", "成员与权限里有哪些功能？", "安全事件"),
+        ("pool", "如何进入需求中心？", "研发决策驾驶舱"),
+        ("rd_cockpit", "为什么打开需求中心直接进入驾驶舱？", "需求池权限"),
+        ("ai_efficiency", "在哪里查看 AI 效能评估？", "平台管理 → AI 服务"),
+        ("roles", "权限管理在哪里？", "下载原件"),
+        ("roles", "在哪里新建用户？", "用户与角色"),
+        ("roles", "如何修改已有用户的角色？", "保存"),
+        ("ai_usage", "在哪里看反馈与采纳率？", "AI 调用与反馈"),
+        ("ai_usage", "普通成员能看团队的调用统计吗？", "本人"),
+        ("feedback", "我的意见在哪里看回复？", "个人设置"),
+        ("feedback", "管理员怎么回复意见？", "系统管理"),
+        ("undo", "操作日志在哪里？", "测试权限"),
         ("ai_activity", "AI 处理过程在哪里打开？", "系统操作指引"),
         ("ai_activity", "怎么查看这条回答调用了哪些模型？", "最近 6 次"),
         ("ai_activity", "为什么加载更早记录后不自动刷新了？", "返回最新"),
@@ -167,7 +227,7 @@ def test_chapter_questions(client):
         ("product", "产品知识问答一直转圈，怎么查看进度？", "展开或收起"),
         ("product", "产品问答怎么查看本地原文和语雀参考？", "本地知识快照"),
         ("story_desk", "需求全景能用禅道编号查吗？", "本地编号"),
-        ("story_desk", "传统工作台哪些功能是演示？", "查看流程演示"),
+        ("story_desk", "传统风格首页哪些功能是演示？", "查看流程演示"),
         ("story_desk", "产品 Agent 和测试工作台在哪里看真实需求？", "研发需求与验收"),
         ("story_desk", "切到测试视角能看到用例详情吗？", "平台测试权限"),
         ("story_impact", "AI 评审会自动通过产品评审吗？", "不会"),
@@ -533,6 +593,26 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("怎么查看安全事件？", "ai_security"),
         ("如何修改文档密级？", "knowledge_access"),
         ("如何查看常见问题？", "guide"),
+        ("怎么切换到 AI Native 风格？", "navigation"),
+        ("个人设置在哪？", "navigation"),
+        ("我的工作台在哪里？", "navigation"),
+        ("怎么打开全部功能？", "simple_workspace"),
+        ("在哪里查看我的记忆？", "simple_workspace"),
+        ("平台管理有哪些功能？", "admin"),
+        ("如何打开用户与角色？", "roles"),
+        ("用户管理在哪里？", "roles"),
+        ("角色管理怎么打开？", "roles"),
+        ("AI 服务里的模型配置在哪？", "modes"),
+        ("如何打开 AI 使用分析？", "ai_usage"),
+        ("用户反馈在哪里看？", "ai_usage"),
+        ("如何进入 AI 调用与反馈？", "ai_usage"),
+        ("怎么查反馈与采纳率？", "ai_usage"),
+        ("如何查看意见管理？", "feedback"),
+        ("在平台管理怎么查 Token 消耗？", "ai_usage"),
+        ("Token 消耗在哪里看？", "ai_usage"),
+        ("分批分析的 Token 消耗如何计算？", "usage"),
+        ("Agent 管理在哪？", "admin"),
+        ("怎么查看操作日志？", "undo"),
         ("首页怎么同时提交多个测试问题？", "tabs"),
         ("首页怎么同时提交多个任务？", "tabs"),
         ("如何同时给多个小卡派活？", "delegate"),
@@ -705,6 +785,10 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("怎么开始模型对比评测？", "model_evaluation"),
         ("如何切换 AI 模型？", "modes"),
         ("怎么切换到 ChatGPT 模式？", "modes"),
+        ("AI 服务如何一键切换 ChatGPT 模式？", "modes"),
+        ("AI 服务的场景模型怎么应用推荐搭配？", "scene_models"),
+        ("AI 服务里怎么打开模型对比评测？", "model_evaluation"),
+        ("AI 服务怎么改 OpenAI Key？", "credentials"),
         ("在哪里申请 ChatGPT Key？", "credentials"),
         ("如何把场景模型换成 DeepSeek？", "scene_models"),
         ("如何修改 DeepSeek API Key？", "credentials"),
@@ -959,7 +1043,7 @@ def test_guide_current_paths_and_discovery():
         ("queue", "本人工作"), ("queue", "数字人管理"), ("queue", "提问已排队"),
         ("capacity", "账号并发"), ("files", "确认本次分析资料"),
         ("work_counts", "待审核用例"), ("output", "复用历史用例"), ("quality", "预期数值"),
-        ("roles", "角色管理"), ("ai_usage", "采纳率"), ("rule_search", "专用文档"),
+        ("roles", "用户与角色"), ("ai_usage", "反馈与采纳率"), ("rule_search", "专用文档"),
         ("handoff", "用户需求"), ("yuque", "手动补充"), ("assist", "模拟"), ("impact", "原标准范围"),
         ("product", "高级筛选"), ("feedback", "关联分析任务"), ("trace", "仅看异常和提醒"),
         ("retention", "保留设置"), ("diagnose", "漏测"),
@@ -975,7 +1059,7 @@ def test_guide_current_paths_and_discovery():
     assert "今日工作概览 → 测试数字员工" not in guide.manual()
     assert "在对话区按用途选择" not in guide.manual()
     modes = guide.excerpt(guide.BY_ID["modes"])
-    assert "平台管理 → Agent 管理 → 模型配置" in modes and "管理员" in modes
+    assert "平台管理 → AI 服务 → 模型配置" in modes and "管理员" in modes
     assert "在顶栏选择模型模式" not in guide.manual()
     for phrase in ("模型对比评测", "应用推荐搭配", "GPT-6.3 Astra", "确认评测", "全部切回 ChatGPT"):
         assert phrase in guide.manual()
@@ -984,6 +1068,32 @@ def test_guide_current_paths_and_discovery():
 
 
 @pytest.mark.parametrize("question, key, label", [
+    ("首页在哪里？", "navigation", "返回首页"),
+    ("怎么切换风格？", "navigation", "个人设置"),
+    ("如何返回工作台？", "navigation", "返回首页"),
+    ("传统工作台哪些功能是演示？", "story_desk", "查看流程演示"),
+    ("怎么回到 AI 对话？", "navigation", "继续对话"),
+    ("怎么返回 AI 对话？", "navigation", "继续对话"),
+    ("全部功能里能搜哪些功能？", "simple_workspace", "常用操作"),
+    ("平台管理 → AI 服务 → AI 调用与反馈 → Token 消耗", "ai_usage", "普通成员"),
+    ("平台管理 → AI 服务 → Agent 列表", "admin", "管理员"),
+    ("我的意见在哪里？", "feedback", "个人设置 → 我的意见"),
+    ("个人设置 → 我的意见", "feedback", "查看进度和回复"),
+    ("系统配置在哪里？", "limits", "系统参数配置"),
+    ("平台管理 → 成员与权限 → 用户与角色", "roles", "新建用户"),
+    ("平台管理 → 成员与权限 → 权限管理", "roles", "下载原件"),
+    ("平台管理 → 成员与权限 → 安全事件", "ai_security", "完整登录名"),
+    ("平台管理 → AI 服务 → AI 效能评估", "ai_efficiency", "决策与度量"),
+    ("需求中心 → 决策与度量 → AI 效能评估", "ai_efficiency", "平台管理"),
+    ("需求中心 → 决策与度量 → 研发决策驾驶舱", "rd_cockpit", "需求池权限"),
+    ("如何从需求中心打开需求全景？", "story_desk", "需求与交付"),
+    ("平台管理 → AI 服务 → AI 执行追踪", "trace", "仅管理员"),
+    ("平台管理 → 系统管理 → 操作日志", "undo", "自己的操作"),
+    ("平台管理 → 系统管理 → PRD 模板管理", "prd_templates", "新建模板"),
+    ("平台管理 → AI 服务 → 模型配置 → 云端密钥", "credentials", "管理员"),
+    ("成员与权限", "roles", "用户与角色"),
+    ("AI 对话在哪里？", "tabs", "测试工作台"),
+    ("如何关闭指引？", "guide", "原来的工作页面"),
     ('如何中断小卡的测试任务？', 'interrupt_job', '中断'),
     ('中断后怎么继续处理？', 'interrupt_job', '继续处理'),
     ('为什么点击中断后还在等待？', 'interrupt_job', '已发出'),
@@ -1022,11 +1132,12 @@ def test_guide_current_paths_and_discovery():
     ("变更后怎么发起协同复核？", "story_checks", "500 字"),
     ("巡检决策后怎么关联协作？", "risk_followup", "预览协作"),
     ("生产 Bug 已验证就能解除风险吗？", "risk_followup", "线上验证"),
-    ("传统风格在哪里看巡检待办？", "rd_patrol", "工作台 → 我的待办"),
+    ("传统风格在哪里看巡检待办？", "rd_patrol", "首页 → 我的待办"),
     ("为什么巡检问题没有进入我的待办？", "rd_patrol", "指定责任人"),
     ("小卡巡检会自动发版吗？", "rd_patrol", "不会代替"),
-    ("工作台怎么没有巡检待办？", "rd_patrol", "无对话权限"),
-    ("没有对话权限能看到巡检待办吗？", "rd_patrol", "仍可在工作台"),
+    ("首页怎么没有巡检待办？", "rd_patrol", "无对话权限"),
+    ("工作台怎么没有巡检待办？", "rd_patrol", "首页"),
+    ("没有对话权限能看到巡检待办吗？", "rd_patrol", "仍可在首页"),
     ("在哪里看巡检处理记录？", "rd_patrol", "最近 50 条"),
     ("巡检决策说明怎么填？", "rd_patrol", "500 字"),
     ("明天提醒是等到明天同一时间吗？", "rd_patrol", "北京时间"),
@@ -1219,7 +1330,8 @@ def test_workflow_help(question, key, label):
 
 
 def test_no_confident_answer_for_unknown_or_task_specific_questions():
-    for q in ("为什么我的采纳率是38%？", "如何在数字人管理里设置周末值班？", "为什么我的需求 #1234 有 226 项待澄清？", "语雀助手能替我删除附件吗？",
+    for q in ("帮我把张三设成平台管理员", "替我新建用户并分配角色", "我的意见 #122 处理完了吗？",
+              "为什么我的采纳率是38%？", "如何在数字人管理里设置周末值班？", "为什么我的需求 #1234 有 226 项待澄清？", "语雀助手能替我删除附件吗？",
               "现行 PRD 怎么导出成 PPT？", "替我把 PRD 恢复到版本 123",
               "帮我把 Figma 改成深色主题", "禅道 #1234 里的 Figma 为什么读取失败？",
               "帮我通过研发需求 #23 的技术评审", "替我把 SR #9 委派给小卡",
@@ -1266,7 +1378,8 @@ def test_screenshot_context_with_expanded_handbook(client, monkeypatch):
     assert all(step in sent[-1]["manual"]["prd_publish"] for step in publication["steps"])
 
     for key in ("story_desk", "story_impact", "story_checks", "risk_followup", "prd_precheck", "rd_review", "prd_editor",
-                "business_rules", "group_decisions", "rd_cockpit", "ai_efficiency"):
+                "business_rules", "group_decisions", "rd_cockpit", "ai_efficiency",
+                "navigation", "simple_workspace", "admin", "roles", "ai_usage", "feedback"):
         response = client.post("/api/guide/ask", data={"article_id": key, "question": question},
                                files=screenshot(), headers={"X-AI-Mode": "hybrid"})
         assert response.json()["route"] == "model" and sent[-1]["question"] == question

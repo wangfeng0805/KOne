@@ -95,14 +95,14 @@ window.PrdTemplates = {
     return {catalog,failed,open,edit,active,chosen,load,choose,add,remove,save,saving,variables,insert,body,viewMode,previewHtml};
   },
   template:`
-    <div class="pt-chooser" :class="{'pt-new':creating}">
+    <div class="pt-chooser" :class="{'pt-new':creating}" v-show="!menu">
       <select v-if="!manageOnly" :aria-label="creating?'文档模板':'加载 PRD 模板'" class="pt-select"
         :value="creating?(modelValue ?? catalog?.default_id):''" :disabled="disabled || !catalog" @change="choose">
         <option value="" :disabled="!creating">{{ !catalog?(failed?'加载失败':'加载模板中…'):creating?'空白文档':'选择模板' }}</option>
         <option v-for="item in catalog?.items" :key="item.id" :value="item.id">{{item.name}}{{item.id===catalog.default_id?'（默认）':''}}</option>
       </select>
       <button v-if="failed && !manageOnly" type="button" class="pt-manage" @click="load()">重试</button>
-      <button v-if="canManage" type="button" class="pt-manage" @click="load(true)">{{menu?'PRD 模板管理':'模板管理'}}</button>
+      <button v-if="canManage && !menu" type="button" class="pt-manage" @click="load(true)">模板管理</button>
       <el-dialog v-model="open" append-to-body title="PRD 模板管理" width="min(94vw, 940px)" destroy-on-close :close-on-click-modal="false">
         <div v-if="edit" class="pt-settings">
           <div class="pt-row">

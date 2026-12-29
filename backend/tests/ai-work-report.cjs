@@ -142,6 +142,10 @@ async function checkPatrolPolling(browser){
     const home=page.locator('.ai-native-home'), report=home.locator('.work-report'), form=home.locator('form');
     const input=form.locator('textarea'), submit=form.locator('button[type=submit]');
     const button=name=>page.getByRole('button',{name,exact:true});
+    const switchStyle=async name=>{
+      await button('个人设置').click();
+      await page.getByRole('menuitem',{name,exact:true}).click();
+    };
     const tab=(panel,name)=>panel.getByRole('button',{name,exact:true});
     const mine='本人工作', managed='数字人管理';
     const checkRoles=async (panel,selected,single=false)=>{
@@ -273,7 +277,7 @@ async function checkPatrolPolling(browser){
     assert.ok(await report.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     await page.setViewportSize({width:1440,height:900});
     patrol=[decision];
-    await page.getByText('传统风格',{exact:true}).click();
+    await switchStyle('传统风格');
     const traditional=page.locator('.kw .work-report');
     await traditional.getByText('生成用例草稿').waitFor();
     assert.match(await traditional.locator('.wr-heading').innerText(), /^今日工作概览\s*刷新$/);
@@ -288,13 +292,13 @@ async function checkPatrolPolling(browser){
     assert.equal(await hub.locator('button.ks-task').count(),2);
     if(process.env.KASI_SHOTS)
       await page.screenshot({path:path.join(process.env.KASI_SHOTS,'巡检待办-传统工作台.png')});
-    await button('我的工作台').click();
+    await button('首页概览').click();
     patrol=[];
     await tab(traditional,'刷新').click();
     await inbox(traditional).waitFor({state:'detached'});
     await button('我的待办').click();
     assert.equal(await inbox(hub).count(),0);
-    await button('我的工作台').click();
+    await button('首页概览').click();
     await tab(traditional,managed).click();
     await traditional.getByText(job.title).waitFor();
     await checkRoles(traditional,'测试');
@@ -304,7 +308,7 @@ async function checkPatrolPolling(browser){
     await tab(traditional,mine).click();
     await traditional.getByText(personal.title).waitFor();
     assert.equal(await traditional.locator('.wr-assign').count(),0);
-    await page.getByText('AI Native 风格',{exact:true}).click();
+    await switchStyle('AI Native 风格');
     await button('展开工作概览').click();
     await tab(report,managed).click();
 
@@ -465,11 +469,11 @@ async function checkPatrolPolling(browser){
     await page.reload();
     await inbox(home).getByText(decision.title).waitFor();
     assert.ok(await submit.isDisabled());
-    await page.getByText('传统风格',{exact:true}).click();
+    await switchStyle('传统风格');
     await page.reload();
     await page.locator('.kw-title').getByText('研发 Agent').waitFor();
     await inbox(hub).getByText(decision.title).waitFor();
-    await button('返回工作台').click();
+    await button('返回首页').click();
     await button('我的待办').click();
     await inbox(hub).getByText(decision.title).waitFor();
     assert.equal(await hub.locator('.ks-task').count(),0);

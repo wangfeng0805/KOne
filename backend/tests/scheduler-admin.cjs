@@ -66,7 +66,7 @@ const root = path.resolve(__dirname, '../../frontend');
     const open = async () => {
       await page.goto('http://fixture.test/');
       await page.locator('.workspace-nav').getByText('平台管理',{exact:true}).click();
-      await button('调用统计').waitFor();
+      await page.getByRole('navigation',{name:'平台管理菜单'}).getByRole('button',{name:'AI 调用与反馈'}).waitFor();
     };
     const shot = async name => {
       if (process.env.KASI_SHOTS)
@@ -80,6 +80,7 @@ const root = path.resolve(__dirname, '../../frontend');
     user.role = 'admin';
     await open();
     await entry.click();
+    assert.equal(await entry.getAttribute('aria-current'),'page');
     const panel = page.locator('.ap-scheduler');
     await panel.getByText('等待全局并发额度').waitFor();
     assert.equal(reads,1);
@@ -225,8 +226,9 @@ const root = path.resolve(__dirname, '../../frontend');
     await panel.getByRole('alert').filter({hasText:/权限/}).waitFor();
     assert.ok(!(await panel.innerText()).includes('测试一组'));
     assert.ok(!(await panel.innerText()).includes('fee0873'));
-    await button('调用统计').click();
+    await button('AI 调用与反馈').click();
     await panel.waitFor({state:'detached'});
+    assert.equal(await button('调用统计').getAttribute('aria-pressed'),'true');
     assert.deepEqual(errors,[]);
     console.log('Scheduler admin browser regression passed');
   } finally {await browser.close();}

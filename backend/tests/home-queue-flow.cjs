@@ -69,7 +69,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       const result=await receipt.json();
       if(result.status==='reading'){
         await page.locator('.ai-panel.embedded .employee-select').first().waitFor();
-        await button('工作台').click();
+        await button('首页').click();
       }
       return result;
     };

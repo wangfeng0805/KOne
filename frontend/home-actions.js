@@ -1,18 +1,21 @@
 // 快捷入口复用现有的业务助手。打开选择器只读，确认上传后才建立个人任务。
-window.HomeActions = {
-  props:['api','desk','libraryId','canQa','parseStory','state'],
-  emits:['knowledge','story','uploaded'],
-  setup(p,{emit}){
-    const {ref,computed,onBeforeUnmount,watch}=Vue
-    const actions=[
+window.homeEntries = (allowed,canQa) => {
+  const actions=[
       ['knowledge','产品知识问答','查规则，读原文','M3 4h18v13H9l-5 4v-4H3z M7 9h10M7 13h6'],
       ['cases','写用例','禅道需求或 PRD','M8 4H4v17h16V4h-4M8 2h8v5H8zM8 13l3 3 5-6'],
       ['prd','写 PRD','从用户需求起草','M14 3H4v18h16V11M10 15l1-4 8-8 3 3-8 8z'],
       ['versions','查版本状态','看进度与发布风险','M3 3v18h18M8 16v-5m5 5V5m5 11V8']
     ]
-    const available=computed(()=>actions.filter(([key])=>key==='cases'?p.canQa:
-      key==='prd'?p.desk.actions.some(a=>a.intent==='prd'):
-      key==='versions'?p.desk.actions.some(a=>a.intent==='readiness'):true))
+  return actions.filter(([key])=>key==='cases'?canQa:
+      key==='prd'?allowed.some(a=>a.intent==='prd'):
+      key==='versions'?allowed.some(a=>a.intent==='readiness'):true)
+};
+window.HomeActions = {
+  props:['api','desk','libraryId','canQa','parseStory','state','menuOnly'],
+  emits:['knowledge','story','uploaded'],
+  setup(p,{emit}){
+    const {ref,computed,onBeforeUnmount,watch}=Vue
+    const available=computed(()=>window.homeEntries(p.desk.actions,p.canQa))
     const panel=ref(''), query=ref(''), problem=ref(''), story=ref(''), file=ref(null)
     const list=ref([]), total=ref(0), loading=ref(false), submitting=ref(false)
     const title=computed(()=>({cases:'写用例',prd:'写 PRD · 选择用户需求',versions:'查版本状态'})[panel.value])
@@ -122,7 +125,7 @@ window.HomeActions = {
       open,close:()=>{stop();panel.value=''},load,select,search,useStory,upload}
   },
   template:`
-    <nav aria-label="快捷操作" class="home-actions">
+    <nav v-if="!menuOnly" aria-label="快捷操作" class="home-actions">
       <button v-for="[key,name,desc,icon] in available" type="button" :key="key" :aria-label="name"
         :disabled="key!=='knowledge' && (desk.busy||state.optionsOpen||submitting)" @click="open(key)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icon"/></svg>

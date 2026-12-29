@@ -67,7 +67,7 @@ const root = path.resolve(__dirname, '../../frontend');
     });
     await page.goto('http://fixture.test/');
     const button=name=>page.getByRole('button',{name,exact:true});
-    const home=()=>button('工作台').click();
+    const home=()=>button('首页').click();
     const start=async text=>{
       const field=page.locator('.ai-native-home textarea').first();
       await field.fill(text);await field.press('Enter');

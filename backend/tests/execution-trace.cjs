@@ -65,19 +65,24 @@ const timeline = {
     const open=async()=>{
       await page.goto('http://fixture.test/');
       await page.locator('.workspace-nav').getByText('平台管理',{exact:true}).click();
-      await button('调用统计').waitFor();
+      await page.getByRole('navigation',{name:'平台管理菜单'}).getByRole('button',{name:'AI 调用与反馈'}).waitFor();
     };
     await page.addInitScript(()=>localStorage.setItem('tc_token','fixture'));
     await open();
     assert.equal(await button('AI 执行追踪').count(),0);
+    assert.equal(await button('权限管理').count(),0);
+    assert.equal(await button('安全事件').count(),0);
+    assert.ok(await button('AI 效能评估').isVisible());
     assert.equal(calls.length,0);
     assert.equal(await button('系统运行日志').count(),0);
     role='admin';await open();await button('系统运行日志').click();
+    assert.equal(await button('系统运行日志').getAttribute('aria-current'),'page');
     await page.locator('.runtime-log td.rt-slow').filter({hasText:'3201'}).waitFor();
     const event=page.waitForRequest(r=>r.url().endsWith('/runtime-logs/browser'));
     await page.evaluate(()=>window.dispatchEvent(new ErrorEvent('error',{filename:location.origin+'/static/app.js?secret=abc',lineno:42,error:new TypeError('secret')})));
     assert.deepEqual((await event).postDataJSON(),{kind:'script',source:'app.js',line:42,error:'TypeError'});
     await button('AI 执行追踪').click();
+    assert.equal(await button('AI 执行追踪').getAttribute('aria-current'),'page');
     await view.getByText('test01',{exact:true}).waitFor();
     assert.match(await view.innerText(),/02:35/);
     const score=view.getByLabel('结果评分',{exact:true});

@@ -37,14 +37,16 @@ async function snapshot(page, name) {
 
 const button = (scope, name) => scope.getByRole('button', {name, exact:true});
 async function checkAccountMenu(page, admin=false) {
-  await page.locator('.topbar .el-dropdown').hover();
+  await button(page, '个人设置').click();
   const item = name => page.getByRole('menuitem', {name, exact:true});
   await item('退出登录').waitFor();
   assert.equal(await item('提意见').count(), 0);
-  assert.equal(await item('意见管理').count(), admin ? 1 : 0);
-  if (admin) return item('意见管理');
-  await page.locator('.ai-native-home h1').hover();
-  await item('退出登录').waitFor({state:'hidden'});
+  assert.equal(await item('意见管理').count(), 0);
+  await item('我的意见').click();
+  const history = await supportDialog(page, admin);
+  assert.equal(await button(history, '我的意见').getAttribute('aria-pressed'), 'true');
+  await history.locator('.el-dialog__headerbtn').click();
+  await history.waitFor({state:'hidden'});
 }
 
 async function supportDialog(page, admin=false) {
@@ -127,6 +129,11 @@ async function checkImage(dialog) {
     const content = '希望工作概览支持按日期切换，方便核对昨天生成的测试用例数量。';
     const reply = '已记录需求，日期筛选将随下一版工作台发布。感谢反馈！';
     await checkAccountMenu(user);
+    await button(user, '平台管理').click();
+    const memberMenu = user.getByRole('navigation', {name:'平台管理菜单'});
+    await memberMenu.waitFor();
+    assert.equal(await button(memberMenu, '意见管理').count(), 0);
+    await button(user, '首页').click();
     const mine = await openSupport(user);
     await mine.locator('textarea[aria-label="意见内容"]').fill(content);
     await mine.locator('input[type=file]').setInputFiles({name:'工作概览.png', mimeType:'image/png',buffer:screenshot});
@@ -140,8 +147,10 @@ async function checkImage(dialog) {
     const compose = await openSupport(manager, true);
     await compose.locator('.el-dialog__headerbtn').click();
     await compose.waitFor({state:'hidden'});
-    const management = await checkAccountMenu(manager, true);
-    await management.click();
+    await checkAccountMenu(manager, true);
+    await button(manager, '平台管理').click();
+    const management = manager.getByRole('navigation', {name:'平台管理菜单'});
+    await button(management, '意见管理').click();
     const all = await supportDialog(manager, true);
     assert.equal(await button(all, '意见管理').getAttribute('aria-pressed'), 'true');
     await all.getByText(content).first().waitFor();

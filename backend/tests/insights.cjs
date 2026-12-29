@@ -51,9 +51,11 @@ uvicorn.run(app,host='127.0.0.1',port=0)
     await page.getByPlaceholder('用户名').fill('admin');
     await page.getByPlaceholder('密码',{exact:true}).fill('insights-fixture');
     await page.getByPlaceholder('密码',{exact:true}).press('Enter');
+    const requirements=page.getByRole('navigation',{name:'需求中心菜单'});
+    const management=page.getByRole('navigation',{name:'平台管理菜单'});
     const cockpit=async()=>{
       await nav('需求中心');
-      await button('研发决策驾驶舱',page.locator('.ks-menu')).click();
+      await button('研发决策驾驶舱',requirements).click();
       await visible('.ki','V1.0');
     };
     await cockpit();
@@ -79,7 +81,8 @@ uvicorn.run(app,host='127.0.0.1',port=0)
     await button('应用并重新匹配').click();
     await visible('.ki-group','已归并 1 次');
     await nav('需求中心');
-    await button('AI 效能评估').click();
+    await button('AI 效能评估',requirements).click();
+    assert.equal(await button('AI 效能评估',requirements).getAttribute('aria-current'),'page');
     await visible('.ki','实际业务记录');
     await page.getByLabel('统计周期').selectOption('7');
     await visible('.ki','1 次 · 2 项');
@@ -92,7 +95,8 @@ uvicorn.run(app,host='127.0.0.1',port=0)
     await button('开始评测').click();
     await visible('.ki','未发现回退');
     await nav('平台管理');
-    await button('AI 效能评估').click();
+    await button('AI 效能评估',management).click();
+    assert.equal(await button('AI 效能评估',management).getAttribute('aria-current'),'page');
     await page.locator('.ki-sample summary').filter({hasText:'最近评测'}).click();
     await visible('.ki-sample','退款规则 V2');
     assert.deepEqual(errors,[]);

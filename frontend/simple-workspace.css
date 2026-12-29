@@ -21,3 +21,61 @@
 @media (max-width:1250px){.sc-trigger span {display:none}}
 @media (max-width:600px){.el-dialog.sc-dialog,.el-dialog.local-options {padding:16px;margin-top:5dvh}.sc-help{font-size:11px}}
 @media (min-width:901px) and (max-width:1250px){.layout .topbar {gap:6px;padding:0 10px}}
+
+/* Keep primary destinations together. Personal preferences live in the account menu. */
+.topbar .home-brand,.topbar .personal-trigger {
+  padding:0; border:0; background:transparent; color:inherit; font-family:inherit; cursor:pointer;
+}
+.topbar .home-brand { white-space:nowrap; font-weight:750 }
+.topbar .el-dropdown .personal-trigger {
+  color:#354967; font-size:13px; font-weight:600; border-radius:7px;
+  height:34px; padding:0 6px; gap:5px; max-width:none;
+}
+.topbar .personal-trigger:hover,.topbar .personal-trigger[aria-expanded=true] {background:#edf3ff;color:#174bb0}
+.topbar .home-brand:focus-visible,.topbar .personal-trigger:focus-visible,.sc-categories button:focus-visible {
+  outline:2px solid #265dd8; outline-offset:2px;
+}
+.personal-menu .personal-identity {display:flex;flex-direction:column;gap:4px;padding:12px 16px;max-width:230px;overflow-wrap:anywhere;border-bottom:1px solid #e4eaf4;color:#253855}
+.personal-identity small {color:#5b708e}
+.personal-menu .el-dropdown-menu__item {justify-content:space-between;gap:14px;min-width:164px;padding:8px 16px}
+.personal-menu .is-current-style {color:#2055c5;font-weight:600}
+.el-dialog.sc-dialog {margin:7dvh auto;max-height:86dvh;display:flex;flex-direction:column}
+.sc-dialog .el-dialog__body {min-height:0;display:flex;flex-direction:column}
+.sc-categories {display:flex;flex-wrap:wrap;gap:4px;margin-top:14px}
+.sc-categories button {font:inherit;font-size:13px;cursor:pointer;color:#485e7b;background:transparent;border:none;border-radius:7px;line-height:28px;padding:0 9px}
+.sc-categories button:hover {background:#f1f5fa}
+.sc-categories button[aria-pressed=true] {background:#e6efff;color:#1b50c4;font-weight:600}
+.sc-dialog #sc-list {min-height:60px;overscroll-behavior:contain;scroll-padding:6px}
+.sc-dialog #sc-list small {width:68px}
+.sc-dialog .sc-help {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+@media (min-width:901px) and (max-width:1150px) {
+  .topbar .brand>span:last-child {display:inline}
+  .topbar .workspace-nav button {padding-inline:3px;font-size:13px}
+}
+@media (min-width:1010px),(min-width:540px) and (max-width:900px) {
+  .topbar .sc-trigger span {display:inline}
+}
+@media (max-width:900px) {
+  .layout .topbar {height:auto;gap:6px;padding:6px 12px 0;flex-wrap:wrap}
+  .layout .topbar .el-dropdown,.layout .topbar .topbar-help {order:0;margin:0}
+  .layout .topbar .spacer {display:block;flex:1}
+  .layout .topbar .workspace-nav {flex-basis:100%;min-width:0;gap:4px;justify-content:space-around;order:6;height:38px}
+  .layout .topbar .workspace-nav button {padding-inline:2px}
+}
+@media (max-width:620px) {
+  .topbar .topbar-help button span {display:none}
+  .topbar .topbar-help button {width:30px;padding:0}
+  .topbar .topbar-help {gap:1px}
+  .layout .topbar {padding-inline:8px;gap:3px}
+  .layout .topbar .home-brand {font-size:13px}
+  .layout .topbar .sc-trigger {padding:6px}
+  .layout .topbar .el-dropdown .personal-trigger {padding:0 3px;font-size:12px;gap:3px}
+  .el-dialog.sc-dialog {margin:4dvh auto;max-height:92dvh;padding:15px}
+  .sc-categories button {padding:0 7px}
+  .sc-dialog #sc-list [role=option] {font-size:14px;gap:5px;padding-inline:6px}
+}
+@media (max-width:380px) {
+  .layout .topbar .home-brand>span:last-child {display:none}
+  .layout .topbar .workspace-nav {gap:0}
+  .layout .topbar .workspace-nav button {font-size:12px;padding-inline:0}
+}

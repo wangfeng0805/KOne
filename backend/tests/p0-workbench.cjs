@@ -60,12 +60,13 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       assert.equal(await page.locator('.kw-card').count(),5);
       if(process.env.KASI_SHOTS) await page.screenshot({path:path.join(process.env.KASI_SHOTS,'home.png')});
       assert.doesNotMatch(await page.locator('.kw').innerText(),/AI 评测中心|运营 Agent|客服 Agent/);
-      assert.deepEqual(await page.locator('.workspace-nav button').allTextContents(),['工作台','需求中心','研发管理','企业知识中心','平台管理']);
+      assert.deepEqual(await page.locator('.workspace-nav button').allTextContents(),['首页','需求中心','研发管理','企业知识中心','平台管理']);
       assert.doesNotMatch(await page.locator('.kw').innerText(),/场景演示|开始业务评审/);
       const side=page.locator('.ks-menu:visible');
-      for(const item of ['我的工作台','我的待办','最近使用','最近参与的需求']) assert.ok((await side.allTextContents()).join('').includes(item),item);
+      const homeMenu=page.getByRole('navigation',{name:'首页菜单'});
+      for(const item of ['首页概览','我的待办','最近使用','最近参与的需求']) await homeMenu.getByRole('button',{name:item,exact:true}).waitFor();
       await button('我的待办').click();
-      await button('我的工作台').click();
+      await button('首页概览').click();
       await button('需求中心').click();
       await side.getByText('需求池',{exact:true}).waitFor();
       await page.getByText("暂无需求",{exact:true}).waitFor();
@@ -93,7 +94,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       assert.doesNotMatch(await side.innerText(),/测试用例关联/);
       await page.keyboard.press('Escape');
       await page.locator('.rp-detail:visible').waitFor({state:'hidden'});
-      await button('工作台').click();
+      await button('首页').click();
       const writes=[];
       const watch=r=>{if(r.method()!=='GET') writes.push(r.method()+' '+r.url())};
       page.on('request',watch);
@@ -107,7 +108,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       assert.equal(await ur.locator('.ur-picker').count(),0);
       const menu=['用户需求','客户沟通'];
       assert.doesNotMatch(await side.innerText(),/研发与上线/);
-      assert.deepEqual(await side.locator('button').allTextContents(),['返回工作台',...menu]);
+      assert.deepEqual(await side.locator('button').allTextContents(),['返回首页',...menu]);
       await ur.getByText('UR-001',{exact:true}).waitFor();
       if(process.env.KASI_SHOTS) await page.screenshot({path:path.join(process.env.KASI_SHOTS,'project.png')});
       const requests=ur.locator('.ur-list-row');
@@ -187,7 +188,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await page.setViewportSize({width:1440,height:950});
       page.off('request',watch);
       assert.deepEqual(writes,[]);
-      await button('返回工作台').click();
+      await button('返回首页').click();
       for (const role of ['研发','运维']){
         await button(role+' Agent').click();
         await button('查看流程演示').click();
@@ -195,11 +196,11 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
         await button('下一步 →').click();
         await button('下一步 →').click();
         await button('返回第一步').click();
-        await button('返回工作台').click();
+        await button('返回首页').click();
       }
       await button('测试 Agent').click();
       await side.getByText('测试工作台',{exact:true}).waitFor();
-      assert.deepEqual(await side.locator('button:not(:disabled)').allTextContents(),['返回工作台','测试工作台','用例管理','测试计划与执行','用例评审与复核','AI对话','测试点覆盖矩阵']);
+      assert.deepEqual(await side.locator('button:not(:disabled)').allTextContents(),['返回首页','测试工作台','用例管理','测试计划与执行','用例评审与复核','AI对话','测试点覆盖矩阵']);
       assert.deepEqual(await side.locator('button:disabled').allTextContents(),['自动化测试']);
       assert.deepEqual(await page.locator('.kw-qa b').allTextContents(),['用例管理','测试计划与执行','用例评审与复核','AI对话','测试点覆盖矩阵']);
       await side.getByText('测试点覆盖矩阵',{exact:true}).click();
@@ -235,7 +236,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await page.locator('.el-message-box .el-button--primary').click();
       await button('取消产品助手授权').waitFor();
       await page.keyboard.press('Escape');
-      await button('工作台').click();
+      await button('首页').click();
       await button('产品 Agent').click();
       const input=page.getByPlaceholder('输入产品问题，可继续追问');
       await page.getByText('全部已授权产品知识',{exact:true}).waitFor();
@@ -314,7 +315,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await stories.filter({hasText:'UR-5971'}).click();
       const prd=await sr.locator('.sr-text').first().innerText();
       assert.match(prd,/未激活/);
-      await button('返回工作台').click();
+      await button('返回首页').click();
       await button('研发 Agent').click();
       await page.locator('.kw .sp-live').getByRole('button',{name:'需求全景',exact:true}).waitFor();
       assert.equal(await page.locator('.kw-project:visible,.sr-panel:visible').count(),0);
@@ -350,7 +351,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       assert.doesNotMatch(await sr.innerText(),/按单卡编号保存期限/);
       page.off('request',watch);
       assert.deepEqual(writes,[]);
-      await button('返回工作台').click();
+      await button('返回首页').click();
       await button('产品 Agent').click();
       await button('研发需求列表').click();
       await stories.filter({hasText:'UR-5971'}).click();
@@ -374,12 +375,23 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await pool.locator('.rp-row').filter({hasText:'CR 88'}).waitFor();
       await button('平台管理').click();
       assert.equal(await page.getByRole('tab',{name:'需求关联'}).count(),0);
-      for(const title of ['组织与权限','Agent 管理','AI 使用分析','集成管理','系统管理'])await side.getByText(title,{exact:true}).waitFor();
+      const management=page.getByRole('navigation',{name:'平台管理菜单'});
+      await management.waitFor();
+      assert.deepEqual(await management.locator('small').allTextContents(),['成员与权限','AI 服务','系统管理']);
+      assert.deepEqual(await management.locator('button').allTextContents(),['返回首页','用户与角色','权限管理','安全事件',
+        'Agent 列表','数字员工调度','模型配置','AI 调用与反馈','AI 效能评估','AI 执行追踪',
+        '系统参数配置','PRD 模板管理','意见管理','操作日志','系统运行日志']);
+      assert.doesNotMatch(await management.innerText(),/规划中/);
       await button('Agent 列表').click();
-      await button('采纳率').click();
+      await button('AI 调用与反馈').click();
+      await button('反馈与采纳率').click();
       await page.getByText(/已处理 .*条（含丢弃/).waitFor();
-      await button('角色管理').click();
+      await button('用户与角色').click();
       await page.locator('.antank-panel').getByText(/qa_test/).first().waitFor();
+      await button('新建用户').click();
+      assert.equal(await button('用户与角色').getAttribute('aria-current'),'page');
+      await button('返回用户与角色').click();
+      await page.locator('.kw-staff').filter({hasText:'qa_test'}).waitFor();
       await button('新建用户').click();
       const form=page.locator('.kw-account');
       await form.getByPlaceholder('至少 2 个字符').fill('trial_dev');
@@ -403,7 +415,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       assert.equal(await other.locator('.rp-example-row').count(),9);
       assert.equal(await other.getByText('返回真实数据').count(),0);
       assert.deepEqual(realQueries,[]);
-      await other.getByRole('button',{name:'返回工作台',exact:true}).click();
+      await other.getByRole('button',{name:'返回首页',exact:true}).click();
       await accountRow.locator('.el-select').click();
       await page.getByRole('option',{name:'项目',exact:true}).click();
       await page.keyboard.press('Escape');
@@ -411,10 +423,23 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await page.getByText(/角色已更新/).first().waitFor();
       await other.reload();
       await other.locator('.kw-title').filter({hasText:'研发 Agent'}).waitFor({timeout:6000});
-      await other.getByRole('button',{name:'需求中心'}).click();
-      await other.getByText(/当前角色无权查看需求池/).waitFor();
+      await other.getByRole('button',{name:'需求中心',exact:true}).click();
+      const requirements=other.getByRole('navigation',{name:'需求中心菜单'});
+      await requirements.locator('button.current').filter({hasText:'研发决策驾驶舱'}).waitFor();
+      assert.equal(await requirements.getByRole('button',{name:'需求池',exact:true}).count(),0);
+      await requirements.getByRole('button',{name:'AI 效能评估',exact:true}).click();
+      await other.locator('.ki').getByText(/实际业务记录/).first().waitFor();
+      assert.deepEqual(realQueries,[]);
+      const memberHeaders={Authorization:'Bearer '+await other.evaluate(()=>localStorage.getItem('tc_token'))};
+      assert.equal((await other.request.get(origin+'/api/platform/requirement-pool',{headers:memberHeaders})).status(),403);
+      assert.equal((await other.request.get(origin+'/api/platform/jobs',{headers:memberHeaders})).status(),403);
       await other.getByRole('button',{name:'平台管理'}).click();
-      assert.equal(await other.getByRole('button',{name:'角色管理'}).count(),0);
+      const otherMenu=other.getByRole('navigation',{name:'平台管理菜单'});
+      await otherMenu.waitFor();
+      assert.deepEqual(await otherMenu.locator('small').allTextContents(),['AI 服务']);
+      assert.deepEqual(await otherMenu.locator('button').allTextContents(),['返回首页','AI 调用与反馈','AI 效能评估']);
+      await otherMenu.getByRole('button',{name:'返回首页',exact:true}).click();
+      await other.getByRole('navigation',{name:'首页菜单'}).getByRole('button',{name:'首页概览'}).waitFor();
       await other.close();
       const created=await page.request.post(origin+'/api/users',{headers:{Authorization:'Bearer '+token},data:{username:'only_qa',password:'test-only-123',jobs:['QA']}});
       assert.ok(created.ok());
@@ -433,7 +458,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       if(process.env.KASI_SHOTS)await qa.screenshot({path:path.join(process.env.KASI_SHOTS,'assist-mobile.png')});
       await qa.close();
       await page.keyboard.press('Escape');
-      await button('工作台').click();
+      await button('首页').click();
       await button('测试 Agent').click();
       await side.getByText('测试工作台',{exact:true}).waitFor();
       await side.getByText('测试点覆盖矩阵',{exact:true}).waitFor();

@@ -661,7 +661,14 @@
         loadPlans();
       });
 
-      expose({ reload: loadPlans, openPlan, jumpToPlanStats });
+      expose({ reload: loadPlans, openPlan, jumpToPlanStats, openCreatePlan,
+        showPlans(){
+          if(mode.value!=='plans'||activePlan.value){
+            mode.value='plans';
+            backToPlans();
+          }
+        }
+      });
 
       return {
         mode,

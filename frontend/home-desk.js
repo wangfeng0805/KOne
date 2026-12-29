@@ -26,6 +26,7 @@ window.HomeDesk = (() => {
     add:'M12 5v14M5 12h14',send:'M5 19 19 5M7 5h12v12'
   };
   return {
+    panels,
     components:{DeskResult:window.WorkspaceAssistant.DeskResult},
     props:['desk','api','state','canQa','capabilities','jobs','loadJobs','submitText','confirmWrite'],
     emits:['import','resume','cases'],
@@ -66,7 +67,12 @@ window.HomeDesk = (() => {
         remember('import',file.name,summary);
         showLatest();
       }
-      expose({receipt,remember,showLatest});
+      function openTool(id){
+        if(busy.value || !p.capabilities.length)return;
+        if(id==='upload')return picker.value?.click();
+        if(Object.hasOwn(panels,id))return open(id);
+      }
+      expose({receipt,remember,showLatest,openTool});
       function sheet(file){
         if(!p.canQa){ h.error='导入用例需要测试权限。'; return; }
         emit('import',file||null,true);

@@ -47,6 +47,12 @@ const root = path.resolve(__dirname, '../../frontend');
       return route.fulfill({json:responses[p]||{}});
     });
     const button = name => page.getByRole('button',{name,exact:true});
+    const menu=page.getByRole('navigation',{name:'平台管理菜单'});
+    const tabs=page.getByRole('group',{name:'AI 调用与反馈',exact:true});
+    const checkTab=async name=>{
+      assert.equal(await menu.getByRole('button',{name:'AI 调用与反馈'}).getAttribute('aria-current'),'page');
+      assert.deepEqual(await tabs.locator('button[aria-pressed=true]').allTextContents(),[name]);
+    };
     const open = async () => {
       await page.goto('http://metrics.test/');
       await page.locator('.workspace-nav').getByText('平台管理',{exact:true}).click();
@@ -68,6 +74,8 @@ const root = path.resolve(__dirname, '../../frontend');
     await page.addInitScript(()=>localStorage.setItem('tc_token','fixture'));
     await open();
     await table.waitFor();
+    assert.deepEqual(await tabs.locator('button').allTextContents(),['调用统计','Token 消耗','成本统计','反馈与采纳率']);
+    await checkTab('调用统计');
     await text('全团队','本地调用','云端调用','失败','290','280','10','DeepSeek','最近调用','模型对比评测','云端 · OpenAI · ChatGPT 模式','OpenAI 标准估算');
     await line('qwen3.8','本地','免费');
     await line('custom-chat','未计价');
@@ -82,12 +90,14 @@ const root = path.resolve(__dirname, '../../frontend');
     assert.ok((await first.innerText()).includes('trace-0'));
     await button('Token 消耗').click();
     await table.waitFor();
+    await checkTab('Token 消耗');
     await text('2,916,000','2,415,000','501,000','缓存命中','32,000');
     await line('qwen3.8','140,000','21,000');
     await text('1,047 Token');
     await shot('tokens');
     await button('成本统计').click();
     await table.waitFor();
+    await checkTab('成本统计');
     await line('qwen3.8','免费','¥0');
     await line('deepseek-chat','¥5.91','历史');
     await line('custom-chat','未计价');
@@ -97,6 +107,16 @@ const root = path.resolve(__dirname, '../../frontend');
     await page.waitForFunction(()=>document.querySelector('.ap-usage').clientWidth<400);
     await shot('mobile');
     assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert.ok(await tabs.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await open();
+    await table.waitFor();
+    assert.ok(await menu.evaluate(el=>{
+      const home=el.querySelector('.ks-back').getBoundingClientRect();
+      const active=el.querySelector('[aria-current="page"]').getBoundingClientRect();
+      return home.left>=0 && active.left>=home.right && active.right<=el.getBoundingClientRect().right+1;
+    }), 'home and current platform item should be visible on mobile');
+    await button('成本统计').click();
+    await table.waitFor();
     await page.setViewportSize({width:1440,height:994});
     body={...sample,summary:{...summary,calls:291,unknown_calls:1,unpriced:3},
       models:models.concat({provider:'unknown',model:'legacy',calls:1,cost:null,unpriced:1,priced:0})};
@@ -117,14 +137,60 @@ const root = path.resolve(__dirname, '../../frontend');
     user.role='member';
     await open();
     await table.waitFor();
+    assert.deepEqual(await menu.locator('small').allTextContents(),['AI 服务','系统管理']);
+    assert.deepEqual(await menu.locator('button').allTextContents(),['返回首页','AI 调用与反馈','AI 效能评估','操作日志']);
     await text('仅本人','小卡','未计价');
-    await button('采纳率').click();
+    await button('反馈与采纳率').click();
     await page.getByText('80.0%',{exact:true}).waitFor();
-    await button('用户反馈').click();
-    await page.getByText(/直接采纳 5/).waitFor();
+    await checkTab('反馈与采纳率');
+    await text('仅本人','直接采纳 5','修改采纳 3','丢弃 2','已处理 10 条');
     body={agents:{},models:[],scenes:[],feedback:{},recent:[],summary:{calls:0}};
+    await button('刷新').click();
+    await panel.getByText('暂无已处理记录',{exact:true}).waitFor();
     await button('成本统计').click();
     await panel.getByText('暂无模型调用记录').waitFor();
+    // Use an isolated panel to cover both initial navigation and legacy direct calls.
+    const routes=await page.evaluate(async()=>{
+      const requested=[],actions=[],active=[];
+      let finishFirst;
+      const api=async path=>{
+        requested.push(path);
+        if(path!=='/api/platform/jobs') return {agents:{},feedback:{}};
+        if(!finishFirst) return new Promise(resolve=>finishFirst=resolve);
+        return {users:[{id:1,name:'成员',username:'demo',role:'admin'}],options:[],labels:{}};
+      };
+      for(const role of ['member','admin']){
+        const el=document.createElement('div');
+        const app=Vue.createApp(PlatformPanel,{api,user:{role,agents:{}},initialTab:'users',onAction:id=>actions.push(id)});
+        app.component('split-pane',SplitPane).provide('paneAccount',Vue.ref(role)).use(ElementPlus);
+        const panel=app.mount(el);
+        await Vue.nextTick();
+        active.push(el.querySelector('h1')?.textContent||'');
+        if(role==='member'){
+          for(const id of ['staff','users','newUser','permissions','security','model','scheduler','traces','agents','systemParameters',
+            'runtime','templates','support','logs','backup']) await panel.show(id);
+          active.push(el.querySelector('h1')?.textContent||'');
+        }else{
+          // Returning to the same page must not let a stale request replace the fresh list.
+          await panel.show('newUser');
+          await panel.show('staff');
+          finishFirst({users:[],options:[],labels:{}});
+          await new Promise(resolve=>requestAnimationFrame(resolve));
+          active.push(el.querySelector('.kw-staff strong')?.textContent||'');
+          await panel.show('rate');
+          active.push(el.querySelector('.ap-usage-tabs [aria-pressed=true]').textContent);
+          await panel.show('metrics');
+          active.push(el.querySelector('.ap-usage-tabs [aria-pressed=true]').textContent);
+          await panel.show('templates');
+        }
+        app.unmount();
+      }
+      return {requested,actions,active};
+    });
+    assert.deepEqual(routes,{
+      requested:['/api/platform/jobs','/api/platform/jobs','/api/platform/jobs','/api/platform/metrics','/api/platform/metrics'],
+      actions:['templates'],active:['','','用户与角色','成员','反馈与采纳率','调用统计']
+    });
     assert.deepEqual(errors,[]);
     console.log('Model usage, cost, token and feedback panels passed');
   } finally {await browser.close();}

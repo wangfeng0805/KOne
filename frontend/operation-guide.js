@@ -213,8 +213,8 @@ window.OperationGuide = {
           <h2 id="og-title">系统操作指引</h2>
           <button type="button" v-if="faqCount" class="og-faq-toggle" :aria-pressed="faq"
             @click="navigate(current?.id || article.id,!faq)">常见问题 <span>{{faqCount}}</span></button>
-          <button type="button" class="og-close" @click="close" aria-label="关闭操作指引" title="关闭并返回工作台（Esc）">
-            <span>返回工作台</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+          <button type="button" class="og-close" @click="close" aria-label="关闭操作指引" title="关闭指引（Esc）">
+            <span>关闭指引</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
           </button>
         </header>
         <div class="og-tabs">
