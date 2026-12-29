@@ -78,6 +78,8 @@ def _load(db, teams, intent):
             key = "plan_id" if kind == "stories" else "tracking_plan_id"
             if fields.get(key):
                 plan_ids.add(fields[key])
+    if intent in ("readiness", "release", "panorama", "today"):
+        patrol.delivery_evidence.annotate(db, rows)
     return rows, patrol._plan_counts(db, plan_ids, lock=False)
 
 

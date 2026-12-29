@@ -326,3 +326,64 @@ window.DeliveryDelegate = {
       <div v-if="state.error" class="rdr-error" role="alert">{{ state.error }}</div>
     </div>`
 }
+
+// The server exposes this control only to a team's eligible QA or platform administrator.
+window.DeliveryAutomation = {
+  props:['settings','project'],
+  emits:['saved','open'],
+  setup(p,{emit}){
+    const {api} = Vue.inject('deliveryReview')
+    const confirming=Vue.ref(false), busy=Vue.ref(false), error=Vue.ref('')
+    const modes={local:'本地模式',hybrid:'混合模式',cloud:'云端模式'}
+    Vue.watch(()=>p.settings,()=>{confirming.value=false; error.value=''})
+    async function save(){
+      if(busy.value)return
+      busy.value=true
+      error.value=''
+      try{
+        const next=await api('/api/delivery/delegate/automation',{
+          method:'PUT',json:{project_id:p.project.id,enabled:!p.settings.enabled,
+            expected_mode:p.settings.enabled?null:p.settings.current_mode},quiet:true
+        })
+        emit('saved',next)
+        confirming.value=false
+      }catch(e){error.value=e.message || '未保存，请重新加载后重试'}
+      finally{busy.value=false}
+    }
+    return {confirming,busy,error,modes,save}
+  },
+  template:`
+    <section class="rdr-panel rdr-automation" aria-label="评审通过后自动委派">
+      <div class="rd-bar">
+        <strong>评审通过后自动委派</strong>
+        <span v-if="settings.mine" class="rd-tag">已开启 · 我的小卡 · {{ modes[settings.mode] }}</span>
+        <span v-else-if="settings.enabled" class="rd-muted">团队已有其他负责人开启</span>
+        <span v-else class="rd-muted">未开启 · 可逐条手动委派</span>
+        <span class="rd-spacer"></span>
+        <button v-if="settings.can_change && !confirming" type="button" class="rd-link" @click="confirming=true">
+          {{settings.enabled?'关闭自动委派':'开启自动委派'}}
+        </button>
+      </div>
+      <template v-if="confirming">
+        <p v-if="settings.enabled">关闭后不再自动委派新需求，已提交的任务仍会继续。其他测试成员可接手开启。</p>
+        <template v-else>
+          <p>本团队仅一人可开启。今后关联 PRD 版本的研发需求通过产品和技术评审后，将交给您的小卡。已通过的轮次不补派。</p>
+          <p>授权按{{ modes[settings.current_mode] || '当前模型模式' }}处理本轮需求、验收标准、PRD、技术设计和快照文字。不读取禅道关联任务、历史用例库、公司知识库或个人长期记忆。</p>
+          <p v-if="settings.current_mode!=='local'">所选模式可能调用云端模型并产生费用，请确认本轮资料允许使用该模式。</p>
+          <p>小卡自动分析并生成草稿、自检，疑点和审核进入您的待办。只有人工采纳才会入库。</p>
+        </template>
+        <div class="rd-bar">
+          <button type="button" class="rd-btn small primary" :disabled="busy" @click="save">{{settings.enabled?'确认关闭':'确认开启'}}</button>
+          <button type="button" class="rd-link" :disabled="busy" @click="confirming=false;error=''">取消</button>
+        </div>
+        <p v-if="error" role="alert" class="rdr-error">{{error}}</p>
+      </template>
+      <details v-if="settings.missed?.length" open>
+        <summary>未入队（{{settings.missed.length}}） · 请打开需求详情手动委派</summary>
+        <p v-for="item in settings.missed" :key="item.story_id">
+          <button type="button" class="rd-link" @click="$emit('open',item.story_id)">SR #{{item.story_id}} · 第 {{item.round_id}} 轮</button>
+          {{item.reason}}
+        </p>
+      </details>
+    </section>`
+}

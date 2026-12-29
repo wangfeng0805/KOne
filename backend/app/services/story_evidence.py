@@ -12,6 +12,7 @@ from ..ai_platform.trace_privacy import sanitize
 from ..models import FeaturePrdRevision, FeatureSpec, TestCase, TestPlan, TestPlanCase
 from . import feature_prd, llm
 from .delivery_review import ReviewRound
+from .delivery_evidence import lines as criterion_lines
 
 
 def _lines(before: str, after: str) -> tuple[list[str], bool]:
@@ -159,7 +160,7 @@ def criteria(db: Session, story: dict, tasks: list, bugs: list, qa: bool) -> tup
             if stale:
                 label += f"（现为 r{c.revision}，请核对版本）"
             evidence.append((_normal(c.title), label, stale or c.exec_status != 'passed'))
-    lines = [item.strip() for item in re.split(r'[\n；;。]+', story.get('criteria', '')) if item.strip()]
+    lines = criterion_lines(story)
     out = []
     for line in lines[:80]:
         key = _normal(re.sub(r'^\s*\d+[.、)）]\s*', '', line))[:240]

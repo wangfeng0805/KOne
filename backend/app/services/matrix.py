@@ -17,8 +17,10 @@ from ..domain.text_rules import (
     find_rule_conflicts,
     split_lines,
 )
-from ..models import GenerationJob, TestCase
-from . import advice, coverage, decision_scope, enterprise, regression_suggestions
+from ..models import GenerationJob, Library, Profile, TestCase, User
+from . import advice, business_rules, coverage, decision_scope, enterprise, regression_suggestions
+from .auth import require_qa
+from .point_evaluation import _vendors
 
 ACTIONS = MATRIX_ACTIONS
 _conflicts = find_rule_conflicts
@@ -43,16 +45,53 @@ def _scope(job):
     return job.owner, job.state["library_id"]
 
 
+def _designs(db, job):
+    """Only an explicit assignment can authorize approved designs. Design hints are simulated."""
+    state = job.state
+    assignment = state.get("delegation") or {}
+    library = state.get("library_id")
+    if (not library or state.get("delivery_review") or assignment.get("delivery")
+            or assignment.get("employee") != "kasiqa" or "knowledge" not in assignment.get("sources", [])
+            or assignment.get("library_id", library) != library):
+        return []
+    scope = context(state)
+    if not scope["product"]:
+        return []
+    actor = db.query(User).filter_by(username=job.owner).populate_existing().one_or_none()
+    if not actor or not db.get(Library, library, populate_existing=True):
+        return []
+    # The assignment can outlive a role change, including within a long model turn.
+    db.get(Profile, actor.id, populate_existing=True)
+    try:
+        require_qa(actor, db)
+    except HTTPException:
+        return []
+    module = (state["confirmed"].get("hierarchy") or {}).get("module_name") or ""
+    return business_rules.resolve(db, library, stage="approved", audience="qa", module=module, **scope)
+
+
+def _applicable(rule, version, row):
+    """A vendor mentioned only in a rule cannot make the point vendor-specific."""
+    vendors = _vendors(" ".join((rule.project, rule.module, version.title, version.content, version.source)))
+    if not vendors:
+        return True
+    system = (row.get("refinement") or {}).get("system", "")
+    subject = " ".join((row.get("source", ""), row.get("point", ""), system or ""))
+    return system != "跨系统通用" and len(vendors) == 1 and _vendors(subject) == vendors
+
+
 def _suggest(db, job, row):
     if not source_allowed(job, "knowledge") or row.get("dimension") in ("资料缺失", "范围确认"):
         return []
     query = " ".join(row.get(k, "") for k in FIELDS).strip()
     shortlist = (job.state.get("confirmed") or {}).get("shortlist", [])
     hits = enterprise.retrieve(db, *_scope(job), query, **context(job.state), limit=3)
-    return list(dict.fromkeys([*shortlist, *(h["id"] for h in hits)]))
+    designs = [(r, v) for r, v in _designs(db, job) if _applicable(r, v, row)]
+    approved = business_rules.ranked(designs, query, "approved", 3)
+    return list(dict.fromkeys([*shortlist, *(h["id"] for h in approved + hits)]))
 
 
-def evidence(db, job, ids, strict=True):
+def evidence(db, job, ids, strict=True, *, points=()):
     ids = list(dict.fromkeys(ids))
     if not ids:
         return {}
@@ -60,11 +99,24 @@ def evidence(db, job, ids, strict=True):
         if strict:
             raise HTTPException(403, "本次委派未授权使用公司知识库")
         return {}
+    documents = [key for key in ids if not key.startswith("br:")]
     available = {
         h["id"]: h
-        for n in range(0, len(ids), 200)
-        for h in enterprise.resolve(db, *_scope(job), ids[n : n + 200], **context(job.state))
+        for n in range(0, len(documents), 200)
+        for h in enterprise.resolve(db, *_scope(job), documents[n : n + 200], **context(job.state))
     }
+    # A design pin cannot be introduced by the initial question card / shortlist.
+    # Never replace an expired ID by a new revision or a matching standard rule.
+    if points and len(documents) != len(ids):
+        pins = set(ids) - set(documents)
+        for rule, version in _designs(db, job):
+            item = business_rules.citation(rule, version, "approved")
+            key = item["id"]
+            if key not in pins:
+                continue
+            linked = [p for p in points if key in p.get("suggestions", [])]
+            if linked and all(_applicable(rule, version, p) for p in linked):
+                available[key] = item
     if strict and set(ids) != set(available):
         raise HTTPException(409, "引用的产品规则已更新或不可用，请重新匹配并核对原文")
     return available
@@ -72,7 +124,7 @@ def evidence(db, job, ids, strict=True):
 
 def suggested_sources(db, job, points):
     ids = [key for p in points for key in p.get("suggestions", [])]
-    return evidence(db, job, ids, strict=False) if ids else {}
+    return evidence(db, job, ids, strict=False, points=points) if ids else {}
 
 
 def point_conflicts(point, visible):
@@ -449,7 +501,7 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
         if selected and action == MatrixAction.REUSE and not refs:
             raise HTTPException(422, "复用需要关联历史用例")
         if selected:
-            rules = evidence(db, job, keys)
+            rules = evidence(db, job, keys, points=[row])
             if submitting and not fields["clarification"] and find_rule_conflicts(row, rules.values()):
                 raise HTTPException(
                     422, f"{row['id']} 引用规则与需求或其他依据可能冲突，请填写澄清结果并重新匹配"
@@ -476,7 +528,7 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
 def attach_context(db, job, batch):
     """Resolve the selected subset again just before calling the model."""
     evidence(db, job, job.state.get("decision_rules", []))
-    available = evidence(db, job, [key for p in batch for key in p.get("evidence_ids", [])])
+    available = evidence(db, job, [key for p in batch for key in p.get("evidence_ids", [])], points=batch)
     enriched = []
     for p in batch:
         regression_suggestions.check(db, job, p.get("_regression"))
@@ -504,7 +556,13 @@ def validate_acceptance(db, job, draft, data):
         for key in ("version", "product"):
             if context(job.state)[key] and context(job.state)[key] != data.get(key):
                 raise HTTPException(409, "引用规则的产品或版本已变化，请重新分析")
-        evidence(db, job, ids)
+        if any(key.startswith("br:") for key in ids):
+            module = (job.state["confirmed"].get("hierarchy") or {}).get("module_name") or ""
+            if (data.get("library_id") != job.state["library_id"] or (data.get("module_name") or "") != module
+                    or (data.get("version") or "") != context(job.state)["version"]
+                    or data.get("projects", []) != ([project] if project else [])):
+                raise HTTPException(409, "引用设计规则的适用范围已变化，请重新分析")
+        evidence(db, job, ids, points=points)
     for p in points:
         regression_suggestions.check(db, job, p.get("_regression"))
         for ref in p.get("references", []):

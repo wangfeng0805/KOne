@@ -145,6 +145,13 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
           await dlg.getByLabel('提出人').evaluate(el=>el.closest('label').scrollIntoView({block:'start'}))
           await capture(p,'三人迭代提单')
         }
+        if(label==='发布版本'){
+          const submit=dlg.locator('button[type=submit]')
+          assert.ok(await submit.isDisabled())
+          await dlg.getByLabel('我已核对本次范围').check()
+          assert.ok(await submit.isDisabled())
+          await dlg.getByLabel('例外理由').fill('历史回归缺少登记，上线前补验证')
+        }
         if(label==='提交产品评审')await button(dlg,'跳过预检').click()
         const response=p.waitForResponse(r=>r.url().endsWith('/api/delivery')&&r.request().method()==='POST')
         await dlg.locator('button[type=submit]').click()

@@ -43,6 +43,10 @@ with SessionLocal() as db:
     for who, title, lane in [(2,"退款接口联调","后端"),(3,"验证退款入账","测试"),(4,"验收退款入账","产品验收")]:
         seed("tasks",123+who,title,"未开始",story_id=123,type=lane,assignee=who,end=due,
              start=today.isoformat(),spent=0,remaining=2,estimate=2)
+    seed("stories",130,"售后证据演练","测试中",request_id=104,iteration_id=103,assignee=3,ui=False,
+         description="隔离演练",criteria="订单编号一致；重复请求无新增")
+    seed("tasks",131,"测试订单","进行中",story_id=130,type="测试",assignee=3,end=due,
+         start=today.isoformat(),spent=1,remaining=1,estimate=2)
     seed("stories",124,"退票计划变更","待产品评审",description="按票退款",criteria="提交退款应显示剩余可用票",
          request_id=104,iteration_id=103,assignee=1,ui=True)
     db.flush()
@@ -65,6 +69,17 @@ with SessionLocal() as db:
                 prd_revisions=[dict(feature_id=1,revision_id=1,expected_updated_at=ts.isoformat())]),db.get(Project,11))
     delivery_review.submit(ctx,ctx.get("stories",124),"")
     db.flush()
+    from app.services.delivery_analysis import ReviewJob
+    from app.services import jobs
+    review=db.query(delivery_review.ReviewRound).one()
+    review.status="已通过"
+    job=jobs.create(db,"tester","委派任务演练","completed",[])
+    job.state.update(library_id=1,delivery_review=dict(project_id=11,story_id=124,round_id=1),
+                     delegation=dict(employee="kasiqa",delivery=True,worker_id=None,sources=[],include_tasks=False))
+    jobs.append(job,"请核对本轮采纳记录")
+    jobs.save(job)
+    db.flush()
+    db.add(ReviewJob(review_id=review.id,actor_id=3,job_id=job.id))
     f.updated_at=ts+timedelta(days=1)
     feature_prd.set_body(db,f,"按票退款，未退票保持有效","pm",f.updated_at)
     db.commit()
@@ -169,6 +184,28 @@ uvicorn.Server(uvicorn.Config(app,log_level="warning")).run(sockets=[sock])
     await btn('查看研发需求').click()
     await p.locator('.rd-hub').waitFor()
     await p.locator('.desk-panel:visible').waitFor()
+    await login('tester')
+    await enter('查看需求 #130 的验收依据')
+    await panel().getByRole('checkbox',{name:/订单编号一致/}).check()
+    await panel().getByRole('checkbox',{name:/重复请求无新增/}).check()
+    await panel().getByLabel('核验方式').selectOption({label:'人工核验'})
+    await panel().getByLabel('人工记录编号').fill('UAT-123')
+    assert.ok(await btn('登记验收依据').isDisabled())
+    await panel().getByLabel('实际验证结果').fill('两次返回同一编号')
+    await btn('登记验收依据').click()
+    await btn('确认登记').click()
+    await panel().getByText('有效依据 2 / 2',{exact:true}).waitFor()
+    await btn('刷新').click()
+    await panel().getByText('有效依据 2 / 2',{exact:true}).waitFor()
+    assert.equal(await panel().getByText(/人工核验 · UAT-123/).count(),2)
+    await p.setViewportSize({width:390,height:844})
+    assert.ok(await panel().evaluate(el=>el.scrollWidth<=el.clientWidth+2))
+    await panel().getByLabel('关闭需求全景').click()
+    await enter('查看需求 #124 的验收依据')
+    await btn('打开小卡任务').waitFor()
+    assert.match(await panel().innerText(),/本轮小卡任务/)
+    await btn('打开小卡任务').click()
+    await p.getByText('请核对本轮采纳记录',{exact:false}).first().waitFor()
     assert.deepEqual(errors,[])
     console.log('PASS V2.4 PRD comparison, acceptance evidence, team scope, request, assignee inbox, reply, refresh and real delivery link')
   }catch(e){

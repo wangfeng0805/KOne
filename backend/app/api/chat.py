@@ -578,6 +578,7 @@ def chat_stream(body: ChatRequest, user: User = Depends(require_qa), auth_db=Dep
     action = (body.card_action or {}).get("type")
     question = None
     database = True
+    review_only = False
     if not body.new_job and (not body.job_id or action == "question"):
         if (body.attachment_ids or action not in (None, "question") or not body.message.strip()
                 or not body.job_id and re.search(r"(生成|编写|新增|设计|写).{0,20}(用例|测试点)|^需求[：:]", body.message.strip())):
@@ -589,6 +590,7 @@ def chat_stream(body: ChatRequest, user: User = Depends(require_qa), auth_db=Dep
             job = jobs.load(db, owner, body.job_id)
             if action == "question" or job.status != "tasks":
                 database = matrix.source_allowed(job, "database")
+                review_only = bool(job.state.get("delivery_review"))
                 question = dict(session_id=f"question-{job.id}", attachment_ids=job.state["attachment_ids"],
                                 library_id=job.state.get("library_id", body.library_id), project=job.state.get("project", ""))
     live = None
@@ -601,7 +603,7 @@ def chat_stream(body: ChatRequest, user: User = Depends(require_qa), auth_db=Dep
     else:
         # A question can retrieve cases, but never open a decision or create drafts.
         body = body.model_copy(update={**question, "card_action": {
-            "type": "question", "_database": database, "project": question.get("project", body.project)}})
+            "type": "question", "_database": database, "_review_only": review_only, "project": question.get("project", body.project)}})
         live = dispatch.reserve_question(owner, "kasiqa")
         source = conversation(owner, body, live)
 

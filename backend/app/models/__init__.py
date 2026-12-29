@@ -1,4 +1,5 @@
 """统一数据模型注册中心：导入本包即向 Base.metadata 注册全部表（供启动建表与 Alembic 迁移）。"""
+from .business_rules import BusinessRule, RuleVersion
 from .core import (
     CASE_TYPES,
     SOURCES,
@@ -73,6 +74,8 @@ from .testing import (
 )
 
 __all__ = [
+    "BusinessRule",
+    "RuleVersion",
     "CASE_TYPES",
     "SOURCES",
     "STAGES",

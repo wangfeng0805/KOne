@@ -324,7 +324,7 @@ const workbenchApp = createApp({
     SupportCenter:window.SupportCenter,
     UserMemoryDrawer:window.UserMemoryDrawer,
     HomeDesk:window.HomeDesk, SmartImport:window.SmartImport, WorkReport:window.WorkReport, XiaokaLauncher:window.XiaokaLauncher, TestRail:window.TestRail, AgentHub:window.AgentHub,
-    PlatformPanel:window.PlatformPanel, ScopeRules:window.ScopeRules, CoverageReview:window.CoverageReview,
+    BusinessRules:window.BusinessRules, PlatformPanel:window.PlatformPanel, ScopeRules:window.ScopeRules, CoverageReview:window.CoverageReview,
     BugIntake:window.BugIntake, EnterpriseKnowledge:window.EnterpriseKnowledge, ArchiveKnowledge:window.ArchiveKnowledge,
     PrdTemplates:window.PrdTemplates, PrdFiles:window.PrdFiles, FeatureTreeNav:window.FeatureTreeNav, FeatureWorkspace:window.FeatureWorkspace,
     TestPlansView:window.TestPlansView, CaseReviewsView:window.CaseReviewsView,
@@ -632,7 +632,24 @@ const workbenchApp = createApp({
       }
     }
     const deliveryRef = ref(null);
+    const insightTab = ref('pool');
+    async function openInsightTeam({project_id,page,focus}) {
+      const account=user.value?.id;
+      area.value='delivery';
+      await nextTick();
+      if (account && user.value?.id===account) await deliveryRef.value?.selectProject(project_id,page,focus);
+    }
     function navigate(id) {
+      if (id==='rules' && (canQA.value || user.value.jobs?.includes('PM'))) {
+        navigate('knowledge');
+        knowledge.rulesOpen=true;
+        return;
+      }
+      if (['cockpit','efficiency','links'].includes(id)) {
+        insightTab.value=id==='links'?'pool':id;
+        area.value='links';
+        return;
+      }
       if (id==='delivery' && area.value==='delivery') return deliveryRef.value?.home('我的产品');
       if (id==='knowledge' && canQA.value) return switchWorkspace('knowledge');
       if (id==='manage') return onUserCmd('metrics');
@@ -782,7 +799,7 @@ const workbenchApp = createApp({
       }
     }
 
-    const knowledge = reactive({ q: '', kind: 'all', product: '', module: '', file: null, busy: false, items: [], warnings: [], searched: false });
+    const knowledge = reactive({ rulesOpen:false, productOpen:false, q: '', kind: 'all', product: '', module: '', file: null, busy: false, items: [], warnings: [], searched: false });
     const knowledgeProductGroups = computed(() => {
       const pg = archiveRef.value?.stats?.product_groups;
       if (pg && Object.values(pg).some(arr => arr?.length)) {
@@ -842,6 +859,7 @@ const workbenchApp = createApp({
       rememberKnowledgeScope();
     }
     function clearFeatureSelection() {
+      knowledge.rulesOpen=false;
       featureState.id = null;
       featureState.scope = null;
       knowledge.product = '';
@@ -1183,6 +1201,7 @@ const workbenchApp = createApp({
       finally{rulePoints.loading=false;}
     }
     function switchWorkspace(view) {
+      knowledge.rulesOpen=false;
       if (!canQA.value) return;
       planOrigin.value=view==='plans' && area.value==='knowledge' ? caseScope.value : null;
       inHub.value = false;
@@ -2634,6 +2653,19 @@ const workbenchApp = createApp({
         timer=setTimeout(poll,400);
       });
 
+    async function decideTogether(card,body) {
+      if (busy.value || matrixRunning(card) || card.job_id!==jobId.value || card!==latestCoverage.value || card._submitted) return;
+      taskBusy.value=true;
+      try {
+        const result=await api(matrixUrl(card)+'/decisions',{method:'POST',json:body});
+        updateMatrix(card,result);
+        aiHome.reportVersion++;
+        ElMessage.success('已重新匹配 '+body.ids.length+' 项，请核对结果');
+      } catch (error) {
+        if (!error.status) ElMessage.warning('请重新打开任务核对保存结果');
+      } finally {taskBusy.value=false;}
+    }
+
     async function refreshMatrix(card,more) {
       if (busy.value || matrixRunning(card) || card.job_id!==jobId.value) return;
       taskBusy.value=true;
@@ -3190,6 +3222,17 @@ const workbenchApp = createApp({
       const answer=card._answers[id];
       return Array.isArray(answer) ? !answer.length : !answer?.trim();
     }
+    function matchingQuestions(card, source) {
+      if (card._submitted || !source.question?.trim() || !card.pending_ids?.includes(source.id)
+          || card._ignoredQuestionIds.includes(source.id) || unresolvedQuestion(card,source.id)) return [];
+      return card.questions.filter(q=>q.id!==source.id && unresolvedQuestion(card,q.id)
+        && q.question?.trim()===source.question.trim() && !!q.multi===!!source.multi
+        && JSON.stringify(q.options)===JSON.stringify(source.options));
+    }
+    function copyDecision(card,source) {
+      const value=card._answers[source.id];
+      for (const q of matchingQuestions(card,source)) card._answers[q.id]=Array.isArray(value)?[...value]:value;
+    }
     function needsDecision(card) {
       return !allScopesIgnored(card) && card.questions?.some(q=>unresolvedQuestion(card, q.id));
     }
@@ -3454,6 +3497,7 @@ const workbenchApp = createApp({
       if(deskPage.value==='review') desk.changeScope({kind:'review',id});
     });
     watch(()=>featureState.id,id=>{
+      if(id)knowledge.rulesOpen=false;
       if(deskPage.value==='prd') desk.changeScope({kind:'prd',id});
     });
     // Preserve a useful product/module pair without carrying filters into another account.
@@ -3466,7 +3510,7 @@ const workbenchApp = createApp({
       treeRequest++;
       planOrigin.value=null;
       restoreScope=!!account;
-      Object.assign(knowledge,{product:'',module:'',kind:'all',q:'',busy:false,file:null,searched:false,items:[],warnings:[]});
+      Object.assign(knowledge,{rulesOpen:false,productOpen:false,product:'',module:'',kind:'all',q:'',busy:false,file:null,searched:false,items:[],warnings:[]});
       if(!account || library!==previous){
         requestVersion++;
         loading.value=false;
@@ -3512,7 +3556,7 @@ const workbenchApp = createApp({
       matrixLoading,exampleOpen,matrixExample:window.matrixExample,matrixMode,goHome,goJob,chooseKind,area, navigate, hub, control, inHub, enterQA, canQA, workspace, switchWorkspace, currentStory, canSupplement, showFilters, treeOpen, jobs, jobId, loadJobs, resumeJob, statusLabels, activeJob, rateJob, ratingPending, ratingComment, commentChanged, saveComment,
       ratingPhotos, ratingPicker, addPhotos, removePhoto, pastePhoto, hasReview,
       latestCoverage, allDrafts, matrixRows, matrixStats, visibleMatrix, matrixFilter, matrixSearch, showMatrix, reviewPoints, coverageLabel, selectedCount, confirmCoverage,
-      refreshMatrix, refineMatrix, pauseMatrix, api, editorRules, taskProject, designSources, designLocked, bugIntake, startBug, quality, trace, citations,
+      insightTab, openInsightTeam, decideTogether, refreshMatrix, refineMatrix, pauseMatrix, api, editorRules, taskProject, designSources, designLocked, bugIntake, startBug, quality, trace, citations,
       busy, canRetry, retryJob, skipMissing, accepting, invertDrafts, discardDraft, pendingDraft,
       knowledge, knowledgeInput, filePicker, pickKnowledge, searchKnowledge, clearKnowledge, searchKinds,
       guideOpen, openGuideDeferred, memoryOpen, modelMode, platformMode, personalMode, setModelMode,
@@ -3536,7 +3580,7 @@ const workbenchApp = createApp({
       pendingDownloads, hasPending, pickedFiles, selectedSize, reviewFiles, processingFiles,
       zentaoFiles, uploadingKey, uploadYuqueFile, yuqueLink,
       triggerChatUpload, onChatFilesSelected, onAiPaste, kindIcon, kindText,
-      toggleDecisionIgnore, allScopesIgnored, unresolvedQuestion, needsDecision,
+      toggleDecisionIgnore, allScopesIgnored, unresolvedQuestion, matchingQuestions, copyDecision, needsDecision,
       draftCard, reviewRequired, acknowledgeReview,
       msgBox, resetChat, sendChat, submitDecisionCard, acceptDrafts, editDraft,
       systemParameters, saveSystemParameter, supportSection, supportJobs, onUserCmd, fmt, statusTag, renderMd, onMdClick,

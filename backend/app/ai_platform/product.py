@@ -11,7 +11,8 @@ from fastapi import HTTPException
 from . import gateway
 from .model_mode import current_mode
 from .registry import prompt, role_context
-from ..services import enterprise, llm, user_memory
+from ..models import Space
+from ..services import business_rules, enterprise, llm, user_memory
 
 _history = OrderedDict()
 _lock = Lock()
@@ -34,21 +35,46 @@ def ask(db, user, question, conversation, **scope):
     previous = _context(user.id, conversation, scope)
     key = conversation or uuid4().hex
     query = " ".join([question, *reversed(previous)])[:2000]
-    hits = enterprise.retrieve(db, user.username, None, query, **scope, limit=5)
+    doc_scope = dict(scope)
+    environment = doc_scope.pop("environment", "")
+    rules_only = bool(environment or scope.get("knowledge_type") == "已上线规则")
+
+    def read_rules():
+        sid = scope.get("space_id")
+        if (not sid or sid == "*" or not scope.get("product") or scope.get("domain")
+                or scope.get("knowledge_type") not in ("", None, "已上线规则")):
+            return []
+        space = db.get(Space, sid)
+        if not space:
+            return []
+        return business_rules.evidence(db, space.legacy_library, query,
+            product=scope["product"], module=scope.get("module", ""), project=scope.get("project", ""),
+            version=scope.get("version", ""), environment=environment)
+
+    rules = read_rules()
+    # Regular documents cannot prove that a policy is live in the selected environment.
+    hits = [] if rules or rules_only else enterprise.retrieve(db, user.username, None, query, **doc_scope, limit=5)
     ids = [h["id"] for h in hits]
-    sources = enterprise.resolve(db, user.username, None, ids, **scope)
+    sources = rules + enterprise.resolve(db, user.username, None, ids, **doc_scope)
     answer, mode = "没有匹配的已授权资料，请调整范围或补充关键词。", "empty"
-    recalled_memories, mem_block = user_memory.recall_for_prompt(
-        db, user.id, question, product=scope.get("product", "")
-    )
+    # A governed rule must never be reconstructed from personal conversation
+    # history, or persist there after its grant is revoked.
+    recalled_memories, mem_block = [], ""
+    if not rules and not rules_only:
+        recalled_memories, mem_block = user_memory.recall_for_prompt(
+            db, user.id, question, product=scope.get("product", "")
+        )
     if sources:
         mode, answer = "extract", "以下为相关原文，请核对项目、版本和适用范围。"
         evidence = [{"index":i,"title":s["title"],"project":s["project"],
-                     "product":s["product"],"version":s["version"],"text":s["text"][:1800]}
+                     "product":s["product"],"version":s["version"],"module":s.get("module", ""),
+                     "environment":s.get("environment", ""),"text":s["text"][:1800]}
                     for i,s in enumerate(sources,1)]
         sys_msg = prompt("product.answer")[0] + "\n" + role_context(db, user)
         if mem_block:
             sys_msg += "\n" + mem_block
+        if read_rules() != rules:
+            raise HTTPException(409, "业务规则已变化，请重新提问")
         db.commit()  # release the read transaction during the model call
         try:
             client = llm.chat_client()
@@ -67,7 +93,7 @@ def ask(db, user, question, conversation, **scope):
             mode = "extract"
         db.expire_all()
         from .registry import visible
-        current = enterprise.resolve(db, user.username, None, ids, **scope)
+        current = read_rules() + enterprise.resolve(db, user.username, None, ids, **doc_scope)
         if "product" not in visible(db,user) or current != sources:
             raise HTTPException(409, "资料或授权已变化，请重新提问")
     with _lock:
@@ -75,6 +101,6 @@ def ask(db, user, question, conversation, **scope):
         _history.move_to_end(key)
         while len(_history)>512:
             _history.popitem(last=False)
-    if mode == "model" and answer:
+    if mode == "model" and answer and not rules:
         user_memory.record_from_turn_async(user.id, question, answer, product=scope.get("product", ""))
     return dict(conversation=key, mode=mode, answer=answer, sources=sources, memories_used=len(recalled_memories))

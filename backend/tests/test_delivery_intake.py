@@ -170,7 +170,7 @@ def test_link_existing_story_is_project_local_and_follows_all_release_dates(clie
     late = a.call('request_create', **REQUEST)['id']
     a.call('story_link_request', a.s, request_id=late, status=422)
     a.call('iteration_finish', a.it, note='复盘')
-    a.call('version_release', a.v, note='已发布')
+    a.approve_release('已发布')
     a.call('story_link_request', a.s, request_id=late, status=422)
     a.call('story_link_request', extra['id'], request_id=one, status=422)
     rows = {r['id']: r for r in a.data()['requests']}

@@ -22,7 +22,7 @@ async function main() {
     await page.evaluate(() => {
       const project = {id:8,title:'示例项目',product:'订单管理',revision:1,roles:{1:['产品','研发负责人']},modules:['退款'],qa_map:{}}
       const story = {id:20,request_id:10,title:'退款金额',description:'显示退款金额',criteria:'精确到分',module:'退款',priority:1,status:'草稿',prd:'',prototype:''}
-      const data = {me:1,admin:false,can_qa:true,users:[{id:1,name:'甲'}],projects:[project],project,stories:[story],
+      const data = {me:1,admin:false,can_qa:true,qa_automation:{enabled:false,can_change:true,current_mode:"hybrid"},users:[{id:1,name:'甲'}],projects:[project],project,stories:[story],
         requests:[{id:10,title:'查看退款',status:'已拆分'}],tickets:[],iterations:[],versions:[],tasks:[],bugs:[],logs:[],events:[],plans:[]}
       const doc = {feature_id:70,name:'订单退款',product:'订单管理',module_name:'退款',version:'1.0',updated_at:'2026-02-11T01:00:00',
         revisions:[{id:13,chars:20,actor:'甲'},{id:11,chars:30,actor:'乙'}]}
@@ -42,6 +42,13 @@ async function main() {
           if(json.op==='story_submit' && fixture.expiredCheck)
             throw Object.assign(Error('预检依据已变化，请重新预检'),{status:409})
           return {record:story}
+        }
+        if(pathname==='/api/delivery/delegate/automation'){
+          if(options.method!=='PUT'||json.project_id!==8)throw Error('应提交当前团队')
+          if(json.enabled && json.expected_mode!=='hybrid')throw Error('请核对用户确认的模型模式')
+          if(fixture.locked)throw Error('本团队已有测试负责人开启自动委派')
+          data.qa_automation={enabled:json.enabled,can_change:true,mine:json.enabled,mode:'hybrid',missed:[]}
+          return structuredClone(data.qa_automation)
         }
         if(pathname==='/api/delivery/review-precheck' && options.method==='POST'){
           const index=fixture.checks.push(json)
@@ -94,6 +101,21 @@ async function main() {
       Object.assign(fixture.story,fields)
       await vm.$refs.hub.load()
     }, fields)
+    const automation=page.getByRole('region',{name:'评审通过后自动委派'})
+    await button('开启自动委派',automation).click()
+    await automation.getByText(/不读取.*历史用例库/).waitFor()
+    await button('取消',automation).click()
+    await page.evaluate(()=>{fixture.locked=true})
+    await button('开启自动委派',automation).click()
+    await button('确认开启',automation).click()
+    await automation.getByText(/已.*测试负责人开启自动委派/).waitFor()
+    await page.evaluate(()=>{fixture.locked=false})
+    await button('确认开启',automation).click()
+    await button('关闭自动委派',automation).waitFor()
+    await page.evaluate(()=>vm.$refs.hub.load())
+    await button('关闭自动委派',automation).click()
+    await button('确认关闭',automation).click()
+    await button('开启自动委派',automation).waitFor()
     await button('提交产品评审').click()
     await dialog.waitFor()
     assert.ok(await button('关联 PRD 评审版本', dialog).isVisible(),'产品可关联已保存的 PRD 评审版本')

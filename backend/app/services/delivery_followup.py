@@ -73,6 +73,8 @@ class Evidence:
             return '已决策', f'生产 Bug 当前{status}，尚未确认修复。'
         if key.startswith('versions:'):
             if status == '已发布':
+                if target.get('exception_reason'):
+                    return '已例外发布', '发版人已记录例外理由，发布时验收依据仍有缺口。'
                 return '风险已解除', '已由发版人登记发布。'
             if 'blockers' not in stats:
                 return '待核实', '版本不在计划内，请核对原记录。'
@@ -105,7 +107,7 @@ class Evidence:
     def stage(self, follow: FollowUp) -> tuple[str,str]:
         stage, text = self.assess(follow)
         previous = follow.history[-1]['stage'] if follow.history else ''
-        if stage not in ('风险已解除','待核实','停止跟进','已转单') and previous in ('风险已解除','风险再次出现'):
+        if stage not in ('风险已解除','待核实','停止跟进','已转单','已例外发布') and previous in ('风险已解除','风险再次出现'):
             if previous == '风险已解除' or follow.key.startswith('versions:'):
                 return '风险再次出现', text
         return stage, text

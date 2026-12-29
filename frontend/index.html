@@ -11,6 +11,8 @@
 <link rel="stylesheet" href="/static/enterprise.css">
 <link rel="stylesheet" href="/static/archive-knowledge.css">
 <link rel="stylesheet" href="/static/feature-specs.css">
+<link rel="stylesheet" href="/static/business-rules.css">
+<link rel="stylesheet" href="/static/insights.css">
 <link rel="stylesheet" href="/static/prd-editor.css">
 <link rel="stylesheet" href="/static/prd-precheck.css">
 <link rel="stylesheet" href="/static/matrix.css">
@@ -81,7 +83,7 @@
       </el-dropdown>
     </el-header>
     <collaboration-center v-if="desk.collab.enabled" :ctrl="desk.collab"></collaboration-center>
-    <story-desk-center v-if="desk.story?.enabled" :ctrl="desk.story"></story-desk-center>
+    <story-desk-center v-if="desk.story?.enabled" :ctrl="desk.story" :status-labels="statusLabels" :job-busy="busy" @open-job="openDeliveryJob"></story-desk-center>
     <desk-panel v-if="desk.s.visible" :desk="desk"></desk-panel>
     <delivery-hub @assistant-scope="desk.changeScope" v-if="area==='delivery'" :key="'rd'+user.id" ref="deliveryRef" :status-labels="statusLabels" @open-job="openDeliveryJob" :api="api" :library-id="libraryId" :prd-author="user.jobs?.includes('PM')" @asset="jumpToProductAsset" @plan="jumpToPlan"></delivery-hub>
     <operation-guide v-if="guideOpen" :job-id="canQA && !inHub && area==='work' && workspace==='analysis' ? jobId : ''" :api="api" :mode="modelMode" :show-mode="user.role==='admin'" @close="guideOpen=false"></operation-guide>
@@ -108,7 +110,7 @@
         @import="openImport" @resume="openReportTask" @cases="enterQA('cases')"></home-desk>
       <el-alert v-if="aiHome.error && !aiHome.optionsOpen" :title="aiHome.error" type="error"/>
       <p v-if="!aiCapabilities.length && !desk.actions.length">当前角色尚无已开放的对话能力，请联系管理员。</p>
-      <div class="ai-native-shortcuts"><el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button><el-button @click="navigate('links')">需求池</el-button><el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button><el-button @click="navigate('knowledge')">知识库</el-button></div>
+      <div class="ai-native-shortcuts"><el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button><el-button @click="navigate('links')">需求池</el-button><el-button @click="navigate('cockpit')">研发决策驾驶舱</el-button><el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button><el-button @click="navigate('knowledge')">知识库</el-button></div>
       <work-report :simple="true" :active-job-id="jobId" @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" :patrol-only="!aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="busy || employeeLocked" :version="aiHome.reportVersion" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </main>
     <el-dialog v-model="aiHome.optionsOpen" class="assign-story" width="min(94vw,580px)" append-to-body
@@ -178,7 +180,7 @@
         <model-mode-picker v-if="user.role==='admin'" :api="api" :mode="modelMode" :platform="platformMode" :preference="personalMode" @select="setModelMode"></model-mode-picker>
       </template>
     </platform-panel>
-    <platform-panel v-if="user.agents && area==='links'" :requirements="true" :job-busy="busy || employeeLocked" @resume="goJob" :api="api" :user="user" :cases="cases" :library-id="libraryId" :key="'links'+user.id" @home="goHome" @view-case="openCase"></platform-panel>
+    <platform-panel v-if="user.agents && area==='links'" :requirements="true" :job-busy="busy || employeeLocked" @resume="goJob" :api="api" :user="user" :cases="cases" :library-id="libraryId" :key="'links'+user.id" v-model:section="insightTab" @open-team="openInsightTeam" @open-job="openDeliveryJob" @home="goHome" @view-case="openCase"></platform-panel>
     <el-dialog v-model="featureState.createOpen" :title="featureState.form.archive_id ? '编辑为 PRD' : '新建 PRD'" width="min(94vw, 520px)" append-to-body>
       <p v-if="featureState.form.archive_id" class="ek-muted">从归档正文创建可编辑的副本，保留原文。再次打开将继续编辑同一份 PRD。</p>
       <el-form label-position="top">
@@ -217,16 +219,23 @@
         <el-button type="primary" :loading="featureState.creating" :disabled="!featureState.options || (!featureState.form.archive_id && featureState.form.template_id===null)" @click="submitCreateFeature">创建并编辑</el-button>
       </template>
     </el-dialog>
+    <el-dialog v-if="area==='knowledge' && user.agents?.product" v-model="knowledge.productOpen" class="wr-product-dialog"
+               title="产品知识问答" width="min(94vw,720px)" append-to-body align-center>
+      <platform-panel :api="api" :user="user" :embedded="true"></platform-panel>
+    </el-dialog>
     <section v-if="area==='knowledge' && !canQA" class="ks-layout">
       <split-pane name="knowledge">
         <nav class="ks-menu" aria-label="知识分类">
           <button class="ks-back" aria-label="返回工作台" @click="goHome">返回工作台</button>
           <strong>企业知识中心</strong>
-          <button class="current" v-if="user.agents?.product" @click="area='work';inHub=true;hub.pick('product')">产品知识问答</button>
+          <button v-if="user.jobs?.includes('PM')" :class="{current:!knowledge.rulesOpen}" @click="knowledge.rulesOpen=false">我的 PRD</button>
+          <button v-if="user.jobs?.includes('PM')" :class="{current:knowledge.rulesOpen}" @click="knowledge.rulesOpen=true">业务规则</button>
+          <button v-if="user.agents?.product" @click="knowledge.productOpen=true">产品知识问答</button>
         </nav>
       </split-pane>
       <main class="ka-page">
-      <div class="knowledge-inner" :class="{'pd-workspace':featureState.id}">
+      <business-rules v-if="knowledge.rulesOpen && user.jobs?.includes('PM')" :api="api" :library-id="1" :key="user.id"></business-rules>
+      <div v-show="!knowledge.rulesOpen" class="knowledge-inner" :class="{'pd-workspace':featureState.id}">
       <feature-workspace v-if="featureState.id && user.jobs?.includes('PM')" :key="libraryId + ':' + featureState.id"
         :drafts="featureDrafts" author-only :api="api" :library-id="libraryId" :feature-id="featureState.id"
         @back="clearFeatureSelection" @create-feature="openCreateFeature"></feature-workspace>
@@ -239,7 +248,7 @@
       <prd-files v-if="user.jobs?.includes('PM')" :api="api" :library-id="libraryId" :product="featureState.scope?.product" author-only
         @create="openCreateFeature" @edit="featureState.id=$event"></prd-files>
       <template v-if="user.agents?.product"><p>当前角色可以通过产品 Agent 查询已授权资料。</p>
-      <el-button type="primary" @click="area='work';inHub=true;hub.pick('product')">打开产品知识问答</el-button></template>
+      <el-button type="primary" @click="knowledge.productOpen=true">打开产品知识问答</el-button></template>
       <p v-else>当前角色没有知识检索权限。请联系管理员确认角色。</p></template></div></main>
     </section>
     <div class="ks-layout" v-if="canQA" v-show="!inHub && (area==='work'||area==='knowledge')">
@@ -248,19 +257,27 @@
         <nav v-else class="ks-menu ks-knowledge-menu" aria-label="知识分类">
           <button aria-label="返回工作台" class="ks-back" @click="goHome">返回工作台</button>
           <strong>企业知识中心</strong>
-          <small>知识分类</small>
-          <div class="ks-cat-grid" role="group" aria-label="知识分类导航">
-            <button v-for="(title,k) in {all:'全部知识',case:'测试用例',document:'文档资料',image:'图片附件'}" :key="k"
-              :class="{current:!featureState.id && !featureState.scope && knowledge.kind===k}"
-              @click="clearFeatureSelection();chooseKind(k)">{{title}}</button>
+          <div class="br-nav" role="group" aria-label="知识分类导航">
+            <small>产品知识</small>
+            <button :class="{current:knowledge.rulesOpen}" @click="knowledge.rulesOpen=true">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v16h16V4h-5M9 3h6v4H9zM8 13l3 3 5-6"/></svg>业务规则</button>
+            <button :class="{current:!knowledge.rulesOpen && knowledge.kind==='document'}" @click="knowledge.rulesOpen=false;clearFeatureSelection();chooseKind('document')">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l4 4v14H5zM14 3v6h5M9 13h6M9 17h4"/></svg>文档资料</button>
+            <button v-if="user.agents?.product" @click="knowledge.productOpen=true">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v13H9l-5 4v-4H3zM7 9h10M7 13h6"/></svg>产品知识问答</button>
+            <small>知识检索</small>
+            <button v-for="(title,k) in {all:'全部知识',case:'测试用例',image:'图片附件'}" :key="k"
+              :class="{current:!knowledge.rulesOpen && !featureState.id && !featureState.scope && knowledge.kind===k}"
+              @click="knowledge.rulesOpen=false;clearFeatureSelection();chooseKind(k)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="k==='all'?'M10 3a7 7 0 1 1 0 14 7 7 0 1 1 0-14M15 15l6 6':k==='case'?'M4 7h3M10 7h10M4 12h3M10 12h10M4 17h3M10 17h10':'M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4M16 9h1'"/></svg>{{title}}</button>
           </div>
           <feature-tree-nav ref="featureTreeRef" :api="api" :library-id="libraryId"
             :active-feature-id="featureState.id" :active-scope="featureState.scope"
-            @select-feature="id => { featureState.id = id; featureState.scope = null; }"
-            @select-scope="onSelectFeatureScope"
+            @select-feature="id => { knowledge.rulesOpen=false; featureState.id = id; featureState.scope = null; }"
+            @select-scope="sc => { knowledge.rulesOpen=false; onSelectFeatureScope(sc); }"
             @create-feature="openCreateFeature"></feature-tree-nav>
           <div class="ks-menu-foot">
-            <small>测试 Agent</small>
+            <small>测试工具</small>
             <div class="ks-foot-links">
               <button @click="enterQA('cases')">用例管理</button>
               <button @click="enterQA('analysis')">小卡助手</button>
@@ -583,7 +600,11 @@
                            :initial-tab="reviewsInitialTab" @open-case="openCase" @changed="onGovernanceChanged"></case-reviews-view>
       </el-main>
 
-      <el-main v-if="workspace==='knowledge'" class="knowledge" @paste="pickKnowledge($event.clipboardData?.files[0])"
+      <el-main v-if="workspace==='knowledge' && knowledge.rulesOpen" class="knowledge">
+        <business-rules :api="api" :library-id="libraryId" :key="user.id+':'+libraryId"
+          :initial-product="knowledge.product" :initial-module="knowledge.module"></business-rules>
+      </el-main>
+      <el-main v-if="workspace==='knowledge'" v-show="!knowledge.rulesOpen" class="knowledge" @paste="pickKnowledge($event.clipboardData?.files[0])"
                @dragover.prevent @drop.prevent="pickKnowledge($event.dataTransfer.files[0])">
         <div class="knowledge-inner" :class="{'pd-workspace':featureState.id}">
           <div class="knowledge-head" v-if="!featureState.id">
@@ -956,6 +977,9 @@
                       <decision-ignore :ignored="card._ignoredQuestionIds.includes(q.id)" :submitted="card._submitted"
                                        :label="q.question" @toggle="toggleDecisionIgnore(card, 'question', q.id)"></decision-ignore>
                     </div>
+                    <el-button v-if="matchingQuestions(card,q).length" :disabled="busy" type="primary" size="small" link @click="copyDecision(card,q)">
+                      同步到 {{ matchingQuestions(card,q).length }} 个相同问题
+                    </el-button>
                     <template v-if="!card._ignoredQuestionIds.includes(q.id)">
                       <el-checkbox-group v-if="q.multi" v-model="card._answers[q.id]" :disabled="card._submitted" size="small">
                         <el-checkbox v-for="opt in q.options" :key="opt" :label="opt" :value="opt">{{ opt }}</el-checkbox>
@@ -1136,7 +1160,7 @@
 
               <coverage-review :api="api" v-if="card.type==='coverage'" :review-matrix="assignment?.delivery && card===latestCoverage ? matrixRows : null"
                 :open-deferred="openGuideDeferred && card===latestCoverage" :card="card" :busy="busy" :label="coverageLabel" :historical="card!==latestCoverage"
-                @refresh="refreshMatrix" @refine="refineMatrix" @scenarios="(target,undo)=>refineMatrix(target,undo,'scenarios')"
+                @decide="decideTogether" @refresh="refreshMatrix" @refine="refineMatrix" @scenarios="(target,undo)=>refineMatrix(target,undo,'scenarios')"
                 @flows="(target,undo)=>refineMatrix(target,undo,'flows')" @risk="(target,undo)=>refineMatrix(target,undo,'risk')"
                 @impact="(target,undo)=>refineMatrix(target,undo,'impact')"
                 @pause="pauseMatrix" @submit="confirmCoverage" @open="openCase"><auto-decisions :card="card"></auto-decisions></coverage-review>
@@ -1890,6 +1914,7 @@
 <script src="/static/requirement-pool.js"></script>
 <link rel="stylesheet" href="/static/execution-trace.css">
 <script src="/static/execution-trace.js"></script>
+<script src="/static/insights.js"></script>
 <script src="/static/platform.js"></script>
 <script src="/static/workbench.js"></script>
 <script src="/static/work-report.js"></script>
@@ -1902,6 +1927,7 @@
 <script src="/static/prd-templates.js"></script>
 <script src="/static/prd-precheck.js"></script>
 <script src="/static/feature-specs.js"></script>
+<script src="/static/business-rules.js"></script>
 <script src="/static/matrix.js"></script>
 <script src="/static/client-excel.js"></script>
 <script src="/static/step-files.js"></script>

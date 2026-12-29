@@ -192,7 +192,9 @@ def test_real_ledger_rework_then_release(project, qa_in_progress, engine):
     check(f'finish:{sprint["id"]}', "lead")
     post("lead", "iteration_finish", sprint, note="复盘完毕")
     check(f'release:{version["id"]}', "release")
-    post("release", "version_release", version, note="已发布")
+    risk = snapshot()["patrol"]["projects"][0]["versions"][0]
+    post("release", "version_release", version, note="已发布", confirm_release=True,
+         evidence_token=risk["evidence_token"], exception_reason="历史演练未登记明细，发布前人工复查")
     check(None, None)
 
 

@@ -11,6 +11,7 @@ from ..models import User
 from ..services.auth import current_user, require_admin, require_qa
 from ..services.audit import record
 from ..services.enterprise import Source
+from ..services import business_rules
 from .enterprise import Label
 
 router = APIRouter(prefix="/api/platform", tags=["AnTank AI"])
@@ -41,6 +42,8 @@ class Question(BaseModel):
     project: Label = ""
     version: Label = ""
     product: Label = ""
+    module: Label = ""
+    environment: Label = ""
     domain: Label = ""
     knowledge_type: Label = ""
 
@@ -55,12 +58,15 @@ def config(user: User=Depends(current_user), db: Session=Depends(get_db)):
     agents = registry.visible(db,user)
     spaces = []
     if "product" in agents:
-        fields = ("product","project","version","domain","knowledge_type")
+        fields = ("product","project","version","domain","knowledge_type","module")
         for space in db.query(Space).order_by(Space.name):
             docs = db.query(*(getattr(Source,f) for f in fields)).filter_by(
                 space_id=space.id, status="active", allow_ai=True, allow_product=True).distinct().all()
-            options = {k: sorted({d[i] for d in docs if d[i]}) for i,k in enumerate(fields)}
-            spaces.append(dict(id=space.id, name=space.name, options=options))
+            labels = {k: {d[i] for d in docs if d[i]} for i,k in enumerate(fields)}
+            labels["environment"] = set()
+            if space.legacy_library:
+                business_rules.options(db, space.legacy_library, labels)
+            spaces.append(dict(id=space.id, name=space.name, options={k: sorted(v) for k, v in labels.items()}))
     return dict(agents=agents, spaces=spaces, jobs=registry.roles(db,user))
 
 

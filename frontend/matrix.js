@@ -246,9 +246,9 @@ const RegressionSuggestions = {
 
 // A row stays local until its server-owned sources and candidates have been rechecked.
 window.CoverageReview = {
-  components:{ScenarioReview,RegressionSuggestions},
+  components:{ScenarioReview,RegressionSuggestions,SharedDecisions:window.SharedDecisions},
   props: ['card', 'busy', 'label', 'historical', 'openDeferred', 'reviewMatrix','api'],
-  emits: ['refresh', 'refine', 'scenarios', 'flows', 'risk', 'impact', 'pause', 'submit', 'open'],
+  emits: ['decide', 'refresh', 'refine', 'scenarios', 'flows', 'risk', 'impact', 'pause', 'submit', 'open'],
   setup(props, {emit}) {
     const {computed, ref, watch, nextTick} = Vue;
     const assessment = computed(()=>props.card.refinement);
@@ -285,7 +285,10 @@ window.CoverageReview = {
     const showingScenes = computed(()=>!!scenes.value && view.value!=='points' && !batching.value);
     // Keep the local undo together with the affected rows if the review is remounted.
     const preselection=computed(()=>props.card._preselection);
+    const localChanges=ref(false);
+    watch(()=>props.card.items,()=>{localChanges.value=false});
     function markChanged(r) {
+      localChanges.value=true;
       // Later manual changes take precedence over reverting a local preselection.
       if (preselection.value) {
         preselection.value.removed.delete(r.id);
@@ -400,7 +403,7 @@ window.CoverageReview = {
         || (pending.value ? (props.card.cursor ? '待继续分析' : '待分析') : '分析完成');
     });
     const startLabel = computed(() => ({paused:'继续分析',failed:'重试分析'})[status.value] || '自动分批分析');
-    const number = n => n.toLocaleString('zh-CN');
+    const number = n => Number.isFinite(n) ? n.toLocaleString('zh-CN') : '—';
     const hasUsage = computed(() => analysis.value && (!analysis.value.partial_history || analysis.value.calls>0));
     const hasTokens = computed(() => hasUsage.value && (!analysis.value.unknown_usage ||
       analysis.value.unknown_usage<analysis.value.calls || analysis.value.input_tokens>0 || analysis.value.output_tokens>0));
@@ -542,7 +545,7 @@ window.CoverageReview = {
       resetFilters();
       emit('refresh',props.card,more);
     }
-    return {regressionAvailable,regressionOpen,addRegression,helpTrigger,active,actions,fields,rows,rules,gaps,selection,matrixPage,matrixPageRows,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
+    return {localChanges,regressionAvailable,regressionOpen,addRegression,helpTrigger,active,actions,fields,rows,rules,gaps,selection,matrixPage,matrixPageRows,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
       scenes,flows,view,showingScenes,preselection,narrow,undoNarrow,
       assessment,canRefine,retained,stale,unsaved,markChanged,filters,options,systems,system,filterBy,resetFilters,editingExclusion,
       pageSize,page,pageCount,pageRows,turnPage,expanded,toggleDetail,mergeOptions,markedIds,
@@ -562,6 +565,8 @@ window.CoverageReview = {
         {{regressionOpen?'收起回归建议':'流程覆盖与回归建议'}}
       </el-button>
     </div>
+    <shared-decisions v-if="regressionAvailable && (!analysis || status==='completed')"
+      :api="api" :card="card" :busy="readonly" :dirty="unsaved || localChanges || rows.some(r=>r._reviewChanged)" @decide="body=>$emit('decide',card,body)"/>
     <regression-suggestions v-if="regressionAvailable && regressionOpen && !unsaved"
       :api="api" :card="card" :busy="readonly" @pick="addRegression"/>
     <section v-if="!card.example && (card.total_parts || analysis)" class="cr-analysis" aria-label="资料分析" :data-status="status">
@@ -790,7 +795,7 @@ window.CoverageReview = {
         <summary>产品规则 {{r.sources.length}} 条 · 已引用 {{r.evidence_ids.length}}</summary>
         <div class="cr-option" v-for="s in r.sources" :key="s.id">
           <label><input type="checkbox" v-model="r.evidence_ids" :value="s.id" :disabled="readonly || r._dirty" @change="markChanged(r)">{{s.title}}</label>
-          <div class="cr-meta">{{s.project || '通用'}} · {{s.version || '不限版本'}} · {{s.location}} · R{{s.revision}} <a :href="s.url" target="_blank" rel="noopener noreferrer">原文 ↗</a></div>
+          <div class="cr-meta">{{s.project || '通用'}} · {{s.version || '不限版本'}} · {{s.location}} <template v-if="s.url">· R{{s.revision}} <a :href="s.url" target="_blank" rel="noopener noreferrer">原文 ↗</a></template></div>
           <div class="cr-excerpt">{{s.text}}</div>
           <div class="cr-warning" v-if="r.conflicts?.includes(s.id) && !r.clarification">与本次需求或其他推荐规则可能冲突，请核对适用条件，在下方填写澄清结果。</div>
         </div>

@@ -171,5 +171,5 @@ def test_assessment_matches_real_release_and_cannot_publish_on_actors_behalf(cli
     p.call("iteration_finish", p.it, note="复盘完成")
     assert risk()[0]["level"] == "关注"
     p.call("version_release", p.v, headers=p.qa_headers, note="尝试代发", status=403)
-    p.call("version_release", p.v, note="发版人确认")
+    p.approve_release('发版人确认')
     assert risk() == []

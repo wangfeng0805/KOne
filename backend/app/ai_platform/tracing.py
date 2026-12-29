@@ -1,4 +1,4 @@
-"""Finite, admin-only diagnostic snapshots for ZenTao Story jobs.
+"""Finite, admin-only diagnostic snapshots for ZenTao and native SR jobs.
 
 Business records and aggregate model usage keep their own lifetimes. Only
 sanitized, visible content is recorded here, never a client or an exception dump.
@@ -70,6 +70,38 @@ def story_number(job):
     return ""
 
 
+def _bind(event, job):
+    # ZenTao feedback uses story_number(). Do not let SRs collide with its numeric IDs.
+    ref = job.state.get("delivery_review")
+    if ref:
+        event.story_id = f"SR-{ref['story_id']}"
+        # Allow-list metadata only, including buffered model calls and failed turns.
+        # Never persist the private round's prompt, attachments, draft text or feedback.
+        detail = {k: ref[k] for k in ("project_id", "story_id", "round_id")}
+        detail["auto_dispatch"] = bool(job.state.get("delegation", {}).get("auto_dispatch"))
+        data = event.detail or {}
+        if data.get("route") in ("本地模型", "云端模型"):
+            detail["route"] = data["route"]
+        err = data.get("error")
+        if isinstance(err, dict) and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}", str(err.get("type", ""))):
+            detail["error"] = {"type": err["type"]}
+        for key in ("decision_card", "coverage"):
+            card = data.get(key)
+            if isinstance(card, dict):
+                detail["resolved_count"] = len(card.get("auto_decisions", []))
+                detail["pending_count"] = len(card.get("pending_ids", []))
+        if isinstance(data.get("case_drafts"), dict):
+            review = data["case_drafts"].get("self_review") or {}
+            detail["draft_count"] = len(data["case_drafts"].get("items", []))
+            detail["issue_count"] = len(review.get("issues", []))
+        event.detail = detail
+        event.summary = f"团队 #{ref['project_id']} · 第 {ref['round_id']} 轮 · 仅记录执行信息"
+    else:
+        event.story_id = story_number(job)
+    event.actor, event.job_id = job.owner, job.id
+    return bool(event.story_id)
+
+
 def elapsed(start):
     return int((monotonic() - start) * 1000) if start is not None else None
 
@@ -83,12 +115,11 @@ def _event(label, detail, *, kind="stage", status="ok", summary="", start=None):
 def snapshot(db, job, label, detail, **options):
     """Snapshots of committed human choices/results follow their business transaction."""
     try:
-        number = story_number(job)
-        if not number:
+        if not job.state.get("delivery_review") and not story_number(job):
             return
         event = _event(label, detail, **options)
-        event.actor, event.job_id, event.story_id = job.owner, job.id, number
-        db.add(event)
+        if _bind(event, job):
+            db.add(event)
     except Exception:
         logger.warning("Story snapshot unavailable")
 
@@ -146,10 +177,9 @@ def capture(actor, job_id):
             try:
                 with SessionLocal() as db:
                     job = db.query(GenerationJob).filter_by(id=job_id, owner=actor).with_for_update().first()
-                    number = story_number(job) if job else ""
-                    if number:
+                    if job and (job.state.get("delivery_review") or story_number(job)):
                         for event in events:
-                            event.actor, event.job_id, event.story_id = actor, job_id, number
+                            _bind(event, job)
                         db.add_all(events)
                         db.commit()
             except Exception:

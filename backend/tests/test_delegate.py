@@ -59,6 +59,7 @@ def report(client):
 
 def test_independent_requests_pause_at_review(client,queue):
     before = report(client)
+    old = client.get('/api/insights/efficiency').json()['current']
     key = uuid4().hex
     first = assign(client, request_id=key)
     assert assign(client, request_id=key)==first
@@ -80,6 +81,9 @@ def test_independent_requests_pause_at_review(client,queue):
         with SessionLocal() as db:
             assert not db.query(DraftReceipt).filter_by(job_id=jid).count()
     after = report(client)
+    current = client.get('/api/insights/efficiency').json()['current']
+    assert current['autonomous']==old['autonomous']+2
+    assert current['auto_points']==old['auto_points']+2
     for field in ('reviews','analyses','generated'):
         assert after[field]==before[field]+2
 
@@ -113,6 +117,7 @@ def test_read_retry_and_permissions(client,queue,monkeypatch):
 
 
 def test_approval_then_continue(client,queue,monkeypatch):
+    old = client.get('/api/insights/efficiency').json()['current']
     original=loop.run_chat
     def ask(*args,**kw):
         if kw['card_action']['type']=='analyze':
@@ -131,6 +136,9 @@ def test_approval_then_continue(client,queue,monkeypatch):
     assert detail(client,key)['status']=='drafts'
     assert any(c['type']=='case_drafts' for c in cards)
     assert any(c['type']=='coverage' and c['_submitted'] for c in cards)
+    current = client.get('/api/insights/efficiency').json()['current']
+    assert current['assisted']==old['assisted']+1
+    assert current['pending_questions']==old['pending_questions']+1
 
 
 @pytest.mark.parametrize('change',[dict(unclear=True),dict(action='复用',selected=False),dict(action='待确认')])

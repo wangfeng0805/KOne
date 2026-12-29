@@ -31,11 +31,12 @@
 | `R-WS-22` 协作结束 | `test_collaboration.py`、`test_collaboration_rules.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-135` | 停止与自动完成均不回滚业务、不再催办 |
 | `R-WS-23` 按权限显示快捷入口 | `test_workbench_roles.py` | `simple-workspace.cjs` | `KONE-REG-149` | 用不同岗位核对首页入口与菜单权限一致 |
 | `R-WS-24` 继续上次与今日待办 | `test_work_report.py` | `next-work.cjs`、`ai-work-report.cjs` | `KONE-REG-150` | 复核跨日、任务归档和权限变化后旧入口失效 |
-| `R-WS-25` 快速命令 | `test_workbench_roles.py` | `simple-workspace.cjs` | `KONE-REG-151` | 分别核对 macOS、Windows 的浏览器快捷键和编辑器焦点 |
+| `R-WS-25` 快速命令 | `test_workbench_roles.py` | `simple-workspace.cjs` | `KONE-REG-151` | 分别核对 macOS、Windows 的浏览器快捷键和编辑器焦点，检查驾驶舱、效能评估、业务规则及产品问答弹窗 |
 | `R-WS-26` 上下文与补全 | — | `assist-memory.cjs`、`simple-workspace.cjs` | `KONE-REG-152` | 用真实中文输入法核对组合键、选区和长文本滚动 |
 | `R-WS-27` 本地记忆与隔离 | — | `assist-memory.cjs` | `KONE-REG-153` | 核对共享浏览器换号、禁止本地存储及过期数据清理 |
 | `R-WS-28` 本地需求全景 | `test_story_desk.py`, `test_operation_guide.py` | `story-desk.cjs`, `p0-workbench.cjs` | `KONE-REG-168`, `KONE-REG-169` | 真实需求优先，显式切换流程演示。同号禅道、同名跨团队和访问权变更分别核对 |
 | `R-WS-29` 岗位视角与原单 | `test_story_desk.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-170` | 切换七个岗位视角，核对原单、发布范围和授权 |
+| `R-WS-30` 研发决策驾驶舱 | `test_insights.py`, `test_operation_guide.py` | `insights.cjs` | `KONE-REG-203` | 核对团队筛选、版本风险、证据缺口和原单跳转，个人委派待办与团队筛选独立 |
 
 ## 02 · 用例资产管理、检索与交付（`R-CASE-*`）
 
@@ -81,9 +82,10 @@
 | `R-MAT-11` 脱敏占位符与 OCR 地址 | `test_self_review.py`, `test_fact_check.py`, `test_zentao_inline.py` | `self-review.cjs` | `KONE-REG-24` | 真实截图 OCR 域名误识拦截抽检 |
 | `R-MAT-12` 单文件上传上限统一 | `test_upload_parameters.py`, `test_batch_regressions.py` | — | `KONE-REG-33` | 三处限额口径已统一至 `max_upload_mb`（默认 10 MiB） |
 | `R-MAT-13` 需求与所选任务中的 Figma 资料 | `test_figma.py`, `test_core.py`, `test_operation_guide.py` | `zentao-input.cjs`（任务选择） | `KONE-REG-88` | 用授权样稿核对文件目录、节点截图与未选任务隔离 |
-| `R-MAT-14` 按评审轮次分析测试点和覆盖矩阵 | `test_delivery_delegate.py`, `test_operation_guide.py` | `delivery-review.cjs`, `delivery-review-http.cjs`, `matrix-review.cjs` | `KONE-REG-101`, `KONE-REG-102`, `KONE-REG-139` | 表内查看依据及定位测试点、核对图注及本轮已确认的图片说明、快照有无文字均待确认、补充依据后重新匹配、人工确认后生成草稿、不会自动入库 |
+| `R-MAT-14` 按评审轮次分析测试点和覆盖矩阵 | `test_delivery_delegate.py`, `test_operation_guide.py`, `test_review_dispatch.py` | `delivery-review.cjs`, `delivery-review-http.cjs`, `matrix-review.cjs` | `KONE-REG-101`, `KONE-REG-102`, `KONE-REG-139`, `KONE-REG-192` | 按本轮资料分析，快照强制核对。规则清晰可自主生成草稿，人工确认后才入库 |
 | `R-MAT-15` 流程分支覆盖 | `test_document_flow.py`, `test_regression_suggestions.py` | `matrix-regression.cjs` | `KONE-REG-147` | 确认分支条件不会跨测试点拼接、重复引用只计一次，区分流程缺口和实际执行结果 |
 | `R-MAT-16` 回归建议人工纳入 | `test_regression_suggestions.py`, `test_design_graph.py` | `matrix-regression.cjs` | `KONE-REG-148` | 按授权复核来源、跨模块关联与历史用例，勾选后待确认，撤权不再使用，评审委派不扩充资料 |
+| `R-MAT-17` 同范围同主题归并澄清 | `test_group_decisions.py`, `test_operation_guide.py` | `insights.cjs`, `decision-exclusions.cjs` | `KONE-REG-196` | 核对相同问题只同步未答待决项，仍须手动确认。归并澄清仅选中项重新匹配，冲突、核图、跨厂商、旧修订和重复提交被拒绝，不提交范围或入库 |
 
 ## 04 · 数字员工编制、弹性调度与自主自检（`R-WF-*`）
 
@@ -99,7 +101,9 @@
 | `R-WF-08` 受控修复与二次盲审 | `test_draft_repair.py`, `test_self_review.py` | `self-review.cjs` | `KONE-REG-24` | 同上 |
 | `R-WF-09` 自检问题核对门禁 | `test_self_review.py`, `test_review_groups.py` | `self-review.cjs`, `review-groups.cjs` | `KONE-REG-24` | 无显著缺口 |
 | `R-WF-10` 今日工作概览与重启恢复 | `test_work_report.py`, `test_job_worker.py` | `ai-work-report.cjs` | `KONE-REG-34` | 真实进程 `SIGTERM` 重启后断点续跑实测 |
-| `R-WF-11` 从研发需求直接委派小卡 | `test_delivery_delegate.py`, `test_delivery_review_privacy.py`, `test_operation_guide.py` | `delivery-review.cjs`, `delivery-review-http.cjs` | `KONE-REG-100` | 同一人重复委派同轮复用任务，其他账号和新轮次独立，删除后可重新委派，撤销权限后原任务不可见 |
+| `R-WF-11` 研发评审委派与草稿自检 | `test_delivery_delegate.py`, `test_delivery_review_privacy.py`, `test_review_dispatch.py`, `test_operation_guide.py` | `delivery-review.cjs`, `delivery-review-http.cjs` | `KONE-REG-100`, `KONE-REG-192` | 同一账号同轮复用，权限变更复核。仅按本轮资料生成并自检，示例快照需核图，人工采纳后入库。真实模型质量另行抽检 |
+| `R-WF-12` 双审后自动委派小卡 | `test_review_dispatch.py`, `test_operation_guide.py` | `delivery-review.cjs` | `KONE-REG-193`, `KONE-REG-194` | 个人确认本团队订阅，核对同轮去重、模型与权限变化、未入队提示和补派，不回退评审 |
+| `R-WF-13` 研发委派脱敏追踪 | `test_review_dispatch.py`, `test_execution_trace.py`, `test_operation_guide.py` | `execution-trace.cjs` | `KONE-REG-195` | 核对 SR 与同号禅道需求隔离，管理员仅见研发任务元数据，不展示评审原文和模型输入输出 |
 
 ## 05 · 企业知识服务、产品问答与需求池（`R-EK-*`）
 
@@ -133,6 +137,9 @@
 | `R-EK-26` 评审发布授权 | `test_prd_publication.py`, `test_operation_guide.py` | `prd-editor.cjs`, `delivery-review-http.cjs` | `KONE-REG-162`, `KONE-REG-165`, `KONE-REG-166` | 新来源不自动授权产品助手，已有授权不扩大，管理员只能恢复已评审内容，废弃后不再引用 |
 | `R-EK-27` 原归档停用 | `test_prd_archive_retirement.py`, `test_operation_guide.py` | `archive-knowledge.cjs` | `KONE-REG-167` | 隔离同模块或共享来源的其他文档，停用原归档后只供回查，不得重新启用或覆盖 |
 | `R-EK-28` 预检与现行规则来源 | `test_prd_precheck.py`, `test_prd_precheck_engine.py`, `test_operation_guide.py` | `prd-editor.cjs`, `delivery-review-http.cjs` | `KONE-REG-181`, `KONE-REG-182`, `KONE-REG-183`, `KONE-REG-184` | 核实单篇保存、同篇生效版、角色授权、范围隔离与多产品缺少依据时的提示 |
+| `R-EK-29` 业务规则版本与授权 | `test_business_rules.py`, `test_operation_guide.py` | `business-rules.cjs`, `simple-workspace.cjs` | `KONE-REG-201` | 核对草稿隔离、批准设计、上线凭据、修订与停用历史，切换文档和业务规则入口 |
+| `R-EK-30` 规则适用范围与引用 | `test_business_rules.py`, `test_operation_guide.py` | `business-rules.cjs`, `p0-workbench.cjs` | `KONE-REG-202` | 核对客户优先、范围冲突、批准设计与已上线引用分离、敏感范围禁止回退及响应前撤权。真实问答质量另行抽检 |
+| `R-EK-31` 委派测试点引用已批准设计 | `test_business_rules.py`, `test_operation_guide.py` | `business-rules.cjs` | `KONE-REG-206` | 禅道委派须显式勾选知识库。核对同库、AI 授权、客户覆盖、版本、厂商及撤权重检，禁止替换旧引用、模拟或双审读取和自动入库 |
 
 ## 06 · 模型治理、执行追踪与运维反馈（`R-GOV-*`）
 
@@ -142,13 +149,15 @@
 | `R-GOV-02` 场景路由与降级 | `test_model_settings.py`, `test_cloud_retry.py`, `test_workspace_assistant.py`, `test_story_impact.py`, `test_prd_precheck_engine.py` | `model-settings.cjs`, `prd-editor.cjs`, `delivery-review.cjs` | `KONE-REG-28`、`KONE-REG-117`、`KONE-REG-177`、`KONE-REG-182`、`KONE-REG-184`、`KONE-REG-185` | 独立云端视觉模型（`VISION_API_KEY`）真实联调未测 |
 | `R-GOV-03` Fernet 密钥加密与 HTTPS | `test_model_settings.py` | `model-settings.cjs` | `KONE-REG-29` | 反向代理 HTTPS 环境下密钥修改与备份恢复演练 |
 | `R-GOV-04` 调用计量与计费日历 | `test_model_billing.py`, `test_platform.py`, `test_runtime_logs.py` | `model-metrics.cjs` | `KONE-REG-29` | 真实 DeepSeek 账单与估算费用抽样核对 |
-| `R-GOV-05` AI 执行追踪（仅管理员） | `test_execution_trace.py`, `test_trace_feedback.py` | `execution-trace.cjs`, `trace-feedback.cjs` | `KONE-REG-30` | 无显著缺口 |
+| `R-GOV-05` AI 执行追踪（仅管理员） | `test_execution_trace.py`, `test_trace_feedback.py`, `test_review_dispatch.py` | `execution-trace.cjs`, `trace-feedback.cjs` | `KONE-REG-30`, `KONE-REG-195` | 核对普通任务追踪与内部研发任务的敏感字段隔离 |
 | `R-GOV-06` 追踪脱敏与保留清理 | `test_trace_privacy.py`, `test_execution_trace.py` | `execution-trace.cjs` | `KONE-REG-30` | 无显著缺口 |
 | `R-GOV-07` 对话评分与图文评价 | `test_trace_feedback.py`, `test_support.py`, `test_object_images.py` | `trace-feedback.cjs` | `KONE-REG-31`, `KONE-REG-189` | 核对截图可见范围和保存失败后原评价的完整性 |
 | `R-GOV-08` 顶栏意见反馈工单 | `test_support.py`, `test_trace_feedback.py`, `test_object_images.py` | `support-flow.cjs` | `KONE-REG-31`, `KONE-REG-189` | 核对截图可见范围、撤销写入和删除时的图片保留情况 |
 | `R-GOV-09` 操作指引每章均有问答、点击直读与草稿保留、三级回答与暂缓明细 | `test_operation_guide.py`, `test_guide_updates.py`, `test_guide_impact.py` | `operation-guide.cjs`, `matrix-impact.cjs` | `KONE-REG-32` | 真实截图问答在本地 Qwen 下的响应质量抽检 |
 | `R-GOV-10` 提示词版本指纹 | `test_platform.py`, `test_execution_trace.py` | — | `KONE-REG-30` | 无显著缺口 |
 | `R-GOV-11` 私有对象存储与历史文件迁移 | `test_object_storage.py`, `test_object_images.py`, `test_attachment_objects.py`, `test_archive_objects.py`, `test_legacy_objects.py`, `test_migrate_objects.py`, `test_operation_guide.py` | `operation-guide.cjs`（指引交互） | `KONE-REG-189`, `KONE-REG-190`, `KONE-REG-191` | 模拟存储验证新旧文件、权限、语雀归档 PNG 内容校验、回读校验、异常保留与跨桶复制。部署后核验原链接、私有桶权限和恢复能力 |
+| `R-GOV-12` AI 效能评估与周期对比 | `test_insights.py`, `test_operation_guide.py` | `insights.cjs` | `KONE-REG-204` | 复核本人活动、管理员全平台、可见团队交付、等长上期、无样本与未计价调用 |
+| `R-GOV-13` 矩阵样本评测与基线对比 | `test_insights.py`, `test_operation_guide.py` | `insights.cjs` | `KONE-REG-205` | 核对无基线与前后互换、漏测、错误复用、回退与修复、管理员权限和最近三十次摘要 |
 
 ## 07 · 预留边界与部署验收（`R-PLAN-*`）
 
@@ -159,7 +168,7 @@
 | `R-PLAN-04` 离线矩阵评测 | `test_evaluate_matrix.py` | — | [L3 退款样例](eval-set-guide.md) | 固定规则对齐、必测及 P0 遗漏、误复用、空分母、回归退出码。仅验证脚本与合成样例，真实黄金集待标注 |
 | `R-PLAN-05` 自动执行禁用预留 | `test_step_files.py`, `test_core.py` | `p0-workbench.cjs` | `KONE-REG-35` | 确认生产无误开放按钮 |
 | `R-PLAN-06` 独立服务器迁移基线 | `test_isolation.py` | `lan-reader.cjs` | `KONE-REG-36` | Linux OCR / `.doc` 解析、HTTPS + WSS 反代与全量备份恢复演练 |
-| `R-PLAN-07` 研发评审关联指定 PRD 修订 | `test_delivery_review.py`, `test_delivery_delegate.py` | `delivery-review.cjs`, `delivery-review-http.cjs` | `KONE-REG-89`, `KONE-REG-95` | 插图不自动评审。按选定修订保留设计和技术方案，知识同步另见 R-RD-61 |
+| `R-PLAN-07` 研发评审关联指定 PRD 修订 | `test_delivery_review.py`, `test_delivery_delegate.py`, `test_review_dispatch.py` | `delivery-review.cjs`, `delivery-review-http.cjs` | `KONE-REG-89`, `KONE-REG-95`, `KONE-REG-193` | 核对评审快照和委派范围。仅对开启后关联 PRD 的新双审通过轮次自动委派 |
 
 ## 08 · 研发管理（`R-RD-*`）
 
@@ -173,7 +182,7 @@
 | `R-RD-04` 产品和技术评审 | `test_delivery.py`, `test_delivery_intake.py`, `test_delivery_review.py` | `delivery-work.cjs`, `delivery-review.cjs`, `delivery-cycle.cjs`, `delivery-trio.cjs` | `KONE-REG-40`, `KONE-REG-99`, `KONE-REG-162`, `KONE-REG-181`, `KONE-REG-185` | 预检或跳过后另行送审，只填正文或链接可评审但不发布、退回重提、修改后留痕、未评审不允许拆任务 |
 | `R-RD-05` 任务与工时 | `test_delivery.py` | `delivery-work.cjs` | `KONE-REG-41` | 人员与角色匹配、UI 退回、验收任务唯一 |
 | `R-RD-06` 测试与产品验收 | `test_delivery.py`, `test_delivery_bugs.py`, `test_delivery_plan_binding.py` | `delivery-work.cjs` | `KONE-REG-41`, `KONE-REG-42`, `KONE-REG-51` | 有效用例非空且全部通过、退回后重新测试、计划删除保护 |
-| `R-RD-07` 迭代与版本 | `test_delivery.py`, `test_delivery_plan_binding.py` | `delivery.cjs` | `KONE-REG-42` | 同一版本多个迭代、重复发布拦截 |
+| `R-RD-07` 迭代与版本 | `test_delivery.py`, `test_delivery_plan_binding.py`, `test_delivery_evidence.py` | `delivery.cjs` | `KONE-REG-42`, `KONE-REG-199` | 核对多迭代、发版人显式确认、风险变化和重复发布拦截 |
 | `R-RD-08` Bug 经办权限 | `test_delivery_bugs.py` | `delivery-bugs.cjs` | `KONE-REG-43`, `KONE-REG-44` | 修复人与测试人员分离、失败后回原修复人 |
 | `R-RD-09` 生产 Bug | `test_delivery_bugs.py` | `delivery-bugs.cjs` | `KONE-REG-43` | 项目组与产品两条路径，含免发版分支 |
 | `R-RD-10` 非生产及迭代 Bug | `test_delivery_bugs.py` | `delivery-bugs.cjs` | `KONE-REG-44` | 验证环境、任务绑定及未关闭时的验收限制 |
@@ -222,19 +231,22 @@
 | `R-RD-53` 留存评审轮次和技术设计 | `test_delivery_review.py`, `test_operation_guide.py` | `delivery-review.cjs` | `KONE-REG-98` | 技术退回后重提、变更后重审、追溯旧轮次与文档删除保护 |
 | `R-RD-54` 资料访问和委派条件 | `test_delivery_review.py`, `test_delivery_delegate.py`, `test_delivery_review_privacy.py`, `test_operation_guide.py` | `delivery-review.cjs` | `KONE-REG-97`, `KONE-REG-99` | 离开项目后不能借原任务、测试点或采纳结果查看资料，资料不可见时只可退回，旧式评审和未通过技术评审的轮次不可委派 |
 | `R-RD-55` 跨项目研发大盘 | `test_delivery_risk.py`, `test_operation_guide.py` | `delivery-overview.cjs` | `KONE-REG-110` | 跨产品去重、范围、分组计数及跳转 |
-| `R-RD-56` 版本发布风险评估 | `test_delivery_risk.py`, `test_operation_guide.py` | `delivery-overview.cjs`, `delivery-patrol.cjs` | `KONE-REG-111` | 日期边界、阻断优先级、实际发布核验 |
+| `R-RD-56` 版本发布风险评估 | `test_delivery_risk.py`, `test_operation_guide.py`, `test_delivery_evidence.py` | `delivery-overview.cjs`, `delivery-patrol.cjs` | `KONE-REG-111`, `KONE-REG-198` | 核对日期边界、阻断优先级、证据变化和发布前复核 |
 | `R-RD-57` 发布风险中的测试计划 | `test_delivery_risk.py`, `test_delivery_patrol.py` | `delivery-trace.cjs` | `KONE-REG-112` | 正式绑定、提前跟踪、无计划及权限隔离 |
 | `R-RD-58` 小卡自动巡检 | `test_delivery_patrol.py` | `delivery-overview.cjs`, `delivery-patrol.cjs` | `KONE-REG-113` | 后台触发、立即巡检、去重、已关闭项目 |
-| `R-RD-59` 巡检决策分派 | `test_delivery_patrol.py` | `delivery-overview.cjs`, `delivery-patrol.cjs`, `ai-work-report.cjs` | `KONE-REG-114` | 按岗位分配、临期与过期、同源问题去重 |
+| `R-RD-59` 巡检决策分派 | `test_delivery_patrol.py`, `test_delivery_evidence.py` | `delivery-overview.cjs`, `delivery-patrol.cjs`, `ai-work-report.cjs` | `KONE-REG-114`, `KONE-REG-198` | 按岗位分配、临期与过期、同源问题去重及证据失效即时提醒 |
 | `R-RD-60` 巡检决策记录与再提醒 | `test_delivery_patrol.py`, `test_operation_guide.py` | `delivery-patrol.cjs`, `delivery-guide.cjs` | `KONE-REG-115` | 权限、说明校验、记录回读、自然日提醒、证据变化、改派及复现 |
 | `R-RD-61` 产品评审通过与知识同步 | `test_prd_publication.py`, `test_delivery_review.py`, `test_operation_guide.py` | `delivery-review.cjs`, `delivery-review-http.cjs`, `delivery-guide.cjs` | `KONE-REG-162`, `KONE-REG-163`, `KONE-REG-164`, `KONE-REG-165`, `KONE-REG-167` | 核对多篇同步、旧评审不补发、退回与技术评审不发布、旧版送审拦截、失败时整轮回滚与重试 |
-| `R-RD-62` 决策后执行与复核 | `test_risk_followup.py`, `test_operation_guide.py` | `delivery-patrol.cjs` | `KONE-REG-171`, `KONE-REG-172`, `KONE-REG-173` | 复核生产缺陷、版本、延期与风险重现，改期不算完成 |
+| `R-RD-62` 决策后执行与复核 | `test_risk_followup.py`, `test_operation_guide.py`, `test_delivery_evidence.py` | `delivery-patrol.cjs` | `KONE-REG-171`, `KONE-REG-172`, `KONE-REG-173`, `KONE-REG-200` | 复核生产缺陷、版本、延期与风险重现。例外发布单列，改期不算完成 |
 | `R-RD-63` 巡检决策关联协作 | `test_risk_followup.py`, `test_operation_guide.py` | `delivery-patrol.cjs` | `KONE-REG-173`, `KONE-REG-174`, `KONE-REG-175` | 核对已有协作、重复确认、过期预览和公共账号 |
 | `R-RD-64` 评审版本差异与本地检查 | `test_story_impact.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-176` | 正文、设计快照与岗位影响只读，未授权资料不可见 |
 | `R-RD-65` PRD 智能评审 | `test_story_impact.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-177` | 模拟模型，核实授权、确认、原文依据与失败处理 |
-| `R-RD-66` 逐条验收依据 | `test_story_impact.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-178` | 跟踪与正式计划、证据缺失、缺陷和测试权限分别核实 |
+| `R-RD-66` 逐条验收依据 | `test_story_impact.py`, `test_operation_guide.py`, `test_delivery_evidence.py` | `story-desk.cjs` | `KONE-REG-178`, `KONE-REG-197` | 区分候选匹配和已登记依据，核实计划、缺陷和测试权限 |
 | `R-RD-67` 协同复核发起 | `test_story_impact.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-179` | 有效责任人、二次确认、资料权限与待办去重 |
 | `R-RD-68` 复核待办与历史 | `test_story_impact.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-180` | 本人回复一次，来源或分工变化后旧待办失效 |
 | `R-RD-69` 送审前 AI 预检 | `test_prd_precheck.py`, `test_operation_guide.py` | `delivery-review.cjs`, `delivery-review-http.cjs`, `delivery-guide.cjs`, `delivery-cycle.cjs`, `delivery-trio.cjs` | `KONE-REG-181`, `KONE-REG-183`, `KONE-REG-184`, `KONE-REG-185` | 核对选定版本与输入变化、授权、跳过与另行确认，确保不改稿、不自动送审或发布 |
 | `R-RD-70` 预检建议与依据 | `test_prd_precheck_engine.py`, `test_prd_precheck.py`, `test_operation_guide.py` | `delivery-review.cjs`, `prd-editor.cjs` | `KONE-REG-181`, `KONE-REG-182`, `KONE-REG-184` | 模拟模型验证脱敏节选、双边引文、三类建议与本地检查。真实模型建议质量需另行抽检 |
 | `R-RD-71` 评审版本对比生效版 | `test_review_diff.py`, `test_operation_guide.py` | `delivery-review-http.cjs` | `KONE-REG-188` | 从打开时的同篇生效版对比到所选版或该轮锁定版，核对增删行号、快照引用、长文摘要、工作稿隔离、撤回及整轮权限 |
+| `R-RD-72` 逐项登记验收依据 | `test_delivery_evidence.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-197` | 仅本人可从本轮打开原任务，采纳测试点只标在原修订有效执行。仅当前测试执行人登记，核对本轮、计划、修订和最新通过执行，人工核验须有凭据和结果，候选不计入有效数 |
+| `R-RD-73` 验收依据失效与巡检 | `test_delivery_evidence.py`, `test_delivery_risk.py`, `test_risk_followup.py`, `test_operation_guide.py` | `story-desk.cjs`, `delivery-patrol.cjs` | `KONE-REG-198` | 缺失临期提示、失效立即提示。用例升版、重新执行和测试退回须重新登记，按版本核对覆盖范围 |
+| `R-RD-74` 人工确认与例外发布 | `test_delivery_evidence.py`, `test_delivery_plan_binding.py`, `test_collaboration_rules.py`, `test_risk_followup.py`, `test_operation_guide.py` | `delivery-cycle.cjs`, `delivery-trio.cjs` | `KONE-REG-199`, `KONE-REG-200` | 复核指定发版人、显式勾选、过期风险拦截、例外理由、硬性条件、发布快照与巡检跟进 |

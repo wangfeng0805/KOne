@@ -235,6 +235,7 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
                       database=(card_action or {}).get("_database", True))
     yield {"type": "step", "label": "解析输入与附件" if all_att_ids else "理解问题"}
 
+    review_only = bool((card_action or {}).get("_review_only"))
     confirmed_turn = bool(card_action and card_action.get("type") == "confirm_generation")
     att_prompt, doc_meta = _build_attachments_prompt(db, all_att_ids, generating=confirmed_turn)
     if doc_meta:
@@ -260,6 +261,7 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
         recalled_memories = []
         if actor:
             sys_text += "\n" + role_context(db, actor)
+        if actor and not review_only:
             recalled_memories, mem_block = user_memory.recall_for_prompt(
                 db, actor.id, user_turn_text, product=ctx.project
             )
@@ -362,7 +364,7 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
     for card in cards:
         yield {"type": "card", "card": card}
     _remember(session_key, user_turn_text, answer, cards)
-    if client is not None and not confirmed_turn and answer.strip() and (message or "").strip():
+    if client is not None and not confirmed_turn and not review_only and answer.strip() and (message or "").strip():
         try:
             from ..models import User
             from ..services import user_memory

@@ -27,6 +27,32 @@ CHROMIUM_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrom
 node backend/tests/p0-workbench.cjs
 ```
 
+## 从评审委派到人工发布
+
+`KONE-REG-192` 至 `KONE-REG-206` 覆盖双审后委派、相同问题同步和同组澄清、自检和采纳、验收证据、巡检与人工发版、业务规则与禅道委派引用、研发决策驾驶舱及 AI 效能评估。使用隔离测试库、脱敏资料、模拟模型和本地浏览器。评测可使用 [退款规则](examples/refund-rules.json)、[优化前矩阵](examples/refund-before.json) 和 [优化后矩阵](examples/refund-after.json)。对调前后矩阵可验证回退提示。
+
+从仓库根目录执行这些专项回归。使用本机 Chrome 时按上例设置 `CHROMIUM_EXECUTABLE`。
+
+```bash
+(
+  cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q \
+    tests/test_review_dispatch.py tests/test_delivery_delegate.py tests/test_review_projection.py \
+    tests/test_group_decisions.py tests/test_delivery_evidence.py tests/test_delivery_plan_binding.py \
+    tests/test_delivery_risk.py tests/test_delivery_patrol.py tests/test_risk_followup.py \
+    tests/test_collaboration_rules.py tests/test_business_rules.py tests/test_insights.py \
+    tests/test_operation_guide.py tests/test_guide_updates.py tests/test_guide_impact.py
+)
+(
+  set -e
+  for scenario in delivery-review execution-trace story-desk delivery-patrol delivery-cycle delivery-trio business-rules insights simple-workspace p0-workbench decision-exclusions
+  do
+    env -u DATABASE_URL KASIQA_TEST_MODE=1 KASI_PYTHON="$PWD/.venv/bin/python" node "backend/tests/$scenario.cjs"
+  done
+)
+```
+
+复测原有发布场景时，先为每项验收标准登记对应执行记录或人工核验依据。仅考察日期或计划状态时，保持其他依据有效。即使评估就绪，仍由指定发版人填写说明、核对风险并勾选确认。缺口例外仅在隔离版本中按 `KONE-REG-200` 复测。核对小卡任务时，生成草稿、自检与人工采纳分别验收。自动化回归不向业务用例库写入，也不执行实际部署。
+
 ## 票务测试范围审核
 
 `KONE-REG-186` 和 `KONE-REG-187` 用虚构票务资料核对五层审核。原检查点编号、要求和勾选应可回读，异常及时间边界单列，不能从其他业务借用支付步骤。执行 `(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_ticketing_matrix.py)`。真实脱敏样本和人工标注仍按 Eval-04 另行验证。

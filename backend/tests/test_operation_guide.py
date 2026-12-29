@@ -86,6 +86,9 @@ def test_manual(client):
     assert "desk_assistant" in guide.BY_ID["navigation"]["related"]
     for new, sources in [
         ("story_desk", ("desk_assistant", "rd_matrix")),
+        ("group_decisions", ("decision", "edit", "matrix")),
+        ("rd_cockpit", ("navigation", "story_desk", "rd_dashboard", "rd_patrol", "rd_risk")),
+        ("ai_efficiency", ("ai_usage", "costs", "review", "rd_cockpit")),
         ("story_impact", ("story_desk", "rd_review", "scene_models")),
         ("prd_precheck", ("rd_story", "rd_review", "rd_iteration", "prd_editor", "prd_publish",
                           "story_impact", "scene_models", "roles", "ai_usage")),
@@ -129,6 +132,20 @@ def test_chapter_questions(client):
         ("story_desk", "产品 Agent 和测试工作台在哪里看真实需求？", "研发需求与验收"),
         ("story_desk", "切到测试视角能看到用例详情吗？", "平台测试权限"),
         ("story_impact", "AI 评审会自动通过产品评审吗？", "不会"),
+        ("group_decisions", "归并澄清会自动确认测试范围吗？", "不会自动确认"),
+        ("group_decisions", "为什么归并澄清按钮不可用？", "保存并重新匹配"),
+        ("group_decisions", "在哪里查看归并澄清记录？", "已归并"),
+        ("group_decisions", "为什么相似的测试点没有归到一起？", "厂商"),
+        ("rd_cockpit", "驾驶舱里的个人待办会随团队筛选变化吗？", "独立"),
+        ("rd_cockpit", "如何从驾驶舱查看验收依据缺口？", "发布风险评估"),
+        ("rd_cockpit", "驾驶舱怎么只看受阻版本？", "版本风险与验收依据"),
+        ("ai_efficiency", "为什么 AI 效能评估中的成本不是全部调用费用？", "完整计价"),
+        ("ai_efficiency", "草稿前自主完成率和自主处理占比有什么区别？", "自检"),
+        ("ai_efficiency", "矩阵样本评测需要准备哪些文件？", "JSON"),
+        ("ai_efficiency", "矩阵评测提示测试点编号必须唯一且逐一标注怎么办？", "rule_by_point"),
+        ("ai_efficiency", "哪些复用建议会算作错误复用？", "允许复用"),
+        ("ai_efficiency", "为什么 P0 漏测率和错误复用率都没有数值？", "分母"),
+        ("ai_efficiency", "历史评测能下载原始样本吗？", "30 次"),
         ("story_impact", "AI 评审和提交前的 AI 预检有什么区别？", "所选版本"),
         ("rd_story", "可以跳过预检直接送审吗？", "确认提交产品评审"),
         ("rd_review", "换了送审版本要重新预检吗？", "重新预检"),
@@ -150,6 +167,12 @@ def test_chapter_questions(client):
         ("story_impact", "PRD 变更后为什么没有文字差异？", "快照"),
         ("story_impact", "匹配到变更文字的用例一定要重测吗？", "5 条"),
         ("story_checks", "测试计划都通过了为什么还有缺少证据？", "候选证据"),
+        ("story_checks", "如何登记验收依据？", "测试执行人"),
+        ("story_checks", "如何从验收依据打开小卡任务？", "可追溯的采纳记录"),
+        ("story_checks", "验收依据失效后怎么处理？", "重新登记"),
+        ("rd_risk", "发布风险评估怎么统计验收依据？", "有效数"),
+        ("rd_patrol", "巡检什么时候提醒发版人补验收依据？", "3 天"),
+        ("rd_release", "版本发布什么时候要填例外理由？", "补救安排"),
         ("story_checks", "复核待办能让管理员代答吗？", "本人"),
         ("risk_followup", "为什么已决策的风险还没解除？", "已执行"),
         ("risk_followup", "巡检风险解除后会自动发版吗？", "发版人"),
@@ -271,7 +294,15 @@ def test_chapter_questions(client):
         ("rd_delegate", "删除小卡任务后能重新委派吗？", "重新委派"),
         ("rd_delegate", "退出项目后还能查看原任务吗？", "失去"),
         ("rd_delegate", "研发需求委派后在哪里看矩阵和定位测试点？", "本轮测试覆盖矩阵"),
-        ("rd_delegate", "评审后委派小卡会自动生成用例吗？", "不会自动生成用例草稿"),
+        ("rd_delegate", "评审后委派小卡会自动生成用例吗？", "自动生成用例草稿并自检"),
+        ("rd_delegate", "如何开启评审通过后自动委派？", "确认开启"),
+        ("rd_delegate", "自动委派会读取个人长期记忆吗？", "不读取个人长期记忆"),
+        ("rd_delegate", "同一团队能让两位测试负责人自动接单吗？", "每个团队限一人"),
+        ("rd_delegate", "自动委派未入队怎么办？", "手动委派"),
+        ("rd_delegate", "关闭自动委派会取消已有任务吗？", "已提交的任务继续"),
+        ("rd_delegate", "自动委派后还要人工审核吗？", "人工审核并采纳"),
+        ("trace", "如何查看内部研发需求的执行追踪？", "SR-123"),
+        ("trace", "内部研发需求追踪能看到模型回答吗？", "不展示评审正文"),
         ("figma", "Figma 原型链接会自动生成快照吗？", "仅插入链接"),
         ("prd_editor", "为什么不能删除已评审的 PRD？", "评审记录"),
         ("prd_editor", "启用对象存储后，PRD 历史插图要重新上传吗？", "无需重新上传"),
@@ -513,6 +544,14 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("跨项目研发大盘能看到哪些团队？", "rd_dashboard"),
         ("版本发布风险评估会自动发版吗？", "rd_risk"),
         ("发布风险评估如何判断受阻？", "rd_risk"),
+        ("如何登记验收依据？", "story_checks"),
+        ("如何从验收依据打开小卡任务？", "story_checks"),
+        ("验收依据失效后怎么处理？", "story_checks"),
+        ("没有测试计划怎么登记人工核验？", "story_checks"),
+        ("发布风险评估怎么统计验收依据？", "rd_risk"),
+        ("巡检什么时候提醒发版人补验收依据？", "rd_patrol"),
+        ("版本发布什么时候要填例外理由？", "rd_release"),
+        ("发布版本时提示验收依据已变化怎么办？", "rd_release"),
         ("数字员工巡检发现的问题在哪里决策？", "rd_patrol"),
         ("数字员工自动巡检什么时候执行？", "rd_patrol"),
         ("执行总览的进度怎么算？", "rd_execution"),
@@ -715,6 +754,11 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("提示链接尚未读取怎么办？", "materials"),
         ("怎么向产品数字员工追问？", "product"),
         ("查规则时为什么找不到项目专用文档？", "rule_search"),
+        ("业务规则如何登记上线？", "business_rules"),
+        ("归并澄清怎么用？", "group_decisions"),
+        ("如何打开研发决策驾驶舱？", "rd_cockpit"),
+        ("在哪里查看 AI 效能评估？", "ai_efficiency"),
+        ("怎么比较矩阵评测基线？", "ai_efficiency"),
         ("怎么把飞书文档导入知识库？", "doc_access"),
         ("怎么授权产品助手引用文档？", "doc_access"),
         ("一个账号可以同时有多个角色吗？", "roles"),
@@ -839,6 +883,7 @@ def test_guide_current_paths_and_discovery():
 
 @pytest.mark.parametrize("question, key, label", [
     ('怎么在首页上传设计文档？', 'home_files', '上传文件'),
+    ('怎么从全部功能直达驾驶舱和效能评估？', 'simple_workspace', 'AI 效能评估'),
     ('怎么用 Tab 补齐上次的问题？', 'simple_workspace', '灰字'),
     ('怎样清空本地记忆又保留历史对话？', 'simple_workspace', '本地记忆'),
     ('如何在首页创建自己的 Skill？', 'home_shortcuts', '新建 Skill'),
@@ -1019,6 +1064,9 @@ def test_guide_current_paths_and_discovery():
     ("历次评审在哪里对比生效版？", "rd_review", "该轮锁定"),
     ("送审前如何对比生效版？", "rd_review", "不调用模型"),
     ("研发需求怎么委派小卡？", "rd_delegate", "打开小卡任务"),
+    ("技术评审通过后怎么自动委派小卡？", "rd_delegate", "确认开启"),
+    ("自动委派未入队怎么办？", "rd_delegate", "手动委派"),
+    ("怎么查内部研发需求的执行追踪？", "trace", "SR-123"),
     ("怎么把研发需求委派给小卡？", "rd_delegate", "打开小卡任务"),
     ("怎么委派研发需求给小卡？", "rd_delegate", "打开小卡任务"),
     ("研发需求如何生成测试覆盖矩阵？", "rd_delegate", "范围审核"),
@@ -1041,6 +1089,11 @@ def test_guide_current_paths_and_discovery():
     ("移出测试计划后还能看执行历史吗？", "test_plans", "已移出计划"),
     ("测试计划没填版本怎么按版本统计？", "test_plans", "未指定版本"),
     ("怎么预览生效预期？", "case_expectations", "查看结果"),
+    ("小卡问了两次，如何同步到相同问题？", "decision", "选项"),
+    ("如何批量澄清同一问题？", "group_decisions", "应用并重新匹配"),
+    ("决策驾驶舱怎么筛选团队？", "rd_cockpit", "团队"),
+    ("怎么核对 AI 效能评估的统计周期？", "ai_efficiency", "北京时间"),
+    ("如何上传矩阵评测样本？", "ai_efficiency", "开始评测"),
     ("同一条用例被多个测试计划引用时执行结果相互独立吗？", "test_plans", "多维统计报告"),
     ("怎么自动复核长期未使用的用例？", "case_reviews", "确认仍有效"),
 ])
@@ -1064,6 +1117,8 @@ def test_no_confident_answer_for_unknown_or_task_specific_questions():
               "版本 V8.4 的巡检风险解除了吗？", "现在对我的 PRD 做 AI 评审并确认通过",
               "研发需求 #205 的 PRD 是否已经同步到 AI 知识库？",
               "需求 #123 的协作任务交给谁了？", "帮我催办版本 V3.2 的研发任务",
+              "帮我归并澄清测试点 T03 和 T04", "上个月 AI 效能评估的采纳率是多少？",
+              "这份矩阵比基线多漏测了哪些需求？", "研发决策驾驶舱里需求 #23 可以上线吗？",
               "按策略预选后如何自动发布到生产环境？"):
         assert guide.direct_match(q) is None
 
@@ -1097,7 +1152,8 @@ def test_screenshot_context_with_expanded_handbook(client, monkeypatch):
     assert sent[-1]["question"] == question
     assert all(step in sent[-1]["manual"]["prd_publish"] for step in publication["steps"])
 
-    for key in ("story_desk", "story_impact", "story_checks", "risk_followup", "prd_precheck", "rd_review", "prd_editor"):
+    for key in ("story_desk", "story_impact", "story_checks", "risk_followup", "prd_precheck", "rd_review", "prd_editor",
+                "business_rules", "group_decisions", "rd_cockpit", "ai_efficiency"):
         response = client.post("/api/guide/ask", data={"article_id": key, "question": question},
                                files=screenshot(), headers={"X-AI-Mode": "hybrid"})
         assert response.json()["route"] == "model" and sent[-1]["question"] == question
@@ -1162,3 +1218,41 @@ def test_do_not_present_case_specific_judgements_as_handbook_answers():
     for question in ("#1234 的端口应该填多少？", "帮我把需求 #4555 的草稿全部采纳", "为啥我的第 13 行显示密钥？",
                      "可以把正文图片自动同步给钉钉吗？", "小卡能帮我重置数据库权限吗？"):
         assert guide.direct_match(question) is None
+
+
+def test_business_rules_handbook(client, monkeypatch):
+    """The same operational boundary must hold in UI, download and each model mode."""
+    from app.ai_platform import gateway
+
+    def no_model(*args, **kwargs):
+        pytest.fail("业务规则手册直答不能发起模型请求")
+
+    monkeypatch.setattr(gateway, "complete", no_model)
+    chapter = guide.BY_ID["business_rules"]
+    assert all("business_rules" in guide.BY_ID[key]["related"]
+               for key in ("knowledge", "product", "rule_search", "prd_precheck", "grant", "verification", "rules"))
+    markdown = client.get("/api/guide/manual.md").text.split('<a id="business_rules"></a>')[1].split('<a id=')[0]
+    assert all(step in markdown for step in chapter["steps"])
+    assert {"business_rules", "knowledge", "product"} <= guide.BY_ID.keys()
+    cases = [
+        ("如何新建业务规则？", "默认资料库"),
+        ("业务规则怎么登记上线？", "上线凭据"),
+        ("如何核对适用规则？", "客户项目优先"),
+        ("业务规则的版本历史在哪看？", "版本历史"),
+        ("客户规则和标准规则冲突怎么办？", "交叉冲突"),
+        ("如何停用业务规则？", "停用原因"),
+        ("小卡什么时候能引用已批准的业务规则？", "公司知识库"),
+        ("小卡引用的业务规则已失效怎么办？", "重新匹配"),
+    ]
+    for question, expected in cases:
+        assert guide.search(question, "knowledge")[0]["id"] == "business_rules"
+        for mode in ("local", "hybrid", "cloud"):
+            data = client.post("/api/guide/ask", headers={"X-AI-Mode": mode}, data={"question": question}).json()
+            assert data["route"] == "manual" and data["sources"][0]["id"] == "business_rules"
+            assert expected in data["answer"] and expected in markdown
+    for question, expected in [("批准设计后产品问答就能引用吗？", "已上线规则"),
+                               ("规则改版后，原来的上线版本还有效吗？", "仍沿用"),
+                               ("测试人员能修改业务规则吗？", "查阅")]:
+        faq = next(q for q in chapter["questions"] if q["text"] == question)
+        assert expected in "".join(faq["answer"])
+    assert guide.direct_match("客户 A 的退票规则 REFUND-01 到底上线了吗？") is None

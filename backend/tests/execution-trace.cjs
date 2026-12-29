@@ -89,7 +89,11 @@ const timeline = {
       await view.getByText('test01',{exact:true}).waitFor();
       assert.equal(calls.at(-1).searchParams.get('rating'),value);
     }
-    await view.getByLabel('禅道需求 ID').fill('#128');
+    await view.getByLabel('需求编号').fill('SR-128');
+    await button('查询').click();
+    await view.getByText('test01',{exact:true}).waitFor();
+    assert.equal(calls.at(-1).searchParams.get('story_id'),'SR-128');
+    await view.getByLabel('需求编号').fill('#128');
     await view.getByLabel('测试账号').fill('test');
     await view.getByLabel('开始日期').fill('2026-12-19');
     await view.getByLabel('结束日期').fill('2026-12-21');
@@ -137,10 +141,10 @@ const timeline = {
     await fits(drawer.locator('.el-drawer__body'));await shot('mobile');
     await page.keyboard.press('Escape');await drawer.waitFor({state:'hidden'});
     await fits(view);
-    await view.getByLabel('禅道需求 ID').fill('999'); await button('查询').click();
+    await view.getByLabel('需求编号').fill('999'); await button('查询').click();
     await view.getByText(/未找到/).waitFor();await button('重置').click();
     await view.getByText('test01',{exact:true}).waitFor();
-    assert.equal(await view.getByLabel('禅道需求 ID').inputValue(),'');
+    assert.equal(await view.getByLabel('需求编号').inputValue(),'');
     assert.equal(await score.inputValue(),'');
     assert.equal(calls.at(-1).searchParams.has('rating'),false);
     await button('保留设置').click();

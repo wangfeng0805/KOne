@@ -15,6 +15,21 @@ def risk(call, key):
     return next(x for x in row(call)["followups"] if x["key"] == key)
 
 
+def verify_acceptance(engine, call, ids):
+    # A resolved plan/task alone is no longer enough to close the release risk.
+    from app.models import Profile
+    edit(engine, 7, criteria='人工确认到款')
+    edit(engine, 8, assignee=ids['qa'])
+    with Session(engine) as db:
+        db.add(Profile(user_id=ids['qa'], jobs=['QA']))
+        db.commit()
+    path = '/api/story-impact/1/7'
+    view = call('qa',path)
+    assert view['coverage']['missing']==1
+    call('qa',path+'/evidence',dict(ordinals=[1], execution_id=0, revision=view['evidence_revision'],
+                                    reference='UAT-103', result='核对流水已到账'))
+
+
 def test_link_existing_flow_once_and_reject_scope_or_stale_preview(team, engine):
     call, ids = team
     item = row(call, 'release')['decisions'][0]
@@ -46,6 +61,8 @@ def test_link_existing_flow_once_and_reject_scope_or_stale_preview(team, engine)
     edit(engine, 2, status='已完成')
     edit(engine, 7, status='已验收')
     edit(engine, 8, status='已完成')
+    assert '缺少验收依据' in risk(call, 'versions:1')['evidence']
+    verify_acceptance(engine, call, ids)
     patrol.run_automatic(engine)
     assert risk(call, 'versions:1')['stage'] == '风险已解除'
     edit(engine, 7, status='测试中')
@@ -160,6 +177,7 @@ def test_formal_plan_retest_is_verified_only_in_the_original_scope(team, engine)
     assert checked['stage']=='已验证' and '迭代未完成' in checked['evidence']
     assert '876123' not in str(checked) and '受限' not in str(checked)
     edit(engine,2,status='已完成')
+    verify_acceptance(engine, call, ids)
     patrol.run_automatic(engine)
     assert risk(call,'versions:1')['stage']=='风险已解除'
     with Session(engine) as db:

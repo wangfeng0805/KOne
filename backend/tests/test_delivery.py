@@ -39,6 +39,11 @@ class Project:
     def data(self):
         return self.client.get(URL,params={'project_id':self.id}).json()
 
+    def approve_release(self, note, headers=None):
+        risk = next(v for v in self.data()['patrol']['projects'][0]['versions'] if v['id'] == self.v)
+        return self.call('version_release', self.v, note=note, headers=headers, confirm_release=True,
+                         evidence_token=risk['evidence_token'], exception_reason='历史演练未留存明细，上线前人工复查')
+
     def ready(self, ui=False):
         self.request = self.call('request_create',title='客户退款',customer='场馆',description='退票',expected='到账',priority=1)['id']
         self.v = self.call('version_create',title='V1.0',date='2027-04-28')['id']
@@ -89,7 +94,7 @@ def test_delivery_complete_and_rework(client):
     p.finish(test,True)
     p.finish(acceptance['id'])
     p.call('iteration_finish',p.it,note='复盘记录')
-    p.call('version_release',p.v,note='上线')
+    p.approve_release('上线')
     data=p.data()
     assert data['requests'][0]['status']=='已发布'
     assert data['versions'][0]['branch']=='release/V1.0'

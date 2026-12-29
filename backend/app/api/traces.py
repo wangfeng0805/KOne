@@ -3,7 +3,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import DateTime, case, cast, func, literal, or_, select, union_all
+from sqlalchemy import DateTime, String, case, cast, func, literal, or_, select, union_all
 from sqlalchemy.orm import Session
 
 from ..ai_platform import tracing
@@ -15,6 +15,8 @@ from ..models import GenerationJob, SupportTicket, SystemParameter, User
 from ..services.audit import record
 from ..services.auth import require_admin
 from ..services.jobs import rating_images
+from ..services.delivery_analysis import ReviewJob
+from ..services.delivery_review import ReviewRound
 
 
 def _private(response: Response):
@@ -50,12 +52,26 @@ def _index(db, since):
     jobs = select(j.id.label("job_id"), j.owner.label("actor"), j.title.label("title"),
                   updated.label("updated_at"), j.status.label("status"), j.rating.label("rating"),
                   j.rating_comment, case((delegated, "delegated"), else_="manual").label("mode")).where(
-                      j.title.like("#% %"), or_(story.is_not(None), delegated))
+                      j.title.like("#% %"), j.state["delivery_review"]["story_id"].as_integer().is_(None),
+                      or_(story.is_not(None), delegated))
+    # Only indexed, approved SRs qualify. Project an ID and round in place of a private title.
+    rr = ReviewRound
+    title = literal("#SR-") + cast(rr.story_id, String) + " 第 " + cast(rr.round_id, String) + " 轮"
+    automatic = j.state["delegation"]["auto_dispatch"].as_boolean()
+    native = (select(j.id, j.owner, title, updated, j.status, j.rating, literal(""),
+                     case((automatic, "automatic"), else_="delegated"))
+              .join(ReviewJob, ReviewJob.job_id == j.id)
+              .join(rr, rr.id == ReviewJob.review_id)
+              .join(User, User.id == ReviewJob.actor_id)
+              .where(rr.status == "已通过", User.username == j.owner,
+                     j.state["delivery_review"]["story_id"].as_integer() == rr.story_id,
+                     j.state["delivery_review"]["project_id"].as_integer() == rr.project_id,
+                     j.state["delivery_review"]["round_id"].as_integer() == rr.round_id))
     # Failures before manual intake completes must not create phantom conversations.
     failures = select(e.job_id, e.actor, literal("#") + e.story_id + " 读取失败",
                       e.created_at, literal("failed"), literal(0), literal(""), literal("manual")).where(
                           e.job_id.like("read-%"), e.created_at >= since)
-    return union_all(jobs, failures).subquery()
+    return union_all(jobs, failures, native).subquery()
 
 
 def _rows(db, results, since):
@@ -70,7 +86,7 @@ def _rows(db, results, since):
         TraceEvent.kind != "model", TraceEvent.status == "error").group_by(TraceEvent.job_id))
     tickets = dict(db.query(TicketJob.job_id, func.count()).filter(
         TicketJob.job_id.in_(ids)).group_by(TicketJob.job_id))
-    images = rating_images(db, ids)
+    images = rating_images(db, [r.job_id for r in results if not r.title.startswith('#SR-')])
     rows = []
     for row in results:
         job = row.job_id
@@ -85,7 +101,7 @@ def _rows(db, results, since):
 
 
 @router.get("")
-def search(story_id: str = Query("", pattern=r"^#?[0-9]{0,32}$"),
+def search(story_id: str = Query("", pattern=r"^(?:#?[0-9]{0,32}|SR-[1-9][0-9]{0,9})$"),
            actor: str = Query("", max_length=64), start: date | None = None,
            rating: str = Query("", pattern=r"^(?:0|[1-5](?:-[1-5])?)?$"),
            end: date | None = None, page: int = Query(1, ge=1, le=1000000), db: Session = Depends(get_db)):
@@ -159,7 +175,7 @@ def timeline(job_id: str, db: Session = Depends(get_db), admin: User = Depends(r
                            code_version="", summary="仅有调用统计，未采集详情或已过期",
                            has_detail=False, **_model_info(run)))
     events.sort(key=lambda e: e["created_at"])
-    tickets = [dict(id=t.id, content=sanitize(t.content), reply=sanitize(t.reply),
+    tickets = [] if row.title.startswith("#SR-") else [dict(id=t.id, content=sanitize(t.content), reply=sanitize(t.reply),
                     status=t.status, created_at=_utc(t.created_at))
                for t in db.query(SupportTicket).join(TicketJob, TicketJob.ticket_id==SupportTicket.id)
                .filter(TicketJob.job_id==job_id).order_by(SupportTicket.id.desc())]

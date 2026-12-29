@@ -41,12 +41,15 @@ window.SimpleWorkspace = (() => {
         add('用例评审','在线 复核',()=>p.enterQA('reviews'));
         add('测试点覆盖矩阵','测试设计 矩阵',()=>p.enterQA('matrix'));
       }
+      if(qa || user.jobs?.includes('PM')) add('业务规则','企业知识中心 适用规则 设计 上线',()=>p.navigate('rules'));
       if(qa || user.jobs?.includes('PM')) add('新建 PRD','写需求 产品文档 创建',()=>p.openCreateFeature(),'创建');
       if(qa || user.jobs?.includes('PM') || user.agents?.product && !user.agents.product.planned)
         add('企业知识中心','知识库 搜索 历史文档 纯化',()=>p.navigate('knowledge'));
       if(user.agents){
         add('工作台','首页',work);
         add('需求中心','需求池',()=>p.navigate('links'));
+        add('研发决策驾驶舱','需求中心 风险 决策',()=>p.navigate('cockpit'));
+        add('AI 效能评估','需求中心 采纳率 矩阵样本评测',()=>p.navigate('efficiency'));
         add('研发管理','我的产品 版本 任务 项目交付',()=>p.navigate('delivery'));
         add('平台管理','AI 调用与反馈',()=>p.navigate('manage'));
       }

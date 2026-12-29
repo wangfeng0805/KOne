@@ -92,6 +92,7 @@ def _retry(db, user, job_id):
             or jobs.card_of(job, "zentao_story")):
         raise HTTPException(409, "仅可重试尚未读取成功的委派任务")
     job.status = "reading"
+    job.state["human_before_drafts"] = True
     job.state["delegation"].pop("reason", None)
     jobs.append(job, "已提交重新读取需求的请求。")
     record(db, user.username, "重试委派读取", job.id)
