@@ -688,7 +688,7 @@ const workbenchApp = createApp({
     const inProgress = status => ['queued','reading','analysis','generating','reviewing'].includes(status);
     const statusLabels = {
       queued: '排队中', reading: '读取中', tasks: '确认任务', analysis: '分析中', decision: '确认信息', coverage: '确认测试点',
-      generating: '生成中', reviewing: '自检中', drafts: '待审核', partial: '部分完成', completed: '已完成', failed: '失败',
+      generating: '生成中', reviewing: '自检中', drafts: '待审核', partial: '部分完成', completed: '已完成', failed: '失败', interrupted: '已中断',
     };
     // Unsaved PRDs live in this login session only, and never go to browser storage.
     const featureDrafts = new Map();
@@ -1345,6 +1345,44 @@ const workbenchApp = createApp({
       const timer=setTimeout(() => loadJobs().catch(()=>{}), 4500);
       cleanup(() => clearTimeout(timer));
     });
+    // Only a server-issued turn can be interrupted. A conversation ID is reused
+    // on retry, so never borrow it or the previous turn's handle for a question.
+    const interruptRequests = reactive(new Set());
+    const interruptTurn = computed(() => {
+      if (chatting.value) {
+        const bot = messages.value.at(-1);
+        return bot?.loading && bot.interrupt_id ? bot : null;
+      }
+      const job = activeJob.value;
+      return inProgress(job?.status) && job.interrupt_id && !matrixRunning(latestCoverage.value) ? job : null;
+    });
+    const interruptPending = computed(() => interruptTurn.value?.interrupting ||
+      interruptRequests.has(interruptTurn.value?.interrupt_id));
+    async function interruptJob() {
+      const owner = employee.value, id = jobId.value, turn = interruptTurn.value;
+      if (!id || !turn || interruptPending.value) return;
+      const key = turn.interrupt_id;
+      interruptRequests.add(key);
+      try {
+        const result = await api('/api/jobs/' + encodeURIComponent(id) + '/interrupt', {
+          method:'POST', json:{interrupt_id:key}, quiet:true,
+        });
+        if (!employees.includes(owner)) return;
+        turn.interrupting = true;
+        const entry = jobs.value.find(j=>j.id===id);
+        if (entry?.interrupt_id === key) entry.interrupting = true;
+        if (result.status === 'interrupted' && owner.state.jobId === id && !owner.state.chatting) {
+          owner.state.awaitingResult = true;
+          if (employee.value === owner) watchRunningJob(id, result.status);
+        }
+      } catch (error) {
+        if (employee.value !== owner || jobId.value !== id || interruptTurn.value?.interrupt_id !== key) return;
+        ElMessage.warning(error.status ? error.message : '未确认是否中断，请检查任务进度。');
+        if (error.status===409 && !chatting.value) watchRunningJob(id, 'sync');
+      } finally {
+        interruptRequests.delete(key);
+      }
+    }
     function watchRunningJob(id, status=activeJob.value?.status) {
       clearTimeout(pollingTimer);
       const owner = employee.value;
@@ -1383,7 +1421,8 @@ const workbenchApp = createApp({
         canRetry.value = !!job.retryable;
         const entry = jobs.value.find(j => j.id === job.id);
         if (entry) {
-          Object.assign(entry, {status:job.status, worker_id:job.worker_id, worker_name:job.worker_name});
+          Object.assign(entry, {status:job.status, worker_id:job.worker_id, worker_name:job.worker_name,
+            interrupt_id:job.interrupt_id, interrupting:job.interrupting, retryable:job.retryable});
           if (!loadedJob && revision === ratingRevision) {
             entry.rating = job.rating || 0;
             entry.rating_comment = job.rating_comment || '';
@@ -2975,7 +3014,14 @@ const workbenchApp = createApp({
       session.value = 's' + (Date.now().toString(36) + Math.random().toString(36).slice(2));
       treeOpen.value = false;
     }
-    const scrollDown = () => nextTick(() => { if (msgBox.value) msgBox.value.scrollTop = msgBox.value.scrollHeight; });
+    const scrollDown = () => nextTick(() => {
+      const box = msgBox.value;
+      if (!box) return;
+      // On short screens scrolling past the progress row exposes only the rating form.
+      const stop = box.querySelector('.job-progress button');
+      if (stop) stop.scrollIntoView({block:'nearest'});
+      else box.scrollTop = box.scrollHeight;
+    });
     const kindIcon = k => ({ prd: '📄', design: '📐', image: '🖼', attachment: '📎' }[k] || '📎');
     const kindText = (k, source) => ({ zentao_story: '研发需求', zentao_task: '研发任务' }[source] ||
       { prd: 'PRD 文档', design: '研发设计', image: '图片', attachment: '附件' }[k] || '附件');
@@ -3069,7 +3115,7 @@ const workbenchApp = createApp({
       owner.state.canRetry = false;
       owner.progress = '正在连接';
       let succeeded = false;
-      let failed = false;
+      let failed = false, interrupted = false;
       messages.value.push(userBubble);
       const bot = reactive({ role: 'bot', text: '', cards: [], steps: [], loading: true });
       messages.value.push(bot); scrollDown();
@@ -3095,8 +3141,15 @@ const workbenchApp = createApp({
             const line = buf.slice(0, idx).trim(); buf = buf.slice(idx + 2);
             if (!line.startsWith('data:')) continue;
             const ev = JSON.parse(line.slice(5));
-            if (ev.type === 'job') owner.state.jobId = ev.job_id;
-            else if (ev.type === 'done') succeeded = true;
+            if (ev.type === 'job') {
+              owner.state.jobId = ev.job_id;
+              bot.interrupt_id = ev.interrupt_id;
+              bot.interrupting = ev.interrupting;
+            } else if (ev.type === 'interrupted') {
+              interrupted = true;
+              bot.interrupt_id = null;
+              bot.text += ev.message || '已中断。';
+            } else if (ev.type === 'done') succeeded = true;
             else if (ev.type === 'step') {
               bot.steps.push(ev.label);
               owner.progress = ev.label;
@@ -3114,23 +3167,23 @@ const workbenchApp = createApp({
             scrollDown();
           }
         }
-        if (!succeeded && !failed) bot.text += '\n连接中断，请从任务历史检查进度。';
+        if (!succeeded && !failed && !interrupted) bot.text += '\n连接中断，请从任务历史检查进度。';
       } catch (e) { bot.text += e.name==='TypeError' && /fetch|network|load failed/i.test(e.message)
           ? '\n浏览器与工作台连接中断，任务可能仍在执行。请先从对话列表查看进度，避免重复提交。'
           : '\n[请求失败] ' + e.message; }
       finally {
         bot.loading = false;
         owner.state.chatting = false;
-        owner.progress = owner.state.awaitingResult ? '排队中' : failed ? '执行失败，请查看原因' : succeeded ? '等待确认 / 已回复' : '请求中断，请检查任务';
+        owner.progress = interrupted ? '已中断' : owner.state.awaitingResult ? '排队中' : failed ? '执行失败，请查看原因' : succeeded ? '等待确认 / 已回复' : '请求中断，请检查任务';
         if (user.value && employees.includes(owner) && owner.state.jobId) {
           await loadJobs();
           if (employee.value === owner) watchRunningJob(owner.state.jobId);
           if(owner.state.assignment) aiHome.reportVersion++;
           const entry = jobs.value.find(j => j.id === owner.state.jobId);
-          owner.state.canRetry = !!entry?.retryable || entry?.status === 'failed';
+          owner.state.canRetry = !!entry?.retryable || entry?.status === 'failed' || interrupted;
         }
         if (employee.value !== owner) return succeeded && !failed;
-        if (canRetry.value && ['confirm_coverage','retry','confirm_generation'].includes(payload.card_action?.type)) {
+        if (canRetry.value && (interrupted || ['confirm_coverage','retry','confirm_generation'].includes(payload.card_action?.type))) {
           await resumeJob(owner.state.jobId, null, true);
           return true;
         }
@@ -3513,7 +3566,7 @@ const workbenchApp = createApp({
       ratingPhotos, ratingPicker, addPhotos, removePhoto, pastePhoto, hasReview,
       latestCoverage, allDrafts, matrixRows, matrixStats, visibleMatrix, matrixFilter, matrixSearch, showMatrix, reviewPoints, coverageLabel, selectedCount, confirmCoverage,
       refreshMatrix, refineMatrix, pauseMatrix, api, editorRules, taskProject, designSources, designLocked, bugIntake, startBug, quality, trace, citations,
-      busy, canRetry, retryJob, skipMissing, accepting, invertDrafts, discardDraft, pendingDraft,
+      busy, interruptTurn, interruptPending, interruptJob, canRetry, retryJob, skipMissing, accepting, invertDrafts, discardDraft, pendingDraft,
       knowledge, knowledgeInput, filePicker, pickKnowledge, searchKnowledge, clearKnowledge, searchKinds,
       guideOpen, openGuideDeferred, memoryOpen, modelMode, platformMode, personalMode, setModelMode,
       token, user, loginForm, loggingIn, login, logout, meta, libraryId, tree, treeRef, treeFilter, filterTreeNode, moduleId, totalAll,

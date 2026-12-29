@@ -15,7 +15,7 @@ from ..services import delivery_review, jobs, matrix, review_groups
 
 DELEGATED_ANALYSIS = "测试数字员工 · 小卡"
 RUNNING = jobs.RUNNING
-PENDING = ("tasks", "decision", "coverage", "drafts", "partial", "failed")
+PENDING = ("tasks", "decision", "coverage", "drafts", "partial", "failed", "interrupted")
 
 
 def now():
@@ -157,7 +157,7 @@ def _testing(db, user, start, totals, worker_totals):
             worker_id = None
         if job.status in PENDING:
             collection = "tasks"
-            retry_read = not delegation.get("delivery") and job.status in ("tasks", "failed") and (
+            retry_read = not delegation.get("delivery") and job.status in ("tasks", "failed", "interrupted") and (
                 not job.state.get("messages") or not jobs.card_of(job, "zentao_story"))
             item = dict(_pending(db, job), reason=delegation.get("reason", ""), retry_read=retry_read)
             review = jobs.draft_review(job)

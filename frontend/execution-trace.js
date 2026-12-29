@@ -17,7 +17,7 @@ window.ExecutionTrace = {
     const issues=computed(()=>(timeline.value?.events||[]).filter(e=>['warning','error','failed'].includes(e.status)));
     const statuses={queued:'排队中',reading:'读取中',tasks:'待确认资料',analysis:'分析中',decision:'待确认信息',
       coverage:'待确认测试点',generating:'生成中',reviewing:'自检中',drafts:'草稿待审核',partial:'部分完成',
-      completed:'已完成',failed:'失败',error:'失败',warning:'注意',ok:'成功',running:'执行中',
+      completed:'已完成',failed:'失败',interrupted:'已中断',error:'失败',warning:'注意',ok:'成功',running:'执行中',
       processing:'处理中',resolved:'已处理',rejected:'驳回'};
     const kinds={model:'模型调用',stage:'阶段',error:'异常',action:'操作'};
     const titles={route:'模型来源',question:'用户追问',task_ids:'研发任务编号',include_tasks:'关联任务',priority:'优先级',request:'模型请求',response:'模型响应',error:'异常信息',citations:'引用依据',story:'禅道研发需求',

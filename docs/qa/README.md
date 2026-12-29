@@ -27,6 +27,10 @@ CHROMIUM_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrom
 node backend/tests/p0-workbench.cjs
 ```
 
+## 小卡中断与继续
+
+`KONE-REG-215` 覆盖小卡中断与继续。在隔离库运行 `test_job_interrupt.py` 和浏览器脚本 `job-interrupt.cjs`，模拟排队、分段分析和草稿自检。在第 2 段等待时中断，刷新原对话后继续，核对从第 2 段重做，已保存的第 1 段只处理一次。确认其他助手、其他账号和新轮次不受影响。
+
 ## 票务测试范围审核
 
 `KONE-REG-186` 和 `KONE-REG-187` 用虚构票务资料核对五层审核。原检查点编号、要求和勾选应可回读，异常及时间边界单列，不能从其他业务借用支付步骤。执行 `(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_ticketing_matrix.py)`。真实脱敏样本和人工标注仍按 Eval-04 另行验证。

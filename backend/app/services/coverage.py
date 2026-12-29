@@ -5,7 +5,7 @@ import re
 
 from sqlalchemy.orm import Session
 
-from ..ai_platform import gateway, tracing
+from ..ai_platform import gateway, interrupts, tracing
 from ..ai_platform.registry import prompt
 from ..config import settings
 from ..domain.enums import MatrixAction
@@ -238,6 +238,7 @@ def build_coverage(db: Session, user, library_id, attachment_ids, confirmed_meta
     result = []
     seen = set()
     for dimension, point, source, unclear, *details in rows:
+        interrupts.checkpoint()
         key = re.sub(r"\s+", "", point).lower()
         if (key, source) in seen:
             continue

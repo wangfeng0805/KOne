@@ -24,7 +24,7 @@ window.RequirementPool = {
     const closedReasons={done:'已完成',subdivided:'已细分',duplicate:'重复',postponed:'延期',
       willnotdo:'不做',cancel:'已取消',bydesign:'设计如此'};
     const analyses={queued:'排队中',reading:'读取中',tasks:'待确认资料',analysis:'分析中',decision:'待确认信息',coverage:'待确认测试点',
-      generating:'生成中',reviewing:'自检中',drafts:'草稿待审核',partial:'部分完成',completed:'处理完成',failed:'处理失败',none:'无分析记录'};
+      generating:'生成中',reviewing:'自检中',drafts:'草稿待审核',partial:'部分完成',completed:'处理完成',failed:'处理失败',interrupted:'已中断',none:'无分析记录'};
     const files={ok:'已读取',pending:'待处理',failed:'读取失败',skipped:'已跳过',error:'读取失败'};
     const label=(map,k)=>map[k]||k||'—';
     const time=value=>value?.replace('T',' ').slice(0,16)||'—';

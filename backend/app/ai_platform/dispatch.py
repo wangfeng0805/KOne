@@ -22,7 +22,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from .workforce import Assignment, Worker, apply_residency, list_workers, temporary_worker
 from .model_mode import current_mode, use_mode
-from . import scheduling
+from . import interrupts, scheduling
 from ..db import SessionLocal, engine
 from ..models import AccountTurn, GenerationJob, Ticket, User
 
@@ -97,6 +97,12 @@ def enqueue(db: Session, job: GenerationJob, *, origin: str = "", priority: int 
     db.add(ticket)
     db.flush()
     (delegation or job.state)["queue_order"] = ticket.id
+    # Retrying keeps the job ID but gets a new ticket. A delayed stop from an
+    # older browser tab must never cancel the next turn. Matrix runs own their pause flow.
+    if role == "kasiqa" and not job.state.get("matrix_run"):
+        job.state["interrupt_id"] = ticket.id
+    else:
+        job.state.pop("interrupt_id", None)
     if not continuing_batch:
         # Pin the request mode atomically with its queue order, including retries.
         job.state["ai_mode"] = current_mode()
@@ -365,6 +371,8 @@ def _claim() -> Ticket | None:
             job.status = ticket.stage
             flag_modified(job, "state")
             db.commit()
+            if job.state.get("interrupt_id") == ticket.id:
+                interrupts.register(ticket.id)
             return ticket
 
 
@@ -395,6 +403,7 @@ def recover(db: Session) -> None:
 @_retry_busy
 def _finish(ticket: Ticket, failed: bool = False) -> None:
     with policy_lock, SessionLocal() as db:
+        interrupts.release(ticket.id)
         current = db.get(Ticket, ticket.id)
         if not current or current.job_id != ticket.job_id:
             return

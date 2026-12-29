@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from ..ai_platform import dispatch, work_report, tracing
+from ..ai_platform import dispatch, interrupts, work_report, tracing
 from ..ai_platform.workforce import Assignment, Worker
 from ..ai_platform.gateway import track, CloudFailure, job_retries
 from ..ai_platform.model_mode import current_mode
@@ -55,10 +55,14 @@ def summary(job, names=None):
     employee = (job.state.get("delegation") or {}).get("employee") if isinstance(job, GenerationJob) else job.employee
     worker_id = ((job.state.get("delegation") or {}).get("worker_id") if isinstance(job, GenerationJob)
                  else job.worker_id) if employee == "kasiqa" else None
+    ticket = job.state.get("interrupt_id") if isinstance(job, GenerationJob) else job.interrupt_id
+    if job.status not in (*jobs.RUNNING, "queued"):
+        ticket = None
     return dict(id=job.id, title=job.title, status=job.status, rating=job.rating,
+                interrupt_id=str(ticket) if ticket else None, interrupting=bool(ticket and interrupts.pending(ticket)),
                 rating_comment=job.rating_comment, updated_at=job.updated_at,
                 worker_id=worker_id, worker_name=(names or {}).get(worker_id, ""),
-                retryable=job.status == "failed", delegated=employee == "kasiqa")
+                retryable=job.status in jobs.RETRYABLE, delegated=employee == "kasiqa")
 
 
 @router.get("/jobs")
@@ -67,6 +71,7 @@ def list_jobs(user: User = Depends(require_qa)):
         names = dict(db.query(Worker.id, Worker.name).filter_by(actor=user.username, role="kasiqa").all())
         rows = db.query(GenerationJob.id, GenerationJob.title, GenerationJob.updated_at,
                         GenerationJob.rating, GenerationJob.rating_comment,
+                        GenerationJob.state["interrupt_id"].as_integer().label("interrupt_id"),
                         GenerationJob.state["delegation"]["worker_id"].as_string().label("worker_id"),
                         GenerationJob.status, GenerationJob.state["delegation"]["employee"].as_string().label("employee")
                         ).filter_by(owner=user.username)
@@ -111,6 +116,40 @@ def get_job(job_id: str, user: User = Depends(require_qa)):
         return dict(summary(job, names), rating_images=jobs.rating_images(db, [job.id]).get(job.id, []),
                     delegation=public, library_id=job.state.get("library_id"), project=job.state.get("project",""), messages=messages,
                     design_sources=job.state.get("design_sources", []))
+
+
+class InterruptRequest(BaseModel, extra="forbid"):
+    interrupt_id: str = Field(min_length=1, max_length=64)
+
+
+@router.post("/jobs/{job_id}/interrupt")
+def interrupt_job(job_id: str, body: InterruptRequest, user: User = Depends(require_qa)):
+    # Serialize queue removal with claim. A running worker may hold a SQLite write lock
+    # during a remote call, so signalling it must never require a database write.
+    with dispatch.policy_lock, SessionLocal() as db:
+        job = jobs.load(db, user.username, job_id)
+        ticket_id = job.state.get("interrupt_id")
+        changed = HTTPException(409, "这轮处理已结束或已变化，请查看最新进度。")
+        if not ticket_id or str(ticket_id) != body.interrupt_id or job.state.get("matrix_run"):
+            raise changed
+        if job.status in jobs.RUNNING:
+            if not interrupts.request(ticket_id):
+                raise changed
+            return {"status": job.status, "interrupting": True}
+        if job.status != "queued":
+            raise changed
+        state = job.state.get("delegation") or job.state
+        if state.get("queue_order") != ticket_id:
+            raise changed
+        removed = db.query(dispatch.Ticket).filter_by(id=ticket_id, job_id=job.id, actor=user.username,
+                                                      role="kasiqa", reserved=None).delete()
+        if not removed:
+            raise changed
+        state.pop("queue_order")
+        jobs.mark_interrupted(db, job)
+        db.commit()
+    dispatch.pump()
+    return {"status": "interrupted", "interrupting": False}
 
 
 class ResultRating(BaseModel, extra="forbid"):
@@ -473,6 +512,7 @@ def process(job_id, owner, queue, *, close_stream=True):
             jobs.execute(db, jobs.load(db, owner, job_id), emit)
         except Exception as exc:
             db.rollback()
+            interrupts.seal()
             log.exception("生成任务 %s 中断", job_id)
             message = str(exc) if isinstance(exc, jobs.MissingPoints) else "任务执行失败，请检查模型配置和资料后重试。"
             if isinstance(exc, HTTPException):
@@ -512,8 +552,9 @@ def process(job_id, owner, queue, *, close_stream=True):
                 emit(None)
 
 
-def stream_job(job_id, queue):
-    yield {"type": "job", "job_id": job_id}
+def stream_job(job_id, queue, ticket_id):
+    yield {"type": "job", "job_id": job_id, "interrupt_id": str(ticket_id),
+           "interrupting": interrupts.pending(ticket_id)}
     while True:
         try:
             item = queue.get(timeout=10)
@@ -597,7 +638,7 @@ def chat_stream(body: ChatRequest, user: User = Depends(require_qa), auth_db=Dep
             job_id, ticket_id = jobs.prepare(db, owner, body)
         queue = Queue()
         dispatch.pump(ticket_id, queue)
-        source = stream_job(job_id, queue)
+        source = stream_job(job_id, queue, ticket_id)
     else:
         # A question can retrieve cases, but never open a decision or create drafts.
         body = body.model_copy(update={**question, "card_action": {

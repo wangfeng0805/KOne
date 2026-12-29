@@ -2,7 +2,7 @@
 from time import monotonic
 from uuid import uuid4
 
-from ..ai_platform import gateway, tracing
+from ..ai_platform import gateway, interrupts, tracing
 
 from fastapi import HTTPException
 from sqlalchemy.orm.attributes import flag_modified
@@ -18,6 +18,23 @@ from . import review_files, zentao
 from .coverage import build_coverage, coverage_prompt
 
 RUNNING = RUNNING_JOB_STATUSES
+RETRYABLE = (JobStatus.FAILED, JobStatus.INTERRUPTED)
+
+
+def mark_interrupted(db, job):
+    from .audit import record
+    job.status = JobStatus.INTERRUPTED
+    progress = job.state.get("coverage_progress")
+    drafts = job.state.get("generated")
+    detail = (f"已处理 {progress['cursor']}/{progress['total_parts']} 段资料。" if progress else
+              f"已保存 {len(drafts)} 条草稿。" if drafts else "")
+    reason = f"已中断。{detail}点击「继续处理」可从上次保存的位置继续。"
+    if job.state.get("delegation"):
+        job.state["delegation"]["reason"] = reason
+    append(job, reason)
+    record(db, job.owner, "中断测试任务", job.id, detail)
+    tracing.snapshot(db, job, "中断测试任务", {"result": reason}, kind="action")
+    return reason
 
 
 def rating_images(db, job_ids):
@@ -197,12 +214,16 @@ def prepare(db, owner, body, *, automatic=False):
             if not automatic:
                 body = body.model_copy(update={"message": "\n".join(filter(None, (delegation["note"], body.message)))})
     expected = {"analyze": "tasks", "confirm_generation": "decision",
-                "confirm_coverage": "coverage", "retry": "failed"}
-    if expected.get(kind) != job.status:
-        raise HTTPException(409, "任务状态已变化，请重新打开任务")
+                "confirm_coverage": "coverage"}
     retry = kind == "retry"
+    allowed = RETRYABLE if retry else (expected.get(kind),)
+    if job.status not in allowed:
+        raise HTTPException(409, "任务状态已变化，请重新打开任务")
+    resumed = retry and job.status == JobStatus.INTERRUPTED
     if retry:
-        kind = state["stage"]
+        kind = state.get("stage")
+        if kind not in expected:
+            raise HTTPException(409, "请从原任务重新读取需求")
     elif kind == "analyze":
         story = card_of(job, "zentao_story")
         if story:
@@ -281,6 +302,9 @@ def prepare(db, owner, body, *, automatic=False):
              "confirm_coverage": "确认测试范围，生成草稿"}
     if kind == "confirm_generation" and decision_scope.all_ignored(card_of(job, "decision_card") or {}, state["confirmed"]):
         label[kind] = "确认本次不测试"
+    if resumed:
+        label[kind] = "继续处理 · " + {"analyze": "需求分析", "confirm_generation": "分析测试点",
+                                      "confirm_coverage": "用例生成与自检"}[kind]
     if automatic and kind != "analyze":
         label[kind] = "小卡自动处理 · " + label[kind]
     append(job, label[kind], role="bot" if automatic else "user")
@@ -297,10 +321,13 @@ def prepare(db, owner, body, *, automatic=False):
     else:
         detail = {"coverage":card_of(job, "coverage")}
         stage = "确认测试点与复用选择"
-    tracing.snapshot(db, job, ("重试 · " if retry else "") + stage, detail, kind="action",
+    prefix = "继续处理 · " if resumed else "重试 · " if retry else ""
+    tracing.snapshot(db, job, prefix + stage, detail, kind="action",
                      summary="小卡自动处理" if automatic else "人工提交")
     ticket_id = None
-    if not automatic:
+    if automatic:
+        interrupts.checkpoint()
+    else:
         from ..ai_platform import dispatch
         priority = 0 if delegation or action.get("type") in ("retry", "confirm_generation", "confirm_coverage") else 1
         ticket_id = dispatch.enqueue(db, job, priority=priority, personal_role="kasiqa")
@@ -311,6 +338,7 @@ def prepare(db, owner, body, *, automatic=False):
 
 
 def chat_cards(db, job, action, message, emit):
+    interrupts.checkpoint()
     state = job.state
     # One self-contained model turn. No residual chat memory across jobs or retries.
     sid = uuid4().hex
@@ -323,6 +351,7 @@ def chat_cards(db, job, action, message, emit):
     try:
         for event in loop.run_chat(db, job.owner, message, sid, state["library_id"], state["module_id"],
                                    attachment_ids=state["attachment_ids"], card_action=action):
+            interrupts.checkpoint()
             if event["type"] == "step":
                 emit(event)
             elif event["type"] == "card":
@@ -390,8 +419,10 @@ def _review(db, job, emit, points, drafts):
     save(job)
     db.commit()
     emit({"type": "step", "label": f"小卡正在自检 {len(drafts)} 条草稿"})
+    interrupts.checkpoint()
     removed = self_review.remove_exact_repeats(drafts)
     result = self_review.review(db, job, points, drafts)
+    interrupts.checkpoint()
     result["duplicates_removed"] = removed
     result["groups"] = groups(result["issues"])
     delegated_work.check_access(db, job)
@@ -415,6 +446,7 @@ def generate(db, job, emit, *, retry_missing=True):
     covered = {pid for draft in drafts for pid in draft["point_ids"]}
     pending = [p for p in requested if p["id"] not in covered]
     for start in range(0, len(pending), 6):
+        interrupts.checkpoint()
         if state.get("delegation"):
             delegated_work.check_access(db, job)
         batch = pending[start:start+6]
@@ -468,6 +500,7 @@ def generate(db, job, emit, *, retry_missing=True):
                 covered.update(ids)
         save(job)
         db.commit()
+        interrupts.checkpoint()
         if cards and cards[-1]["type"]=="cloud_failure":
             raise cards[-1]["failure"]
     missing = [p["id"] for p in pending if p["id"] not in covered]
@@ -525,11 +558,15 @@ def _step(db, job, emit):
     elif state["stage"] == "confirm_generation":
         label = "提取测试点并匹配历史用例" if matrix.source_allowed(job, "database") else "提取测试点"
         emit({"type": "step", "label": label})
-        card = matrix.draft_card(db, job, build_coverage)
+        card = state.get("coverage_progress") or matrix.draft_card(db, job, build_coverage)
         if state.get("delegation"):
-            # Each pass must consume at least one of the original document windows.
-            for _ in range(card["cursor"], card["total_parts"]):
+            # Save only complete windows. The editable card is published once, after resolution.
+            while True:
                 cursor = card["cursor"]
+                state["coverage_progress"] = card
+                save(job)
+                db.commit()
+                interrupts.checkpoint()
                 if cursor >= card["total_parts"]:
                     break
                 delegated_work.check_access(db, job)
@@ -537,6 +574,7 @@ def _step(db, job, emit):
                 matrix.extend(db, job, card, build_coverage, automatic=True)
                 if card["cursor"] <= cursor:
                     break
+            state.pop("coverage_progress", None)
         cards = [card]
         status, text = "coverage", "请核对规则依据和候选差异，再确认复用或生成范围。"
     else:
@@ -552,19 +590,21 @@ def reopen_decision(job, card):
     names = {q["question"] for q in card["questions"] if q["id"] in invalid}
     card["auto_decisions"] = [d for d in card["auto_decisions"] if d["subject"] not in names]
     card["_submitted"] = False
-    for key in ("decision_rules", "confirmed", "generated"):
+    for key in ("decision_rules", "confirmed", "generated", "coverage_progress"):
         job.state.pop(key, None)
     job.status = "decision"
 
 
 def execute(db, job, emit):
     while True:
+        interrupts.checkpoint()
         assigned = job.state.get("delegation")
         # A queued job may have outlived a role change.
         delegated_work.check_access(db, job)
         try:
             started = monotonic()
             status, text, cards = _step(db, job, emit)
+            interrupts.checkpoint()
         except HTTPException as exc:
             pins = job.state.get("decision_rules", [])
             if assigned and pins and exc.status_code == 409 and set(matrix.evidence(db, job, pins, strict=False)) != set(pins):
@@ -574,6 +614,7 @@ def execute(db, job, emit):
                 text = "查证时使用的规则已变化，请重新确认相关问题。"
                 assigned["reason"] = text
                 append(job, text, [decision])
+                interrupts.seal()
                 db.commit()
                 emit({"type": "token", "text": text})
                 emit({"type": "card", "card": decision})
@@ -592,6 +633,7 @@ def execute(db, job, emit):
                 text += "。请重新匹配后核对测试范围。"
             job.state["delegation"]["reason"] = text
             append(job, text)
+            interrupts.seal()
             db.commit()
             emit({"type": "token", "text": text})
             emit({"type": "matrix_reopened", "card": matrix.display(db, job, card)})
@@ -638,6 +680,7 @@ def execute(db, job, emit):
                 card = cards[0]
                 emit({"type": "card", "card": matrix.display(db, job, card) if status == "coverage" else card})
                 continue
+        interrupts.seal()
         db.commit()
         emit({"type": "token", "text": text})
         for card in cards:
@@ -655,7 +698,7 @@ def recovery_card(job):
     """Project a failed checkpoint without duplicating drafts in persisted messages."""
     state = job.state
     drafts = state.get("generated")
-    if job.status != "failed" or state.get("stage") != "confirm_coverage" or not drafts:
+    if job.status not in RETRYABLE or state.get("stage") != "confirm_coverage" or not drafts:
         return None
     points = (card_of(job, "coverage") or {}).get("items", [])
     requested = [p["id"] for p in points if p.get("selected") and p.get("action") in ("新增", "补充")]
@@ -679,6 +722,6 @@ def draft_map(job):
 
 def reviewed(job):
     remaining = any(not d.get("accepted_case_id") and not d.get("discarded") for d in draft_map(job).values())
-    if job.status != "failed":
+    if job.status not in RETRYABLE:
         job.status = "partial" if remaining else "completed"
     save(job)
