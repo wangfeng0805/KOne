@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import logging
 from datetime import datetime, timezone
-from time import monotonic, sleep
+from time import monotonic
 import socket
 import ssl
 from uuid import uuid4
@@ -11,7 +11,8 @@ from uuid import uuid4
 from ..config import settings
 from ..db import SessionLocal
 from .records import Run
-from . import activity, billing, model_settings, tracing
+from .interrupts import wait as sleep
+from . import activity, billing, interrupts, model_settings, tracing
 from .registry import AGENTS, Agent, prompt
 from .model_mode import current_mode
 from ..services import ollama
@@ -193,6 +194,7 @@ def complete(client, key, *, citations=(), prompt_variant="", **kwargs):
         key not in model_settings.VISUAL and key not in state.choices.get(mode, {})):
         routes = ["local:" + settings.LOCAL_CHAT_MODEL]
     for i, route in enumerate(routes):
+        interrupts.checkpoint()
         provider, _, model = route.partition(":")
         kwargs["model"] = model
         if provider=="local":
@@ -215,6 +217,7 @@ def complete(client, key, *, citations=(), prompt_variant="", **kwargs):
             kwargs["extra_body"] = {"thinking":{"type":"disabled"}}
         notify = _retry_event.get()
         for attempt in range(len(DELAYS)+1):
+            interrupts.checkpoint()
             try:
                 with meter(provider,model,key,version,citations,kwargs) as result:
                     if client is MANAGED:

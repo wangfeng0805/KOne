@@ -5,6 +5,7 @@
 <meta name="kasiqa-workbench" content="1">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>KASI ONE · AI NATIVE WORKSPACE</title>
+<link rel="icon" type="image/svg+xml" href="/static/xiaoka-ai.svg">
 <link rel="stylesheet" href="/static/vendor/index.css">
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/job-process.css">
@@ -705,7 +706,7 @@
           <div v-for="job in filteredJobs" :key="job.id" class="job-entry">
           <button class="job-row" :class="{current:jobId===job.id}" :disabled="busy" @click="resumeJob(job.id)">
             <strong>{{ job.title }}</strong>
-            <span>{{ job.delegated ? (job.worker_name || (job.status==='queued'?'待分配':'小卡'))+' · ' : '' }}{{ statusLabels[job.status] || job.status }}</span><time>{{ fmt(job.updated_at) }}</time>
+            <span>{{ job.delegated ? (job.worker_name || (job.status==='queued'?'待分配':'小卡'))+' · ' : '' }}{{ job.interrupting || (jobId===job.id && interruptPending) ? '中断中' : statusLabels[job.status] || job.status }}</span><time>{{ fmt(job.updated_at) }}</time>
           </button>
           <el-button link type="danger" size="small" class="job-remove" :aria-label="'删除分析任务 '+job.title"
                      :disabled="busy || inProgress(job.status)" @click="removeJob(job)">删除</el-button>
@@ -822,9 +823,6 @@
         <div class="ai-msgs" ref="msgBox">
           <div class="conversation-view-actions">
           <el-button size="small" @click="chatExpanded=!chatExpanded" :aria-pressed="chatExpanded">{{chatExpanded?'退出全域 ↙':'全域对话 ⛶'}}</el-button>
-          </div>
-          <div v-if="!chatting && !runningProcess?.process.length && inProgress(activeJob?.status)" class="steps" aria-live="polite">
-            {{activeJob.status==='queued' ? '排队中，接单后将自动继续…' : activeJob.status==='reviewing' ? '小卡正在自检用例草稿，完成后会自动显示结果…' : '任务处理中，完成后会自动显示结果…'}}
           </div>
           <div v-if="!messages.length" class="ai-tips">
             <div class="prd-guide">
@@ -1210,8 +1208,19 @@
               </div>
             </template>
           </div>
+          <div v-if="interruptTurn || (!chatting && inProgress(activeJob?.status))" class="steps job-progress" role="status">
+            <span v-if="interruptPending">正在中断，等待当前请求结束…</span>
+            <span v-else-if="interruptTurn?.steps?.length">{{ interruptTurn.steps.at(-1) }}…</span>
+            <span v-else>{{activeJob?.status==='queued' ? '排队中，接单后将自动继续…' : activeJob?.status==='reviewing' ? '小卡正在自检用例草稿，完成后会自动显示结果…' : '任务处理中，完成后会自动显示结果…'}}</span>
+            <el-button v-if="interruptTurn" size="small" plain type="danger" :disabled="interruptPending"
+                       title="停止本轮处理，保留已保存的进度" @click="interruptJob">
+              <span aria-hidden="true" class="job-stop-icon"></span>{{interruptPending ? '中断中' : '中断'}}
+            </el-button>
+          </div>
           <div v-if="canRetry && !draftCard?.recovery" class="msg bot generation-recovery">
-            <el-button type="warning" :disabled="busy" @click="retryJob">重试</el-button>
+            <el-button :type="activeJob?.status==='interrupted'?'primary':'warning'" :disabled="busy || aiHome.busy" @click="retryJob">
+              {{activeJob?.status==='interrupted'?'继续处理':'重试'}}
+            </el-button>
           </div>
           <job-process v-if="!chatting && runningProcess?.process.length && inProgress(activeJob?.status)" :message="runningProcess"></job-process>
           <div v-if="activeJob && !chatting && !ztLoading && !inProgress(activeJob.status)" :key="activeJob.id" class="job-rating" @paste.stop="pastePhoto"

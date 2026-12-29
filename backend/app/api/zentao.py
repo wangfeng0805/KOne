@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..ai_platform import dispatch, tracing
+from ..ai_platform import dispatch, interrupts, tracing
 from ..config import settings
 from ..services.audit import record
 from ..db import get_db
@@ -67,6 +67,7 @@ def _document_key(url):
 def _link_sources(db: Session, user: str, links: list[str], zentao_host: str, kind: str, parent: str, shared=None) -> list[dict]:
     out = []
     for url in links[:12]:
+        interrupts.checkpoint()
         host = urlparse(url).netloc
         if host == zentao_host:
             continue
@@ -192,7 +193,7 @@ def _queue_story(body: StoryReq, db: Session, user: User) -> dict:
 def retry_personal_story(job_id: str, db: Session = Depends(get_db), user: User = Depends(require_qa)) -> dict:
     with matrix_batches.edit(job_id):
         job = jobs.load(db, user.username, job_id, lock=True)
-        if (job.status != "failed" or not job.state.get("personal_story")
+        if (job.status not in jobs.RETRYABLE or not job.state.get("personal_story")
                 or job.state.get("delegation") or jobs.card_of(job, "zentao_story")):
             raise HTTPException(409, "仅可重试自己测试时尚未读取成功的需求")
         job.status = "reading"
@@ -241,6 +242,7 @@ def fetch_story(url, db, who):
     try:
         with ZentaoClient(info["base_url"]) as zc:
             s = zc.get_story(info["story_id"], info["execution_id"])
+            interrupts.checkpoint()
             if s["id"] != info["story_id"]:
                 raise ZentaoError("禅道返回的研发需求编号与输入不一致，请核对 Story 链接")
             spec, verify = ext.html_to_text(s["spec"]), ext.html_to_text(s["verify"])
@@ -317,6 +319,7 @@ def fetch_tasks(body, db, who, job):
     try:
         with ZentaoClient(body.base_url) as zc:
             for tid in dict.fromkeys(body.task_ids):
+                interrupts.checkpoint()
                 try:
                     t = zc.get_task(tid)
                     if job and job.state.get("delegation"):

@@ -15,6 +15,7 @@ class JobStatus(StrEnum):
     PARTIAL = "partial"
     COMPLETED = "completed"
     FAILED = "failed"
+    INTERRUPTED = "interrupted"
 
 
 RUNNING_JOB_STATUSES = (

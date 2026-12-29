@@ -100,6 +100,7 @@
 | `R-WF-09` 自检问题核对门禁 | `test_self_review.py`, `test_review_groups.py` | `self-review.cjs`, `review-groups.cjs` | `KONE-REG-24` | 无显著缺口 |
 | `R-WF-10` 今日工作概览与重启恢复 | `test_work_report.py`, `test_home_progress.py`, `test_job_worker.py`, `test_personal_story.py` | `ai-work-report.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-34`, `KONE-REG-214` | 真实进程 `SIGTERM` 重启后断点续跑实测 |
 | `R-WF-11` 从研发需求直接委派小卡 | `test_delivery_delegate.py`, `test_delivery_review_privacy.py`, `test_operation_guide.py` | `delivery-review.cjs`, `delivery-review-http.cjs` | `KONE-REG-100` | 同一人重复委派同轮复用任务，其他账号和新轮次独立，删除后可重新委派，撤销权限后原任务不可见 |
+| `R-WF-14` 中断与继续 | `test_job_interrupt.py`, `test_operation_guide.py` | `job-interrupt.cjs` | `KONE-REG-215` | 核对排队移除、运行中停止、刷新后继续、权限与旧轮次隔离。外部模型在途请求的返回时间另测。 |
 
 ## 05 · 企业知识服务、产品问答与需求池（`R-EK-*`）
 

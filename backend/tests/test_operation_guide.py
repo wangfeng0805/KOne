@@ -753,6 +753,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("怎么回退用例版本？", "versions"),
         ("怎么给用例步骤添加截图？", "case_steps"),
         ("如何批量移动用例？", "case_move"),
+        ('小卡分析太慢了，怎么中断任务？', 'interrupt_job'),
         ('怎么在首页上传设计文档？', 'home_files'),
         ('如何打开命令面板？', 'simple_workspace'),
         ('如何在首页创建自己的 Skill？', 'home_shortcuts'),
@@ -899,6 +900,10 @@ def test_guide_current_paths_and_discovery():
 
 
 @pytest.mark.parametrize("question, key, label", [
+    ('如何中断小卡的测试任务？', 'interrupt_job', '中断'),
+    ('中断后怎么继续处理？', 'interrupt_job', '继续处理'),
+    ('为什么点击中断后还在等待？', 'interrupt_job', '已发出'),
+    ('自己测试时能中断读取需求吗？', 'interrupt_job', '重新读取'),
     ('怎么在首页上传设计文档？', 'home_files', '上传文件'),
     ('怎么用 Tab 补齐上次的问题？', 'simple_workspace', '灰字'),
     ('怎样清空本地记忆又保留历史对话？', 'simple_workspace', '本地记忆'),

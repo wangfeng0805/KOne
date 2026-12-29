@@ -192,6 +192,7 @@ window.WorkReport = {
       return report.value?.delegated?.workers?.length && item.status!=='queued' ? '历史未分配' : '';
     }
     function taskSummary(task) {
+      if (task.status === 'interrupted') return '已中断，可继续处理';
       if (task.retry_read) return '读取失败，重新读取';
       if (task.status === 'tasks') return '确认关联资料';
       if (task.status === 'failed') return '处理失败，待重试';
@@ -277,7 +278,7 @@ window.WorkReport = {
       const addJob = (item,owner) => {
         if (!item || seen.has(String(item.id))) return;
         seen.add(String(item.id));
-        pending.push({key:'job-'+item.id,item,owner,summary:item.retry_read ? '读取失败' : taskSummary(item)});
+        pending.push({key:'job-'+item.id,item,owner,summary:item.retry_read && item.status !== 'interrupted' ? '读取失败' : taskSummary(item)});
       };
       // Interleave queues so a large personal backlog cannot bury a delivery decision.
       const patrol = data.patrol || [], personal = mine?.tasks || [], delegated = team?.tasks || [];

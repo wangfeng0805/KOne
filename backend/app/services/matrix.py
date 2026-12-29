@@ -6,7 +6,7 @@ import re
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from ..ai_platform import gateway
+from ..ai_platform import gateway, interrupts
 from ..ai_platform.records import Run
 from ..domain.cards import card_of, mark_refinement_edits
 from ..domain.enums import MATRIX_ACTIONS, MatrixAction
@@ -242,6 +242,7 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
     seen = {(r["source"], r["point"]) for r in card["items"]}
     rules = {_rule_key(p): p.get("rule_id", "R" + p["id"][1:]) for p in card["items"]}
     for row in rows:
+        interrupts.checkpoint()
         row.setdefault("source", "本次需求")
         if (row["source"], row["point"]) in seen:
             continue

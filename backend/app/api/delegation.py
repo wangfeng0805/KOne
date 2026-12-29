@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import chat, zentao
-from ..ai_platform import dispatch, workforce, tracing
+from ..ai_platform import dispatch, interrupts, workforce, tracing
 from ..db import get_db, SessionLocal
 from ..models import GenerationJob, Library, User
 from ..schemas import ChatRequest
@@ -88,7 +88,7 @@ def retry(job_id: str, user: User = Depends(require_qa), db: Session = Depends(g
 
 def _retry(db, user, job_id):
     job = jobs.load(db, user.username, job_id, lock=True)
-    if (job.status != "failed" or not job.state.get("delegation") or job.state.get("delivery_review")
+    if (job.status not in jobs.RETRYABLE or not job.state.get("delegation") or job.state.get("delivery_review")
             or jobs.card_of(job, "zentao_story")):
         raise HTTPException(409, "仅可重试尚未读取成功的委派任务")
     job.status = "reading"
@@ -102,6 +102,7 @@ def _retry(db, user, job_id):
 def _intake(db, job):
     options = job.state["delegation"]
     result = zentao.fetch_story(options["url"], db, job.owner)
+    interrupts.checkpoint()
     jobs.story_job(db, job.owner, result, job=job)
     record(db, job.owner, "读取禅道需求", f"任务 {job.id}", "测试数字员工 · 小卡")
     card = jobs.card_of(job, "zentao_story")
@@ -174,6 +175,7 @@ def _read(ticket: dispatch.Ticket) -> None:
             delegation.check_access(db, job)
             if ticket.personal:
                 _personal_intake(db, job, started)
+                interrupts.seal()
                 db.commit()
                 return
             reason = _intake(db, job)
@@ -182,12 +184,14 @@ def _read(ticket: dispatch.Ticket) -> None:
             if reason:
                 job.state["delegation"]["reason"] = reason
                 jobs.append(job, reason)
+                interrupts.seal()
                 db.commit()
                 return
             # The intake and the transition to analysis are one transaction.
             jobs.prepare(db, owner, ChatRequest(job_id=job_id, library_id=job.state["library_id"],
                          message=job.state["delegation"]["note"]), automatic=True)
     except Exception as exc:
+        interrupts.seal()
         log.warning("禅道需求读取失败 %s (%s)", job_id, type(exc).__name__)
         _fail_read(job_id, owner, exc, started)
         return
@@ -195,20 +199,30 @@ def _read(ticket: dispatch.Ticket) -> None:
 
 
 def _run_turn(ticket: dispatch.Ticket, events: Queue | None) -> None:
-    with yuque_agent.use_reader(ticket.origin):
-        if ticket.stage == "reading":
-            _read(ticket)
-            return
-        with SessionLocal() as db:
-            if not db.get(dispatch.Ticket, ticket.id):
-                return  # a stale callback after recovery must not run a new batch
-            job = jobs.load(db, ticket.actor, ticket.job_id)
-            batch = job.state.get("matrix_run")
-        if batch:
-            run_id = batch["analysis"]["run_id"]
-            matrix_batches.advance(ticket.actor, ticket.job_id, run_id)
-        else:
-            chat.process(ticket.job_id, ticket.actor, events, close_stream=False)
+    with SessionLocal() as db:
+        if not db.get(dispatch.Ticket, ticket.id):
+            return  # a stale callback after recovery must not run a new batch
+        job = jobs.load(db, ticket.actor, ticket.job_id)
+        batch = job.state.get("matrix_run")
+    with yuque_agent.use_reader(ticket.origin), interrupts.bind(ticket.id):
+        try:
+            interrupts.checkpoint()
+            if ticket.stage == "reading":
+                _read(ticket)
+            elif batch:
+                matrix_batches.advance(ticket.actor, ticket.job_id, batch["analysis"]["run_id"])
+            else:
+                chat.process(ticket.job_id, ticket.actor, events, close_stream=False)
+        except interrupts.Interrupted as stop:
+            # The worker sessions have rolled back any incomplete stage. Use the last durable snapshot.
+            with SessionLocal() as db:
+                job = jobs.load(db, ticket.actor, ticket.job_id, lock=True, authorize=False)
+                if job.status not in jobs.RUNNING or job.state.get("interrupt_id") != ticket.id:
+                    return
+                reason = jobs.mark_interrupted(db, job, process=stop.process)
+                db.commit()
+            if events is not None:
+                events.put({"type": "interrupted", "message": reason})
 
 
 def _failed_turn(job) -> None:

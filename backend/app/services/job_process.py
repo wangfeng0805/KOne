@@ -12,7 +12,7 @@ from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
-from ..ai_platform import activity
+from ..ai_platform import activity, interrupts
 
 _LIMIT = 96
 _current = ContextVar('qa_process', default=None)
@@ -76,6 +76,10 @@ def capture(emit, owner=None, job_id=None):
     try:
         with activity.listen(timeline.publish):
             yield
+    except interrupts.Interrupted as stop:
+        # Save the public timeline with the stop message after the worker rolls back.
+        stop.process = timeline.end("任务已中断", "已保留上次保存的进度。", "stopped")
+        raise
     finally:
         if job_id:
             with _lock:
@@ -131,6 +135,9 @@ def operation(label, detail='', *, kind='step'):
     changes = {}
     try:
         yield changes
+    except interrupts.Interrupted:
+        changes.update(status='stopped', detail='当前步骤已停止。')
+        raise
     except BaseException:
         changes.update(status='error', detail='未完成，请核对任务状态。')
         raise
