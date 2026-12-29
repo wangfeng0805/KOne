@@ -1,19 +1,20 @@
 """禅道需求 → 关联文档（语雀/飞书/Figma/附件）→ 关联研发任务（需测试人员确认）→ 交给 Agent 生成用例。"""
 from time import monotonic
 from urllib.parse import urlparse
+from uuid import NAMESPACE_URL, uuid5
 
-from ..ai_platform import tracing
-
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..ai_platform import dispatch, interrupts, tracing
 from ..config import settings
 from ..services.audit import record
 from ..db import get_db
-from ..models import Attachment, User
+from ..models import Attachment, GenerationJob, Library, Operation, User
 from ..schemas import DesignSources
-from ..services import jobs, yuque_browser, yuque_agent, review_files
+from ..services import jobs, matrix_batches, yuque_browser, yuque_agent, review_files
 from ..services import external_docs as ext
 from ..services.auth import require_qa
 from ..services.zentao import ZentaoClient, ZentaoError, parse_story_url, redact_source
@@ -25,6 +26,9 @@ router.websocket("/integrations/yuque/reader")(yuque_agent.connect)
 class StoryReq(BaseModel):
     url: str
     design_sources: DesignSources = Field(default_factory=list)
+    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    library_id: int = Field(default=1, ge=1)
+    note: str = Field(default="", max_length=4000)
 
 
 class DocumentReq(BaseModel):
@@ -63,6 +67,7 @@ def _document_key(url):
 def _link_sources(db: Session, user: str, links: list[str], zentao_host: str, kind: str, parent: str, shared=None) -> list[dict]:
     out = []
     for url in links[:12]:
+        interrupts.checkpoint()
         host = urlparse(url).netloc
         if host == zentao_host:
             continue
@@ -146,8 +151,65 @@ def read_document(body: DocumentReq, db: Session = Depends(get_db), user: User =
             "preview": att.extracted_text[:240], "url": url}
 
 
-@router.post("/zentao/story", dependencies=[Depends(yuque_agent.select_reader)])
-def read_story(body: StoryReq, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+def _submit_personal(db: Session, job: GenerationJob, *, priority: int = 1) -> dict:
+    # 排队凭据和任务一次提交，超出队列上限时一并回滚。
+    dispatch.enqueue(db, job, personal_role="kasiqa", origin=yuque_agent.reader_id(), priority=priority)
+    db.commit()
+    dispatch.pump()
+    db.refresh(job)
+    return dict(job_id=job.id, status=job.status)
+
+
+def _queue_story(body: StoryReq, db: Session, user: User) -> dict:
+    if len(body.url) > 2048 or "\x00" in body.url or "\x00" in body.note:
+        raise HTTPException(422, "请核对需求地址长度和任务说明中的无效字符")
+    info = story_info(body.url)
+    if not db.get(Library, body.library_id):
+        raise HTTPException(404, "用例库不存在")
+    # 按账号和首页请求去重，原始参数独立保存，后续编辑资料不改变重试判断。
+    key = uuid5(NAMESPACE_URL, f"kasi:personal-story:{user.id}:{body.request_id}").hex
+    options = body.model_dump(exclude={"request_id"})
+    job = jobs.create(db, user.username, f"#{info['story_id']} 禅道需求", "reading", [])
+    job.id = key
+    job.state.update(personal_story=options, library_id=body.library_id, design_sources=body.design_sources)
+    jobs.append(job, body.note or f"禅道需求 #{info['story_id']}", role="user")
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        existing = jobs.load(db, user.username, key)
+        if existing.state.get("personal_story") != options:
+            raise HTTPException(409, "本次请求已提交，请重新发起新任务")
+        return dict(job_id=existing.id, status=existing.status)
+    # 个人任务没有员工分配记录，借助同一事务的操作记录防止已删除的任务被重复提交。
+    action = "首页自行读取需求"
+    if db.query(Operation.id).filter_by(actor=job.owner, action=action, target=key).first():
+        raise HTTPException(409, "该任务已删除，请重新发起新任务")
+    record(db, job.owner, action, key, f"禅道 #{info['story_id']}")
+    return _submit_personal(db, job)
+
+
+@router.post("/zentao/story/{job_id}/retry", status_code=202, dependencies=[Depends(yuque_agent.select_reader)])
+def retry_personal_story(job_id: str, db: Session = Depends(get_db), user: User = Depends(require_qa)) -> dict:
+    with matrix_batches.edit(job_id):
+        job = jobs.load(db, user.username, job_id, lock=True)
+        if (job.status not in jobs.RETRYABLE or not job.state.get("personal_story")
+                or job.state.get("delegation") or jobs.card_of(job, "zentao_story")):
+            raise HTTPException(409, "仅可重试自己测试时尚未读取成功的需求")
+        job.status = "reading"
+        jobs.append(job, "已提交重新读取需求的请求。")
+        record(db, job.owner, "重试自行读取需求", job.id)
+        return _submit_personal(db, job, priority=0)
+
+
+@router.post("/zentao/story", dependencies=[Depends(yuque_agent.select_reader)],
+             responses={202: {"description": "已接收首页读取请求"}})
+def read_story(body: StoryReq, response: Response,
+               db: Session = Depends(get_db), user: User = Depends(require_qa)) -> dict:
+    # 只有首页带请求编号。保留助手内手动读取直接返回完整资料的行为。
+    if body.request_id is not None:
+        response.status_code = 202
+        return _queue_story(body, db, user)
     started = monotonic()
     try:
         result = fetch_story(body.url, db, user.username)
@@ -180,6 +242,7 @@ def fetch_story(url, db, who):
     try:
         with ZentaoClient(info["base_url"]) as zc:
             s = zc.get_story(info["story_id"], info["execution_id"])
+            interrupts.checkpoint()
             if s["id"] != info["story_id"]:
                 raise ZentaoError("禅道返回的研发需求编号与输入不一致，请核对 Story 链接")
             spec, verify = ext.html_to_text(s["spec"]), ext.html_to_text(s["verify"])
@@ -256,6 +319,7 @@ def fetch_tasks(body, db, who, job):
     try:
         with ZentaoClient(body.base_url) as zc:
             for tid in dict.fromkeys(body.task_ids):
+                interrupts.checkpoint()
                 try:
                     t = zc.get_task(tid)
                     if job and job.state.get("delegation"):

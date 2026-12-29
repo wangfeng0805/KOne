@@ -334,8 +334,9 @@ const workbenchApp = createApp({
     const employeeId = ref(1);
     const employee = computed(() => employees.find(e => e.id === employeeId.value));
     let employeeSequence = 1;
+    const newSession = () => 's' + (Date.now().toString(36) + Math.random().toString(36).slice(2));
     function employeeRef(key, initial) {
-      const fresh = () => key === 'session' ? 's' + (Date.now().toString(36) + Math.random().toString(36).slice(2)) : Array.isArray(initial) ? [] : initial;
+      const fresh = () => key === 'session' ? newSession() : Array.isArray(initial) ? [] : initial;
       employees[0].state[key] = fresh();
       return computed({get: () => {
         if (!(key in employee.value.state)) employee.value.state[key] = fresh();
@@ -350,11 +351,13 @@ const workbenchApp = createApp({
       if (jobId.value) watchRunningJob(jobId.value);
       scrollDown();
     }
-    function addEmployee() {
-      if (employeeLocked.value) return;
+    function createEmployee() {
       const id = ++employeeSequence;
       employees.push({id, name: '测试助手' + id, state: {}, progress: '待命'});
-      switchEmployee(id);
+      return employees.at(-1);
+    }
+    function addEmployee() {
+      if (!employeeLocked.value) switchEmployee(createEmployee().id);
     }
 
     async function renameEmployee(member) {
@@ -433,7 +436,7 @@ const workbenchApp = createApp({
     const uiStyle=ref(localStorage.getItem('kasi.uiStyle')==='ai'?'ai':'traditional');
     function setUiStyle(value){uiStyle.value=value;localStorage.setItem('kasi.uiStyle',value);goHome();}
     const newHome=()=>({input:'',conversation:'',busy:false,turns:[],error:'',optionsOpen:false,step:'',pendingText:'',pendingSource:null,
-      sources:[],includeTasks:false,workerId:'',priority:1,workers:[],requestId:'',reportVersion:0});
+      sources:[],includeTasks:false,workerId:'',priority:1,workers:[],requestId:'',reportVersion:0,personalVersion:0});
     const aiHome=reactive(newHome());
     const aiCapabilities=computed(()=>Object.entries(user.value?.agents||{})
       .filter(([,agent])=>!agent.planned).map(([key])=>key));
@@ -443,9 +446,27 @@ const workbenchApp = createApp({
       if(enabled.includes('product')) return 'product';
       return enabled.includes('kasiqa') ? 'kasiqa' : '';
     }
+    // 助手卡片隔离会话。实际运行名额由服务端调度，不能把待确认的会话当成空白卡片。
     function reserveHomeChat(){
-      if(jobId.value || messages.value.length || chatInput.value || pendingFiles.value.length || ztUrl.value || taskProject.value)
-        addEmployee();
+      const available = member => {
+        const s=member.state;
+        return !(member===employee.value && employeeLocked.value) && !s.chatting && !s.awaitingResult &&
+          !s.jobId && !s.assignment && !s.messages?.length && !s.chatInput && !s.pendingFiles?.length &&
+          !s.ztUrl && !s.taskProject && !s.designSources?.length;
+      };
+      const member = available(employee.value) ? employee.value : employees.find(available) || createEmployee();
+      if (member!==employee.value && !employeeLocked.value) switchEmployee(member.id);
+      return member;
+    }
+    // 即时提问没有持久任务编号，仅在当前登录页展示助手与阶段，不复制问题正文。
+    const liveTasks=computed(()=>employees.filter(e=>e.state.chatting).map(e=>({
+      assistant:e.id, title:e.name, jobId:e.state.jobId, label:e.progress,
+      waiting:e.state.waiting, since:e.state.phaseStarted,
+    })));
+    function openAssistant(id){
+      if(employeeLocked.value || !canQA.value || !employees.some(e=>e.id===id))return;
+      switchEmployee(id);
+      enterQA('analysis');
     }
     function jobWorkerChanged(id,worker){
       // Refresh the displayed owner without reloading cards or clearing unsent edits.
@@ -458,11 +479,11 @@ const workbenchApp = createApp({
     }
     function openDeliveryJob({job_id,worker_id}){
       aiHome.reportVersion++;
-      if(busy.value) return ElMessage.info('任务已提交，在当前操作完成后可从研发需求或工作台打开。');
+      if(employeeLocked.value) return ElMessage.info('任务已提交，在当前操作完成后可从研发需求或工作台打开。');
       return openReportTask(job_id,worker_id || '');
     }
     function openReportTask(id,workerId=''){
-      if(busy.value || !canQA.value)return;
+      if(employeeLocked.value || !canQA.value || !id)return;
       jobWorkerId.value=workerId;
       const existing=employees.find(e=>e.state.jobId===id);
       if(existing){
@@ -476,11 +497,6 @@ const workbenchApp = createApp({
       }
       reserveHomeChat();
       return goJob(id);
-    }
-    async function startHomeChat(){
-      reserveHomeChat();
-      enterQA('analysis');
-      await nextTick();
     }
     async function submitAiHome(){
       const text=aiHome.input.trim();
@@ -530,20 +546,23 @@ const workbenchApp = createApp({
         aiHome.optionsOpen=true;
         return;
       }
-      if(busy.value){aiHome.error='测试助手正在处理任务，请等待完成后再开始';return;}
       if(needsStory(text)){
         aiHome.error='生成用例请提供禅道需求编号或链接，例如「分析禅道需求 #4482，生成测试用例」。';
         return;
       }
-      await startHomeChat();
+      const member=reserveHomeChat();
       aiHome.input='';
-      chatInput.value=text;
-      await sendChat();
+      if(member===employee.value) enterQA('analysis');
+      else ElMessage.info('已交给'+member.name+'，可在首页查看进度。');
+      // 只等待提交，不占用首页输入框直到整个回复结束。
+      void askAssistant(member,text).catch(()=>ElMessage.warning('暂时无法刷新助手状态，请查看原会话。'));
     }
-    // The home page and both assistant inputs share the same Story / Bug routing.
+    // 首页和助手共用识别规则，确保「禅道号4482」先确认处理方式，避免误入即时提问队列。
     function parseTestSource(text) {
-      text = text.trim();
-      const story = url => ({kind:'story', url, note:text === url ? '' : text});
+      const original = text.trim();
+      // Pasted text can contain invisible separators, even between two digits.
+      text = original.replace(/[\u200b-\u200f\u2060-\u2064\ufeff]/g, '').trim();
+      const story = url => ({kind:'story', url, note:text === url ? '' : original});
       const bug = url => ({kind:'bug', url});
       for (const raw of text.match(/https?:\/\/[^\s<>"，。；！？、）】」”\u4e00-\u9fff]+/gi) || []) {
         const url = raw.replace(/[)\].,;]+$/, '');
@@ -557,29 +576,66 @@ const workbenchApp = createApp({
             && !/[?&](?:taskID=|m=(?!(?:story|projectstory|execution|product)(?:&|$)))/i.test(page.search))
           return story(url);
       }
+      text = text.replace(/[０-９]/g, digit => digit.normalize('NFKC'));
       if (/^[#＃]?[1-9]\d*$/.test(text)) return story(text.replace('＃','#'));
       const defect = text.match(/\bBUG-\d+\b/i);
       if (defect) return bug(defect[0]);
-      const id = text.match(/(?:禅道|chandao|zentao)\s*(?:研发需求|需求|story)?\s*(?:编号|ID)?\s*[:：]?\s*[#＃]?\s*([1-9]\d*)/i);
+      const id = text.match(/(?:禅道|chandao|zentao)\s*(?:研发需求|需求|story)?\s*(?:编号|号|ID)?\s*[:：]?\s*[#＃]?\s*([1-9]\d*)/i);
       if (id) return story(id[1]);
       const ref = text.match(/(?:需求|story)\s*(?:编号|ID)?\s*[:：]?\s*[#＃]?\s*([1-9]\d*)/i);
       if (ref && (/[#＃]|编号|ID/i.test(ref[0]) || /用例|测试|分析需求|测试点/.test(text))) return story(ref[1]);
       const number = text.match(/[#＃]([1-9]\d*)/);
       if (number && /(?:创建|生成|设计|编写|写).{0,14}(?:用例|测试点)/.test(text)
-          && !/(?:用例|缺陷|任务|bug)\s*(?:编号|ID)?\s*[:：]?\s*$/i.test(text.slice(0, number.index)))
+          && !/(?:用例|缺陷|任务|bug)\s*(?:编号|号|ID)?\s*[:：]?\s*$/i.test(text.slice(0, number.index)))
         return story(number[1]);
       return null;
     }
     async function selfTest(){
-      if(busy.value || aiHome.busy || !canQA.value || !aiHome.optionsOpen)return;
+      if(aiHome.busy || !canQA.value || !aiHome.optionsOpen)return;
       const source=aiHome.pendingSource;
       if(!source)return;
+      if(source.kind==='bug'){
+        if(employeeLocked.value)return;
+        aiHome.optionsOpen=false;
+        reserveHomeChat();
+        enterQA('analysis');
+        aiHome.input='';
+        await nextTick();
+        return readZentaoStory(source,true);
+      }
+      const account=user.value;
+      let result;
+      aiHome.busy=true;
+      aiHome.error='';
+      try {
+        // 只锁定提交动作。加载资料卡、补读语雀时，首页已可以继续接收其他任务。
+        result=await api('/api/zentao/story',{method:'POST',quiet:true,json:{
+          url:source.url, note:source.note || '', design_sources:[], library_id:libraryId.value, request_id:aiHome.requestId
+        }});
+      } catch(e){
+        if(user.value===account)aiHome.error=e.message;
+        return;
+      } finally {
+        if(user.value===account)aiHome.busy=false;
+      }
+      if(user.value!==account)return;
       aiHome.optionsOpen=false;
-      await startHomeChat();
-      resetChat();
-      aiHome.input='';
-      chatInput.value=aiHome.pendingText;
-      await readZentaoStory(source,true);
+      aiHome.input=aiHome.pendingText='';
+      aiHome.pendingSource=null;
+      aiHome.personalVersion++;
+      if(result.status==='queued' || employeeLocked.value || !inHub.value || area.value!=='work'){
+        ElMessage.success(result.status==='queued'?'读取任务已排队，可在首页查看进度。':'已提交，可从首页打开任务。');
+        return;
+      }
+      if(result.story){
+        // 兼容升级期间仍同步返回资料的服务端。
+        reserveHomeChat();
+        enterQA('analysis');
+        displayStory(result,source,[]);
+      } else {
+        try { await openReportTask(result.job_id); }
+        catch { if(user.value===account)ElMessage.warning('任务已提交，请从首页重新打开。'); }
+      }
     }
     const assignableWorkers = computed(() => aiHome.workers.filter(w=>!w.temporary));
     async function chooseWorker(){
@@ -1341,7 +1397,7 @@ const workbenchApp = createApp({
     // Keep the history list current even when the queued task isn't selected.
     watch([jobs,workspace,area,inHub,jobId], (_,previous,cleanup) => {
       if (workspace.value!=='analysis' || area.value!=='work' || inHub.value ||
-          inProgress(activeJob.value?.status) || !jobs.value.some(j=>j.delegated && inProgress(j.status))) return;
+          inProgress(activeJob.value?.status) || !jobs.value.some(j=>inProgress(j.status))) return;
       const timer=setTimeout(() => loadJobs().catch(()=>{}), 4500);
       cleanup(() => clearTimeout(timer));
     });
@@ -1419,6 +1475,7 @@ const workbenchApp = createApp({
         taskProject.value = job.project || '';
         designSources.value = [...(job.design_sources || [])];
         canRetry.value = !!job.retryable;
+        owner.state.personalRead = !!job.personal_read;
         const entry = jobs.value.find(j => j.id === job.id);
         if (entry) {
           Object.assign(entry, {status:job.status, worker_id:job.worker_id, worker_name:job.worker_name,
@@ -1444,6 +1501,7 @@ const workbenchApp = createApp({
         if (job.retryable) showRecovery();
         if (job.status === 'tasks') {
           const card = messages.value.flatMap(m=>m.cards).find(c=>c.type==='zentao_story');
+          if (card?.home_note && !chatInput.value) chatInput.value=card.home_note;
           if (card && [...card.sources,...card.taskSources].some(s=>s.source_type==='yuque' &&
               (canFill(s) || (!s.scan && !s.method)))) {
             await readerHeader();
@@ -1476,6 +1534,16 @@ const workbenchApp = createApp({
 
     async function retryJob() {
       if (busy.value || !jobId.value) return;
+      if(employee.value.state.personalRead){
+        const id=jobId.value, owner=employee.value;
+        taskBusy.value=true;
+        try {
+          await api('/api/zentao/story/'+encodeURIComponent(id)+'/retry',{method:'POST',json:{}});
+          aiHome.personalVersion++;
+        } finally { taskBusy.value=false; }
+        if(owner===employee.value && id===jobId.value) await resumeJob(id,null,true);
+        return;
+      }
       if(!draftCard.value?.recovery && assignment.value && !assignment.value.delivery && !currentStory.value){
         const id=await delegateStory(jobId.value);
         if(id && id===jobId.value){await loadJobs();await resumeJob(id);}
@@ -2755,7 +2823,7 @@ const workbenchApp = createApp({
       if (!ok) card._submitted = false;
     }
     let chatUploadKind = 'prd';
-    const msgBox = ref(null); const session = employeeRef('session', 's' + (Date.now().toString(36) + Math.random().toString(36).slice(2)));
+    const msgBox = ref(null); const session = employeeRef('session', '');
     const chatSession = computed(() => session.value + '-' + modelMode.value);
     const currentStory = computed(() => messages.value.flatMap(m => m.cards || []).find(c => c.type === 'zentao_story'));
     const canSupplement = computed(() => activeJob.value?.status === 'tasks' && !!currentStory.value &&
@@ -2904,6 +2972,30 @@ const workbenchApp = createApp({
         ElMessage.success('已关联到当前需求');
       } finally { yuque.saving = false; }
     }
+    function displayStory(r, {url,note}, design,
+                          request={role:'user', text:note || '🔗 禅道需求：' + url, files:[], cards:[]},
+                          bot=reactive({role:'bot', text:'', cards:[], steps:[]})){
+      // Only replace the current task once the new Story has actually been read.
+      resetChat();
+      designSources.value = design;
+      chatInput.value = note;
+      jobId.value = r.job_id;
+      messages.value.push(request, bot);
+      // A failed sidebar refresh must not turn a successful read into a duplicate task on retry.
+      if (!activeJob.value) jobs.value.unshift({id:r.job_id, title:'#' + r.story.id + ' ' + r.story.title, status:'tasks'});
+      loadJobs().catch(() => ElMessage.warning('需求已读取，对话列表暂时无法刷新。'));
+      const card = reactive({
+        type: 'zentao_story', ...r, taskSources: [],
+        _taskChecked: (r.tasks || []).map(t => t.id), _phase: (r.tasks || []).length ? 'confirm' : 'done',
+      });
+      const failed = r.sources.filter(s => s.status === 'failed').length;
+      bot.text = `已读取禅道需求 #${r.story.id}「${r.story.title}」及 ${okCount(r.sources) - 1} 份关联文档`
+        + (failed ? `，${failed} 个链接未能读取（见下方原因）` : '') + '。'
+        + (r.tasks.length ? `\n发现 **${r.tasks.length}** 个关联研发任务，请确认是否继续读取任务描述与设计文档。` : '\n未发现关联研发任务。');
+      bot.cards.push(card);
+      bot.loading = false;
+      scrollDown();
+    }
     async function readZentaoStory(source = parseTestSource(ztUrl.value), confirmed = false) {
       if (busy.value || !canQA.value) return;
       if (!source) return ElMessage.warning('请输入禅道需求编号、详情链接，或带有需求编号的测试指令。');
@@ -2927,26 +3019,7 @@ const workbenchApp = createApp({
       try {
         const r = await api('/api/zentao/story', { method: 'POST', json: { url, design_sources: design } });
         if (employee.value !== owner) return;
-        // Only replace the current task once the new Story has actually been read.
-        resetChat();
-        designSources.value = design;
-        chatInput.value = note;
-        jobId.value = r.job_id;
-        messages.value.push(request, bot);
-        // A failed sidebar refresh must not turn a successful read into a duplicate task on retry.
-        if (!activeJob.value) jobs.value.unshift({id:r.job_id, title:'#' + r.story.id + ' ' + r.story.title, status:'tasks'});
-        loadJobs().catch(() => ElMessage.warning('需求已读取，对话列表暂时无法刷新。'));
-        const card = reactive({
-          type: 'zentao_story', ...r, taskSources: [],
-          _taskChecked: (r.tasks || []).map(t => t.id), _phase: (r.tasks || []).length ? 'confirm' : 'done',
-        });
-        const failed = r.sources.filter(s => s.status === 'failed').length;
-        bot.text = `已读取禅道需求 #${r.story.id}「${r.story.title}」及 ${okCount(r.sources) - 1} 份关联文档`
-          + (failed ? `，${failed} 个链接未能读取（见下方原因）` : '') + '。'
-          + (r.tasks.length ? `\n发现 **${r.tasks.length}** 个关联研发任务，请确认是否继续读取任务描述与设计文档。` : '\n未发现关联研发任务。');
-        bot.cards.push(card);
-        bot.loading = false;
-        scrollDown();
+        displayStory(r,source,design,request,bot);
       } catch (e) {
         bot.text = '读取失败：' + e.message;
       } finally { bot.loading = false; ztLoading.value = false; scrollDown(); }
@@ -3008,10 +3081,11 @@ const workbenchApp = createApp({
       }
       jobId.value = null;
       employee.value.state.awaitingResult = false;
+      employee.value.state.personalRead = false;
       employee.value.progress = '待命';
       assignment.value = null;
       canRetry.value = false;
-      session.value = 's' + (Date.now().toString(36) + Math.random().toString(36).slice(2));
+      session.value = newSession();
       treeOpen.value = false;
     }
     const scrollDown = () => nextTick(() => {
@@ -3105,26 +3179,31 @@ const workbenchApp = createApp({
       return c;
     }
 
-    async function streamChatRequest(payload, userBubble) {
-      const owner = employee.value;
-      // Freeze this assistant's selection before awaiting the browser connection.
+    async function streamChatRequest(payload, userBubble, owner=employee.value) {
+      // 等待阅读器和流式响应期间用户可能切换助手，参数和回复都绑定到发起会话。
+      const project = owner.state.taskProject || '';
       if (payload.new_job || (!assignment.value && payload.job_id && !payload.card_action && !designLocked.value)) {
         payload.design_sources = [...designSources.value];
       }
       owner.state.chatting = true;
+      owner.state.waiting = false;
+      owner.state.phaseStarted = Date.now();
       owner.state.canRetry = false;
       owner.progress = '正在连接';
       let succeeded = false;
       let failed = false, interrupted = false;
-      messages.value.push(userBubble);
+      owner.state.messages ??= [];
+      const history = owner.state.messages;
+      history.push(userBubble);
       const bot = reactive({ role: 'bot', text: '', cards: [], steps: [], loading: true });
-      messages.value.push(bot); scrollDown();
+      history.push(bot);
+      if(employee.value===owner) scrollDown();
       try {
         const request=++issued;
         const res = await (window.workspaceFetch || window.fetch)('/api/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHeader.value, ...await readerHeader() },
-          body: JSON.stringify({project:taskProject.value || "", ...payload}),
+          body: JSON.stringify({project, ...payload}),
         });
         observeMode(res.headers.get('X-AI-Default-Mode'),request);
         if (res.status === 401) logout();
@@ -3153,6 +3232,10 @@ const workbenchApp = createApp({
             else if (ev.type === 'step') {
               bot.steps.push(ev.label);
               owner.progress = ev.label;
+              if (typeof ev.waiting==='boolean' && ev.waiting!==owner.state.waiting) {
+                owner.state.waiting=ev.waiting;
+                owner.state.phaseStarted=Date.now();
+              }
               if (ev.queued) owner.state.awaitingResult = true;
             }
             else if (ev.type === 'token') bot.text += ev.text;
@@ -3173,12 +3256,13 @@ const workbenchApp = createApp({
           : '\n[请求失败] ' + e.message; }
       finally {
         bot.loading = false;
-        owner.state.chatting = false;
+        owner.state.chatting = owner.state.waiting = false;
         owner.progress = interrupted ? '已中断' : owner.state.awaitingResult ? '排队中' : failed ? '执行失败，请查看原因' : succeeded ? '等待确认 / 已回复' : '请求中断，请检查任务';
         if (user.value && employees.includes(owner) && owner.state.jobId) {
           await loadJobs();
           if (employee.value === owner) watchRunningJob(owner.state.jobId);
           if(owner.state.assignment) aiHome.reportVersion++;
+          else aiHome.personalVersion++;
           const entry = jobs.value.find(j => j.id === owner.state.jobId);
           owner.state.canRetry = !!entry?.retryable || entry?.status === 'failed' || interrupted;
         }
@@ -3207,12 +3291,17 @@ const workbenchApp = createApp({
         ztInput.value?.focus();
         return ElMessage.warning(storyRequired);
       }
-      if(!pendingFiles.value.length) window.AssistMemory.remember('qa',text);
       chatInput.value = '';
-      await streamChatRequest({
-        message: text, job_id: jobId.value, card_action: {type:'question'},
-        session_id: chatSession.value, library_id: libraryId.value, module_id: moduleId.value,
-      }, { role: 'user', text, files: [], cards: [] });
+      await askAssistant(employee.value,text);
+    }
+    function askAssistant(member,text) {
+      const state=member.state;
+      if(!state.pendingFiles?.length) window.AssistMemory.remember('qa',text);
+      state.session ??= newSession();
+      return streamChatRequest({
+        message: text, job_id: state.jobId || null, card_action: {type:'question'},
+        session_id: state.session+'-'+modelMode.value, library_id: libraryId.value, module_id: moduleId.value,
+      }, { role: 'user', text, files: [], cards: [] },member);
     }
 
     function toggleDecisionIgnore(card, kind, value) {
@@ -3561,7 +3650,7 @@ const workbenchApp = createApp({
 
     return {
       simple, planScope, caseScope, knowledgeDirectory, showCases, viewDirectory, onArchiveScopeChange, widenKnowledge, desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
-      employees, employeeId, employee, employeeLocked, switchEmployee, addEmployee, renameEmployee, deleteEmployee,
+      employees, employeeId, employee, employeeLocked, liveTasks, openAssistant, switchEmployee, addEmployee, renameEmployee, deleteEmployee,
       matrixLoading,exampleOpen,matrixExample:window.matrixExample,matrixMode,goHome,goJob,chooseKind,area, navigate, hub, control, inHub, enterQA, canQA, workspace, switchWorkspace, currentStory, canSupplement, showFilters, treeOpen, jobs, jobId, loadJobs, resumeJob, statusLabels, activeJob, rateJob, ratingPending, ratingComment, commentChanged, saveComment,
       ratingPhotos, ratingPicker, addPhotos, removePhoto, pastePhoto, hasReview,
       latestCoverage, allDrafts, matrixRows, matrixStats, visibleMatrix, matrixFilter, matrixSearch, showMatrix, reviewPoints, coverageLabel, selectedCount, confirmCoverage,

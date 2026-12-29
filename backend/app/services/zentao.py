@@ -7,6 +7,7 @@
 import json
 import logging
 import re
+import unicodedata
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urljoin, urlparse
 
@@ -29,6 +30,18 @@ _TASK_STATUS = {"wait": "未开始", "doing": "进行中", "done": "已完成", 
 
 class ZentaoError(Exception):
     pass
+
+
+def story_command_id(text: str) -> str | None:
+    """Recover a short case-writing command from clients that missed the Story marker."""
+    text = re.sub(r"[\u200b-\u200f\u2060-\u2064\ufeff]", "", unicodedata.normalize("NFKC", text))
+    text = " ".join(text.split())
+    command = r"(?:(?:测试)?用例(?:编写|生成)|(?:编写|生成|写)(?:测试)?用例)"
+    story = r"禅道\s*(?:研发需求|需求)?\s*(?:编号|号|ID)?\s*:?\s*#?\s*([1-9][0-9]*)"
+    sep = r"[\s,:、]*"
+    # Full commands only. A reference in a question, a Task or a Bug must stay a question.
+    match = re.fullmatch(command + sep + story, text, re.I) or re.fullmatch(story + sep + command, text, re.I)
+    return match[1] if match else None
 
 
 def parse_story_url(raw: str) -> dict:

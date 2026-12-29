@@ -7,11 +7,11 @@
 
 | PRD 规则 | 后端自动化（`backend/tests/`） | 浏览器自动化（`backend/tests/`） | L2 回归用例 | 真实联调 / 覆盖缺口 |
 |---|---|---|---|---|
-| `R-WS-01` 双风格与 AI 首页分流 | `test_platform.py`, `test_workbench_roles.py` | `ai-home-source.cjs`, `zentao-input.cjs`, `p0-workbench.cjs` | `KONE-REG-01` | 无显著缺口 |
+| `R-WS-01` 双风格与 AI 首页分流 | `test_platform.py`, `test_workbench_roles.py`, `test_personal_story.py` | `ai-home-source.cjs`, `zentao-input.cjs`, `p0-workbench.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-01`, `KONE-REG-212`, `KONE-REG-213` | 自己测试与授权委派分开验证 |
 | `R-WS-02` 账号多角色解耦 | `test_workbench_roles.py`, `test_role_context.py` | `p0-workbench.cjs` | `KONE-REG-02` | 无显著缺口 |
 | `R-WS-03` 服务端权限隔离 | `test_platform.py`, `test_workbench_roles.py`, `test_support.py` | `ai-role-preferences.cjs` | `KONE-REG-02` | 无显著缺口 |
 | `R-WS-04` 只读 Agent 工具拦截 | `test_platform.py`, `test_product_eval.py` | `p0-workbench.cjs` | `KONE-REG-25` | 无显著缺口 |
-| `R-WS-05` 多虚拟测试助手隔离 | `test_jobs.py` | `virtual-employees.cjs`, `job-list.cjs` | `KONE-REG-03` | 真实在线模型并发长回复乱序验证 |
+| `R-WS-05` 多虚拟测试助手隔离 | `test_jobs.py`, `test_fair_dispatch.py`, `test_operation_guide.py` | `virtual-employees.cjs`, `job-list.cjs`, `home-parallel.cjs` | `KONE-REG-03`, `KONE-REG-211` | 复用空白助手、保留未发输入和附件，真实模型长回复乱序另验 |
 | `R-WS-06` 分栏与小卡悬浮入口 | — | `layout-panes.cjs`, `xiaoka-launcher.cjs` | `KONE-REG-04` | 手机真机触屏拖拽未测（当前为 Chromium 模拟） |
 | `R-WS-07` 登录与密码重置 | `test_core.py`, `test_isolation.py` | — | `KONE-REG-05` | 重置管理员密码后旧 72h JWT 失效策略待加固 |
 | `R-WS-08` 演示态强隔离 | — | `p0-workbench.cjs` | `KONE-REG-04` | 无显著缺口 |
@@ -30,7 +30,7 @@
 | `R-WS-21` 站内消息和催办 | `test_collaboration.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-132`、`KONE-REG-133`、`KONE-REG-134` | 团队动态摘要与个人消息权限，同项目跨协作手动和定时催办去重、跨日和重启 |
 | `R-WS-22` 协作结束 | `test_collaboration.py`、`test_collaboration_rules.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-135` | 停止与自动完成均不回滚业务、不再催办 |
 | `R-WS-23` 按权限显示快捷入口 | `test_workbench_roles.py` | `simple-workspace.cjs` | `KONE-REG-149` | 用不同岗位核对首页入口与菜单权限一致 |
-| `R-WS-24` 继续上次与今日待办 | `test_work_report.py` | `next-work.cjs`、`ai-work-report.cjs` | `KONE-REG-150` | 复核跨日、任务归档和权限变化后旧入口失效 |
+| `R-WS-24` 继续上次、今日待办和进度 | `test_work_report.py`, `test_home_progress.py`, `test_operation_guide.py` | `next-work.cjs`, `ai-work-report.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-150`, `KONE-REG-214` | 个人与委派进度和待办分开，复核跨日、任务归档和权限变化后旧入口失效 |
 | `R-WS-25` 快速命令 | `test_workbench_roles.py` | `simple-workspace.cjs` | `KONE-REG-151` | 分别核对 macOS、Windows 的浏览器快捷键和编辑器焦点 |
 | `R-WS-26` 上下文与补全 | — | `assist-memory.cjs`、`simple-workspace.cjs` | `KONE-REG-152` | 用真实中文输入法核对组合键、选区和长文本滚动 |
 | `R-WS-27` 本地记忆与隔离 | — | `assist-memory.cjs` | `KONE-REG-153` | 核对共享浏览器换号、禁止本地存储及过期数据清理 |
@@ -68,7 +68,7 @@
 
 | PRD 规则 | 后端自动化（`backend/tests/`） | 浏览器自动化（`backend/tests/`） | L2 回归用例 | 真实联调 / 覆盖缺口 |
 |---|---|---|---|---|
-| `R-MAT-01` 禅道需求与任务去重 | `test_doc_links.py`, `test_zentao_inline.py` | `zentao-input.cjs` | `KONE-REG-15` | 真实内网禅道权限/内嵌图读取验收 |
+| `R-MAT-01` 禅道号识别、旧页恢复、需求读取与任务去重 | `test_workspace_assistant.py`, `test_jobs.py`, `test_doc_links.py`, `test_zentao_inline.py`, `test_operation_guide.py`, `test_personal_story.py` | `ai-home-source.cjs`, `workspace-assistant.cjs`, `zentao-input.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-15`, `KONE-REG-212` | 首页后台读取失败重试和资料确认，真实内网禅道权限及内嵌图另验 |
 | `R-MAT-02` Chrome 语雀助手 1.5.1 | `test_yuque_agent.py` | `yuque-approval.cjs`, `yuque-extension.cjs`, `lan-reader.cjs` | `KONE-REG-16` | 同事真实 Chrome 私有语雀文档与跨机局域网连通验收 |
 | `R-MAT-03` 语雀手动上传与显式跳过 | `test_file_review.py` | `yuque-roundtrip.cjs`, `file-review.cjs` | `KONE-REG-17` | 真实大附件（如 40+ MB PDF）解析与超时验收 |
 | `R-MAT-04` 决策确认卡与忽略范围 | `test_decision_exclusions.py`, `test_jobs.py` | `decision-exclusions.cjs` | `KONE-REG-18` | 真实模型对近义忽略词的遵循度需人工抽查 |
@@ -89,16 +89,16 @@
 
 | PRD 规则 | 后端自动化（`backend/tests/`） | 浏览器自动化（`backend/tests/`） | L2 回归用例 | 真实联调 / 覆盖缺口 |
 |---|---|---|---|---|
-| `R-WF-01` 委派显式授权与幂等 | `test_delegate.py`, `test_delegated_sources.py` | `delegate-flow.cjs` | `KONE-REG-23` | 无显著缺口 |
-| `R-WF-02` 常驻与弹性临时员工 | `test_workforce.py`, `test_elastic_dispatch.py`, `test_employee_metrics.py` | `employee-roster.cjs`, `elastic-home.cjs` | `KONE-REG-23` | 无显著缺口 |
-| `R-WF-03` 公平调度与空闲回收 | `test_dispatch.py`, `test_fair_dispatch.py`, `test_scheduler_admin.py` | `scheduler-admin.cjs`, `scheduler-workbench.cjs` | `KONE-REG-24` | 多人同时满负载压测下的 PostgreSQL 连接池表现 |
-| `R-WF-04` 四级优先级与老化 | `test_fair_dispatch.py`, `test_mode_dispatch.py` | `scheduler-admin.cjs` | `KONE-REG-24` | 无显著缺口 |
+| `R-WF-01` 委派显式授权与幂等 | `test_delegate.py`, `test_delegated_sources.py` | `delegate-flow.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-23`, `KONE-REG-213` | 无显著缺口 |
+| `R-WF-02` 常驻与弹性临时员工 | `test_workforce.py`, `test_elastic_dispatch.py`, `test_employee_metrics.py` | `employee-roster.cjs`, `elastic-home.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-23`, `KONE-REG-213` | 无显著缺口 |
+| `R-WF-03` 公平调度与空闲回收 | `test_dispatch.py`, `test_fair_dispatch.py`, `test_scheduler_admin.py`, `test_personal_story.py` | `scheduler-admin.cjs`, `scheduler-workbench.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-24`, `KONE-REG-213` | 多人同时满负载压测下的 PostgreSQL 连接池表现 |
+| `R-WF-04` 四级优先级与老化 | `test_fair_dispatch.py`, `test_mode_dispatch.py`, `test_personal_story.py` | `scheduler-admin.cjs` | `KONE-REG-24`, `KONE-REG-213` | 无显著缺口 |
 | `R-WF-05` 释放员工与任务转派 | `test_job_worker.py`, `test_dispatch.py` | `employee-roster.cjs` | `KONE-REG-23` | 无显著缺口 |
 | `R-WF-06` 自主澄清与证据护栏 | `test_autonomy.py`, `test_resolution.py`, `test_fact_check.py` | `delegate-flow.cjs` | `KONE-REG-24` | 真实在线模型澄清准确率需 L3 Eval 量化 |
 | `R-WF-07` 独立上下文草稿自检 | `test_self_review.py`, `test_review_groups.py`, `test_qa_model.py` | `self-review.cjs`, `review-groups.cjs` | `KONE-REG-24` | 真实大模型自检误报/漏报率需 L3 Eval 量化 |
 | `R-WF-08` 受控修复与二次盲审 | `test_draft_repair.py`, `test_self_review.py` | `self-review.cjs` | `KONE-REG-24` | 同上 |
 | `R-WF-09` 自检问题核对门禁 | `test_self_review.py`, `test_review_groups.py` | `self-review.cjs`, `review-groups.cjs` | `KONE-REG-24` | 无显著缺口 |
-| `R-WF-10` 今日工作概览与重启恢复 | `test_work_report.py`, `test_job_worker.py` | `ai-work-report.cjs` | `KONE-REG-34` | 真实进程 `SIGTERM` 重启后断点续跑实测 |
+| `R-WF-10` 今日工作概览与重启恢复 | `test_work_report.py`, `test_home_progress.py`, `test_job_worker.py`, `test_personal_story.py` | `ai-work-report.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-34`, `KONE-REG-214` | 真实进程 `SIGTERM` 重启后断点续跑实测 |
 | `R-WF-11` 从研发需求直接委派小卡 | `test_delivery_delegate.py`, `test_delivery_review_privacy.py`, `test_operation_guide.py` | `delivery-review.cjs`, `delivery-review-http.cjs` | `KONE-REG-100` | 同一人重复委派同轮复用任务，其他账号和新轮次独立，删除后可重新委派，撤销权限后原任务不可见 |
 | `R-WF-14` 中断与继续 | `test_job_interrupt.py`, `test_operation_guide.py` | `job-interrupt.cjs` | `KONE-REG-215` | 核对排队移除、运行中停止、刷新后继续、权限与旧轮次隔离。外部模型在途请求的返回时间另测。 |
 

@@ -4,6 +4,7 @@ const path = require('node:path');
 const {chromium} = require('playwright');
 const root = path.resolve(__dirname, '../../frontend');
 const instruction = '分析禅道需求：#4482，编写测试用例';
+const shorthand = '用例编写 禅道号4482';
 const link = 'https://lengliwh.chandao.net/story-view-4482.html';
 (async () => {
   const browser = await chromium.launch({executablePath: process.env.CHROMIUM_EXECUTABLE});
@@ -62,7 +63,7 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
       await box.waitFor({state:'hidden'});
     };
     for (const entry of ['home','chat','top']) {
-      for (const text of [instruction, link]) {
+      for (const text of [shorthand, '用例编写 禅道号\u200b４４\u2060８２', instruction, link]) {
         const count = reads.length;
         if (entry === 'home') {
           await page.locator('.ai-native-home textarea').fill(text);
@@ -72,16 +73,23 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
           await page.getByRole('checkbox',{name:'获取公司知识库辅助设计'}).check();
           const field = entry === 'chat' ? chat : top;
           await field.fill(text);
-          if (text === instruction) await field.press('Enter');
+          if (entry === 'chat') await page.locator('.ai-input').getByRole('button',{name:'读取需求',exact:true}).waitFor();
+          if (text !== link) await field.press('Enter');
           else await page.locator(entry === 'chat' ? '.ai-input button' : '.zt-row button').click();
           await confirm();
         }
         await materials.getByText(/Story #4482/).waitFor();
         assert.equal(reads.length, count+1);
-        assert.deepEqual(reads.at(-1),{url:text===link ? link : '4482',design_sources:entry==='home'?[]:['knowledge']});
-        assert.equal(await materials.locator('textarea').inputValue(),text===link ? '' : instruction);
+        const {request_id,library_id,note,...read}=reads.at(-1);
+        assert.deepEqual(read,{url:text===link ? link : '4482',design_sources:entry==='home'?[]:['knowledge']});
+        if(entry==='home'){
+          assert.match(request_id,/^[0-9a-f]{32}$/);
+          assert.equal(library_id,1);
+          assert.equal(note,text===link?'':text);
+        } else assert.deepEqual([request_id,library_id,note],[undefined,undefined,undefined]);
+        assert.equal(await materials.locator('textarea').inputValue(),text===link ? '' : text);
         assert.equal(chats.length,0);
-        if (entry==='home' && text===instruction) await page.reload();
+        if (entry==='home' && text!==link) await page.reload();
         else await button('新对话').click();
       }
     }
@@ -91,17 +99,17 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
     await chat.press('Enter');
     await question;
     assert.equal(chats[0].card_action.type,'question');
-    assert.equal(reads.length,6);
-    await chat.fill(instruction);
+    assert.equal(reads.length,12);
+    await chat.fill(shorthand);
     await chat.press('Enter');
     await confirm('取消');
-    assert.equal(await chat.inputValue(),instruction);
-    assert.equal(reads.length,6);
+    assert.equal(await chat.inputValue(),shorthand);
+    assert.equal(reads.length,12);
     failRead = true;
     await chat.press('Enter');
     await confirm();
     await page.locator('.ai-msgs').getByText(/读取失败/).waitFor();
-    assert.equal(await chat.inputValue(),instruction);
+    assert.equal(await chat.inputValue(),shorthand);
     assert.equal(await materials.count(),0);
     failRead = false;
     tasks = [{id:123,name:'发送邮件'}];
@@ -112,12 +120,12 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
     await button('跳过，仅用需求分析').click();
     await confirm();
     await materials.waitFor();
-    assert.equal(reads.length,8);
+    assert.equal(reads.length,14);
     assert.equal(chats.length,1);
     const sent = page.waitForRequest('**/api/chat/stream');
     await button('资料准备完成，分析测试范围').click();
     const body = (await sent).postDataJSON();
-    assert.equal(body.message,instruction);
+    assert.equal(body.message,shorthand);
     assert.equal(body.job_id,job.id);
     assert.deepEqual(body.attachment_ids,[13]);
     assert.deepEqual(errors,[]);

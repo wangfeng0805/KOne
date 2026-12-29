@@ -145,6 +145,18 @@ def test_personal_stream_stops_without_publishing_decision(client, queue, monkey
     assert detail(client, key)["status"] == "interrupted"
 
 
+def test_personal_read_can_be_resumed(client, queue):
+    from test_personal_story import submit
+    key = submit(client)
+    assert stop(client, key, detail(client, key)["interrupt_id"]).json()["interrupting"]
+    queue.pop()()
+    job = detail(client, key)
+    assert job["personal_read"] and job["status"] == "interrupted"
+    assert client.post(f"/api/zentao/story/{key}/retry").status_code == 202
+    queue.pop()()
+    assert detail(client, key)["status"] == "tasks"
+
+
 def test_interrupt_during_review_does_not_regenerate_drafts(client, queue, monkeypatch):
     from app.services import self_review
     from app.agent import loop

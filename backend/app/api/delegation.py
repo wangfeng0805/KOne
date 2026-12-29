@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from . import chat, zentao
 from ..ai_platform import dispatch, interrupts, workforce, tracing
 from ..db import get_db, SessionLocal
-from ..models import Library, User
+from ..models import GenerationJob, Library, User
 from ..schemas import ChatRequest
 from ..services import delegation, jobs, matrix_batches, review_files, yuque_agent
 from ..services.audit import record
@@ -121,29 +121,63 @@ def _intake(db, job):
     return ""
 
 
+def _personal_intake(db: Session, job: GenerationJob, started: float) -> None:
+    """首页自己测试只读取需求。关联任务、资料范围和后续分析都留给本人确认。"""
+    options = job.state["personal_story"]
+    if not db.get(Library, options["library_id"]):
+        raise HTTPException(404, "用例库不存在")
+    result = zentao.fetch_story(options["url"], db, job.owner)
+    jobs.story_job(db, job.owner, result, job=job)
+    card = jobs.card_of(job, "zentao_story")
+    card["home_note"] = options["note"]
+    if not card["tasks"]:
+        card["_phase"] = "done"
+    job.status = "tasks"
+    # 沿用资料卡所在的消息。进度提示只给出数量，原始链接和详情留在资料清单中。
+    unresolved = sum(s.get("status") != "ok" or bool(s.get("scan_error")) for s in card["sources"])
+    message = f"需求已读取，请确认资料。关联研发任务 {len(card['tasks'])} 项。"
+    if unresolved:
+        message += f"{unresolved} 项资料未读完整，请查看资料清单。"
+    job.state["messages"][-1]["text"] = message
+    tracing.read_snapshot(db, job, card, started)
+    record(db, job.owner, "读取禅道需求", f"任务 {job.id}")
+
+
 def _fail_read(job_id, owner, exc, started):
     with SessionLocal() as db:
         job = jobs.load(db, owner, job_id, lock=True)
         if job.status != "reading":
             return
         job.status = "failed"
-        chat.log_job_failure(job, "委派需求读取失败", started, type(exc).__name__)
+        delegated = job.state.get("delegation")
+        label = "委派需求读取失败" if delegated else "禅道需求读取失败"
+        chat.log_job_failure(job, label, started, type(exc).__name__)
         reason = "读取未完成，请检查禅道编号、权限和连接后重试。"
-        job.state["delegation"]["reason"] = reason
+        if delegated:
+            delegated["reason"] = reason
         jobs.append(job, reason)
-        tracing.snapshot(db, job, "读取委派需求失败", {"error":tracing.error_info(exc)},
+        tracing.snapshot(db, job, "读取委派需求失败" if delegated else label, {"error":tracing.error_info(exc)},
                          kind="error", status="error", start=started, summary=type(exc).__name__)
         db.commit()
 
 
-def _read(job_id, owner):
+def _read(ticket: dispatch.Ticket) -> None:
+    job_id, owner = ticket.job_id, ticket.actor
     started = monotonic()
     try:
         with SessionLocal() as db:
+            # 恢复后旧回调不得在同一任务的新一轮重试中再次发起读取。
+            if not db.get(dispatch.Ticket, ticket.id):
+                return
             job = jobs.load(db, owner, job_id)
             if job.status != "reading":
                 return
             delegation.check_access(db, job)
+            if ticket.personal:
+                _personal_intake(db, job, started)
+                interrupts.seal()
+                db.commit()
+                return
             reason = _intake(db, job)
             tracing.read_snapshot(db, job, jobs.card_of(job, "zentao_story"), started)
             job.status = "tasks"
@@ -158,7 +192,7 @@ def _read(job_id, owner):
                          message=job.state["delegation"]["note"]), automatic=True)
     except Exception as exc:
         interrupts.seal()
-        log.exception("读取委派需求失败 %s", job_id)
+        log.warning("禅道需求读取失败 %s (%s)", job_id, type(exc).__name__)
         _fail_read(job_id, owner, exc, started)
         return
     chat.process(job_id, owner, None)
@@ -174,7 +208,7 @@ def _run_turn(ticket: dispatch.Ticket, events: Queue | None) -> None:
         try:
             interrupts.checkpoint()
             if ticket.stage == "reading":
-                _read(ticket.job_id, ticket.actor)
+                _read(ticket)
             elif batch:
                 matrix_batches.advance(ticket.actor, ticket.job_id, batch["analysis"]["run_id"])
             else:

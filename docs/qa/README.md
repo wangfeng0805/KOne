@@ -27,9 +27,20 @@ CHROMIUM_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrom
 node backend/tests/p0-workbench.cjs
 ```
 
+## 首页多任务与调度
+
+`KONE-REG-211` 至 `KONE-REG-214` 核对空白助手复用、并发回复归属、自己测试后台读取和失败重试、委派分配、排队优先级与本人进度。用隔离测试库、两个账号和模拟禅道、模型响应，保留一项慢请求观察其他任务。区分工作概览「刷新」与重新加载网页，临时提问依赖当前连接。用例详情见[回归库](regression-cases.md)。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_personal_story.py tests/test_fair_dispatch.py tests/test_home_progress.py tests/test_work_report.py tests/test_operation_guide.py tests/test_guide_updates.py)
+node backend/tests/home-parallel.cjs
+env -u DATABASE_URL KASIQA_TEST_MODE=1 KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/home-queue-flow.cjs
+node backend/tests/operation-guide.cjs
+```
+
 ## 小卡中断与继续
 
-`KONE-REG-215` 覆盖小卡中断与继续。在隔离库运行 `test_job_interrupt.py` 和浏览器脚本 `job-interrupt.cjs`，模拟排队、分段分析和草稿自检。在第 2 段等待时中断，刷新原对话后继续，核对从第 2 段重做，已保存的第 1 段只处理一次。确认其他助手、其他账号和新轮次不受影响。
+`KONE-REG-215` 覆盖小卡中断与继续。在隔离库运行 `test_job_interrupt.py` 和浏览器脚本 `job-interrupt.cjs`，模拟排队、「自己测试」后台读取、分段分析和草稿自检。在第 2 段等待时中断，刷新原对话后继续，核对从第 2 段重做，已保存的第 1 段只处理一次。确认其他助手、其他账号和新轮次不受影响。
 
 ## 票务测试范围审核
 

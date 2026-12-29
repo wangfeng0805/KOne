@@ -122,6 +122,24 @@ def test_chapter_questions(client):
         ("navigation", "输入框里怎么换行？按回车就发出去了", "Shift"),
         ("roles", "从首页写 PRD 和组织用例评审分别需要什么权限？", "平台「测试」角色"),
         ("routing", "首页只输入编号为什么还要选择？", "查研发进度"),
+        ("routing", "首页提交测试问题前要先添加助手吗？", "空白助手"),
+        ("tabs", "小卡还在回复，能从首页再提一个测试问题吗？", "新建独立助手"),
+        ("tabs", "临时提问排队时可以关闭网页吗？", "保持页面打开"),
+        ("tabs", "首页能同时处理多个任务吗？", "共享并发额度"),
+        ("delegate", "小卡都忙时，自动分配会怎样？", "自动排队"),
+        ("delegate", "指定的小卡忙，能自动换人吗？", "等待指定"),
+        ("delegate", "多项任务排队时谁先处理？", "同级"),
+        ("sources", "首页选自己测试后还要再点读取需求吗？", "后台读取"),
+        ("sources", "怎么用禅道号编写用例？", "用例编写 禅道号4482"),
+        ("queue", "首页哪里能看到我自己和小卡的任务进度？", "今天需要你处理"),
+        ("queue", "首页只显示四条任务进度，其他任务在哪看？", "查看全部进度"),
+        ("queue", "任务排队要不要重新提交？", "已等待"),
+        ("queue", "为什么要排队？", "并发上限"),
+        ("queue", "自己测试时读取失败怎么办？", "原任务"),
+        ("queue", "提问已排队，怎么回到原来的助手？", "点对应助手"),
+        ("delegate", "提示排队任务已达上限怎么办？", "本次未入队"),
+        ("work_counts", "排队中的任务算待办吗？", "分开"),
+        ("sources", "输入禅道号后为什么只回答问题？", "点击下方指令"),
         ("desk_assistant", "在首页怎么查需求进展和上线时间？", "目标发布日期"),
         ("desk_assistant", "首页怎么写 PRD？", "新建 PRD"),
         ("story_desk", "需求全景能用禅道编号查吗？", "本地编号"),
@@ -438,6 +456,18 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
 
     queries = [
         ("如何查看常见问题？", "guide"),
+        ("首页怎么同时提交多个测试问题？", "tabs"),
+        ("首页怎么同时提交多个任务？", "tabs"),
+        ("如何同时给多个小卡派活？", "delegate"),
+        ("如何委派任务？", "delegate"),
+        ("数字员工都忙时会自动排队吗？", "delegate"),
+        ("首页怎么查看自己的任务和委派任务？", "queue"),
+        ("自己测试和委派的进度在哪里看？", "queue"),
+        ("临时提问能关闭页面吗？", "tabs"),
+        ("自己测试后如何确认资料？", "delegate"),
+        ("怎么自动分配空闲小卡？", "delegate"),
+        ("首页在哪里看进行中和排队中的任务？", "queue"),
+        ("怎么查看排队原因和等待时间？", "queue"),
         ("启用对象存储后旧图片还能看吗？", "image_storage"),
         ("附件迁移到 OSS 后原链接还能用吗？", "image_storage"),
         ("历史图片迁移后需要重新上传吗？", "image_storage"),
@@ -644,6 +674,8 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("转派后原来的对话和进度会保留吗？", "transfer"),
         ("如何读取禅道链接？", "sources"),
         ("禅道需求没识别怎么办？", "sources"),
+        ("怎么用禅道号编写用例？", "sources"),
+        ("输入禅道号后为什么只回答问题？", "sources"),
         ("只有禅道 Story，必须上传 PRD 吗？", "prd"),
         ("PRD 和研发设计文档是必填的吗？", "prd"),
         ("如何确认本次分析资料？", "files"),
@@ -815,8 +847,13 @@ def test_unclear_or_unsupported_questions_still_reach_model(client, monkeypatch)
 
 def test_guide_current_paths_and_discovery():
     assert guide.BY_ID.keys() == guide._TOPICS.keys()
+    assert {"tabs", "queue", "delegate"} <= set(guide.BY_ID["routing"]["related"])
+    assert {"tabs", "delegate", "sources"} <= set(guide.BY_ID["queue"]["related"])
     for key, phrase in [
-        ("queue", "本人工作"), ("queue", "数字人管理"), ("capacity", "账号并发"), ("files", "确认本次分析资料"),
+        ("tabs", "空白助手"), ("tabs", "保持页面打开"), ("queue", "今天需要你处理"),
+        ("delegate", "等待指定"), ("sources", "后台读取禅道需求"),
+        ("queue", "本人工作"), ("queue", "数字人管理"), ("queue", "提问已排队"),
+        ("capacity", "账号并发"), ("files", "确认本次分析资料"),
         ("work_counts", "待审核用例"), ("output", "复用历史用例"), ("quality", "预期数值"),
         ("roles", "角色管理"), ("ai_usage", "采纳率"), ("rule_search", "专用文档"),
         ("handoff", "用户需求"), ("yuque", "手动补充"), ("assist", "模拟"), ("impact", "原标准范围"),
@@ -842,6 +879,7 @@ def test_guide_current_paths_and_discovery():
     ('如何中断小卡的测试任务？', 'interrupt_job', '中断'),
     ('中断后怎么继续处理？', 'interrupt_job', '继续处理'),
     ('为什么点击中断后还在等待？', 'interrupt_job', '已发出'),
+    ('自己测试时能中断读取需求吗？', 'interrupt_job', '重新读取'),
     ('怎么在首页上传设计文档？', 'home_files', '上传文件'),
     ('怎么用 Tab 补齐上次的问题？', 'simple_workspace', '灰字'),
     ('怎样清空本地记忆又保留历史对话？', 'simple_workspace', '本地记忆'),
@@ -1163,6 +1201,7 @@ def test_assigned_work_in_manual_and_search(question, key, label):
 
 
 def test_do_not_present_case_specific_judgements_as_handbook_answers():
-    for question in ("#1234 的端口应该填多少？", "帮我把需求 #4555 的草稿全部采纳", "为啥我的第 13 行显示密钥？",
+    for question in ("#4482 还要排队多久？", "帮我把排队中的任务转派给小卡 03",
+                     "#1234 的端口应该填多少？", "帮我把需求 #4555 的草稿全部采纳", "为啥我的第 13 行显示密钥？",
                      "可以把正文图片自动同步给钉钉吗？", "小卡能帮我重置数据库权限吗？"):
         assert guide.direct_match(question) is None

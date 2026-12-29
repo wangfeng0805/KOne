@@ -28,11 +28,29 @@ def ask(client, question, **payload):
     ('查询我今天需要处理的工作', 'today'), ('今天我有哪些开发任务？', 'today'),
     ('综合评估 V3.2 版本是否具备上线条件', 'readiness'), ('这个版本可以上线吗？', 'readiness'),
     ('#4482 生成测试用例', 'test'), ('BUG-42 生成回归用例', 'test'),
+    ('用例编写 禅道号4482', 'test'),
     ('查退款业务规则', 'product'),
 ])
 def test_routes(client, question, intent, monkeypatch):
     monkeypatch.setattr(gateway, 'complete', lambda *a,**kw: pytest.fail('unexpected model'))
     assert ask(client, question)['intent'] == intent
+
+
+@pytest.mark.parametrize('text', ['用例编写 禅道号4482', '用例编写 禅道号：＃４４８２', '禅道号44\u200b82 编写用例'])
+def test_missing_story_source_offers_legacy_client_a_retry(client, monkeypatch, text):
+    monkeypatch.setattr(gateway, 'complete', lambda *a, **kw: pytest.fail('unexpected model'))
+    response = ask(client, text, source_kind='')
+    assert response['intent'] == 'test' and response['mode'] == 'data'
+    assert '已识别禅道研发需求 #4482' in response['answer']
+    assert response['hints'] == ['分析禅道需求 #4482，编写测试用例']
+    assert ask(client, response['hints'][0], source_kind='story')['mode'] == 'handoff'
+    assert ask(client, text, source_kind='story')['mode'] == 'handoff'
+
+
+def test_legacy_story_retry_does_not_override_other_intents(client):
+    for text in ('查询用例 #4482', '用例编写 禅道任务号4482', '用例编写 禅道号0', '用例编写 禅道号4482 是什么意思？'):
+        assert ask(client, text)['mode'] == 'handoff'
+    assert ask(client, '用例编写 禅道号4482', choice='product')['intent'] == 'product'
 
 
 def test_clarify_and_access(client):
@@ -56,6 +74,7 @@ def test_clarify_and_access(client):
     assert post(pm,'我要写PRD').is_success
     assert post(pm,'我要写PRD',library_id=42).status_code==403
     for h in [dev,pm]:
+        assert post(h,'用例编写 禅道号4482').status_code==403
         assert post(h,'组织用例评审').status_code==403
         assert post(h,'测试',choice='review').status_code==403
         assert post(h,'当前评审',context={'intent':'review'}).status_code==403
