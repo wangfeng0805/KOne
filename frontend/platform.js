@@ -426,7 +426,7 @@ const UsagePanel = {
 
 window.PlatformPanel = {
   components: { RuntimeLogs:window.RuntimeLogs, ExecutionTrace: window.ExecutionTrace, UsagePanel, RequirementPool: window.RequirementPool, SchedulerPanel, ModelSettings: window.ModelSettings },
-  props: ['api','user','embedded','requirements','cases','libraryId','jobBusy'], emits:['logs','view-case','home','resume'],
+  props: ['api','user','embedded','learning','requirements','cases','libraryId','jobBusy'], emits:['logs','view-case','home','resume'],
   setup(props) {
     const {ref, reactive, computed, onMounted, nextTick} = Vue;
     const base='/api/platform', cfg=ref(null), tab=ref('metrics');
@@ -475,12 +475,15 @@ window.PlatformPanel = {
     }
     const modelMode=Vue.inject('modelMode',ref('hybrid'));
     const conversations=new Map();
-    let ticket=0;
+    let ticket=0, request;
+    Vue.onBeforeUnmount(()=>{ticket++;request?.abort()});
     function reset(clear=false) {
+      request?.abort();
       ticket++; conversations.clear(); turns.value=[]; error.value=''; busy.value=false;
       if(clear) Object.keys(fields).forEach(k=>filters[k]='');
     }
     async function reload(){
+      if(props.learning){spaces.value='*';return;}
       cfg.value=await props.api(base);
       const available=cfg.value.spaces;
       spaces.value=available.length>1?'*':available[0]?.id || '';
@@ -534,17 +537,25 @@ window.PlatformPanel = {
       if(!q || !spaces.value || busy.value) return;
       const id=++ticket, mode=modelMode.value;
       busy.value=true; error.value='';
+      const turn=window.ProductAnswer.start(q);
+      request=new AbortController();
+      turns.value.push(turn);
+      question.value='';
+      const scroll=()=>nextTick(()=>{if(id===ticket)history.value?.lastElementChild?.scrollIntoView({block:'start'})});
+      scroll();
       try{
-        const result=await props.api(base+'/product',{method:'POST',
-          json:{question:q,space_id:spaces.value,conversation:conversations.get(mode)||'',...filters}});
-        if(ticket!==id) return;
+        const result=await window.ProductAnswer.ask(props.api,turn,
+          {question:q,space_id:spaces.value,conversation:conversations.get(mode)||'',...filters},request,props.learning);
+        if(ticket!==id)return;
         conversations.set(mode,result.conversation);
-        turns.value.push({...result,q});
-        question.value='';
-        await nextTick();
-        history.value?.lastElementChild?.scrollIntoView({block:'start'});
-      }catch(e){if(ticket===id) error.value=e.message;}
-      finally{if(ticket===id) busy.value=false;}
+        scroll();
+      }catch(e){
+        if(ticket===id){
+          if(e.status===404)conversations.delete(mode);
+          error.value=e.message;
+          question.value=q;
+        }
+      }finally{if(ticket===id)busy.value=false;}
     }
     return {groups,titles,planned,accepted,decided,cfg,ids,matches,cursor,more,searching,searched,tab,spaces,question,turns,busy,history,staff,stats,error,query,links,
       fields,form,saving,createUser,filters,advanced,options,selectedFilters,
@@ -553,7 +564,8 @@ window.PlatformPanel = {
   template:`
     <section v-if="embedded" class="antank-panel ap-product">
           <div class="ap-toolbar">
-            <el-select v-if="cfg?.spaces.length>1" v-model="spaces" aria-label="知识空间" title="切换知识空间将开启新对话" @change="reset(true)">
+            <small v-if="learning">员工学习 · 已授权的标准产品知识</small>
+            <el-select v-else-if="cfg?.spaces.length>1" v-model="spaces" aria-label="知识空间" title="切换知识空间将开启新对话" @change="reset(true)">
               <el-option value="*" label="全部知识空间"/>
               <el-option v-for="s in cfg.spaces" :key="s.id" :value="s.id" :label="s.name"/>
             </el-select>
@@ -561,7 +573,7 @@ window.PlatformPanel = {
             <small v-else-if="cfg && !selectedFilters.length">全部已授权产品知识</small>
             <span class="ap-selected" v-for="k in selectedFilters" :key="k">{{fields[k]}} · {{filters[k]}}</span>
             <div class="ap-actions">
-              <el-button text type="primary" :aria-expanded="advanced" aria-controls="product-scopes"
+              <el-button v-if="!learning" text type="primary" :aria-expanded="advanced" aria-controls="product-scopes"
                 @click="advanced=!advanced">{{advanced?'收起筛选':'高级筛选'}}</el-button>
               <el-button v-if="selectedFilters.length" text @click="reset(true)">清空筛选</el-button>
               <el-button @click="reset();question=''">新对话</el-button>
@@ -583,20 +595,14 @@ window.PlatformPanel = {
           <section v-show="turns.length" ref="history" class="ap-history" aria-live="polite">
             <article v-for="(t,i) in turns" :key="i">
               <strong>{{t.q}}</strong>
-              <div class="ap-answer">{{t.answer}}</div>
-              <ai-receipt :result="t"></ai-receipt>
-              <small v-if="t.mode==='model'">AI 归纳，请核对引用原文</small>
+              <product-answer :turn="t" :api="api"></product-answer>
+              <small v-if="t.mode==='empty' && learning">仅搜索已授权的标准产品资料，可联系产品负责人核对授权范围。</small>
               <small v-if="t.mode==='empty' && user.role==='admin'">可在「企业知识中心 → 管理语雀与飞书文档」检查产品助手授权。</small>
-              <details v-for="(s,j) in t.sources" :key="s.id" :open="j===0 && t.mode==='extract'">
-                <summary>[{{j+1}}] {{s.title}} · {{[s.project,s.product,s.version].filter(Boolean).join(' / ') || '通用'}} · R{{s.revision}}</summary>
-                <a :href="s.url" target="_blank" rel="noreferrer">{{s.location || '查看原文'}} ↗</a>
-                <div class="ap-answer">{{s.text}}</div>
-              </details>
             </article>
           </section>
           <div class="ap-line">
             <el-input v-model="question" :disabled="busy" size="large" maxlength="1600" aria-label="产品问题" placeholder="输入产品问题，可继续追问" @keydown.enter="$enter($event, ask)"/>
-            <el-button type="primary" size="large" @click="ask" :loading="busy" :disabled="!question.trim() || !spaces">提问</el-button>
+            <el-button type="primary" size="large" @click="ask" :disabled="busy || !question.trim() || !spaces">{{busy?'处理中':'提问'}}</el-button>
           </div>
       <p v-if="error" role="alert">{{error}}</p>
     </section>

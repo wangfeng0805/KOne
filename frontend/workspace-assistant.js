@@ -78,7 +78,7 @@ window.WorkspaceAssistant = (() => {
           if(page.value!=='home')showPanel();
           return;
         }
-        s.context=item ? scopeFor(item) : {intent:result.intent};
+        s.context=action==='new_prd' ? {intent:'prd'} : item ? scopeFor(item) : {intent:result.intent};
         s.focus=item ? names[item.kind]+' #'+item.id+' · '+item.title : action==='new_prd'?'新建 PRD':'发起在线评审';
         showPanel();scroll();
       } catch(e) {

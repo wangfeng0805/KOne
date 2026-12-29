@@ -1,0 +1,166 @@
+// 在真实页面分段送出进度，确认首个事件无需等待最终回复。所有文档和账号均为测试夹具。
+const assert=require('node:assert/strict')
+const {chromium}=require('playwright')
+const {spawn}=require('node:child_process')
+const {once}=require('node:events')
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os')
+const server=`
+import socket,uvicorn
+from app.main import app
+from app.db import Base,engine,SessionLocal
+from app.models import User,Library
+from app.services.auth import hash_password
+from app.ai_platform.records import Profile
+from app.services import external_docs
+from app.config import require_test_database
+from app.services import llm
+require_test_database(str(engine.url))
+llm.chat_client=lambda:None
+llm.embed_info=lambda:dict(enabled=False,provider='off',model='')
+external_docs.fetch_feishu=lambda url:dict(title='示例转赠时限',text='示例转赠时限为 3 天')
+Base.metadata.create_all(engine)
+with SessionLocal() as db:
+    learner=User(username="learner",display_name="员工",role="member",password_hash=hash_password("test-flow-only"))
+    db.add_all([learner, Library(id=1,name="员工测试库")])
+    db.flush()
+    db.add(Profile(user_id=learner.id,jobs=["DEV"]))
+    db.commit()
+s=socket.socket()
+s.bind(('127.0.0.1',0))
+print(s.getsockname()[1],flush=True)
+uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[s])
+`
+;(async()=>{
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'kone-product-'))
+  const username='product_test',password='test-flow-only'
+  const env={...process.env,TMPDIR:tmp,KASIQA_TEST_MODE:'1',KASIQA_TEST_USER:username,KASIQA_TEST_PASSWORD:password}
+  delete env.DATABASE_URL
+  const proc=spawn(process.env.KASI_PYTHON||'python3',['-B','-c',server],{cwd:path.join(__dirname,'..'),stdio:['ignore','pipe','inherit'],env})
+  let browser
+  try{
+    const stream=require('node:readline').createInterface({input:proc.stdout})
+    const [port]=await once(stream,'line',{signal:AbortSignal.timeout(20000)})
+    const origin='http://127.0.0.1:'+port
+    browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE})
+    const page=await browser.newPage({viewport:{width:1366,height:900}})
+    const errors=[]
+    page.on('pageerror',e=>errors.push(e.message))
+    page.setDefaultTimeout(6000)
+    const login=await page.request.post(origin+'/api/auth/login',{data:{username,password}})
+    const {token}=await login.json()
+    await page.addInitScript(t=>{localStorage.setItem('tc_token',t);localStorage.setItem('kasi.uiStyle','ai')},token)
+    const shot=name=>process.env.KASI_SHOTS&&page.screenshot({path:path.join(process.env.KASI_SHOTS,name+'.png'),animations:'disabled'})
+    await page.goto(origin)
+    const hub=page.locator('.home-actions')
+    await hub.waitFor()
+    await shot('home')
+    await hub.getByRole('button',{name:'产品知识问答'}).click()
+    const dialog=page.getByRole('dialog',{name:'产品知识问答'})
+    const question=dialog.getByLabel('产品问题')
+    const ask=async text=>{await question.fill(text);await question.press('Enter')}
+    await dialog.getByText('全部已授权产品知识').waitFor()
+    await ask('测试产品退款')
+    await dialog.getByText(/没有匹配/).first().waitFor()
+    await dialog.locator('.pq-progress summary').click()
+    await dialog.getByText('未找到匹配的授权资料').first().waitFor()
+    await dialog.getByRole('button',{name:'新对话'}).click()
+    await page.evaluate(()=>{
+      const original=window.workspaceFetch
+      window.workspaceFetch=(url,opts)=>{
+        if(url==='/api/enterprise/product-citations/ek:2:1:9'){
+          if(!opts.headers.Authorization)throw Error('引用缺少认证')
+          return Promise.resolve(Response.json({title:'退票规则',storage:'本地 OSS',revision:1,line:2,body_text:'会员卡\n核对转赠记录\n结束'}))
+        }
+        if(url!=='/api/platform/product')return original(url,opts)
+        assertStream(opts)
+        return Promise.resolve(new Response(new ReadableStream({start(ctrl){
+          const send=e=>{
+            const data=new TextEncoder().encode('data: '+JSON.stringify(e)+'\n\n')
+            ctrl.enqueue(data.slice(0,-4));ctrl.enqueue(data.slice(-4))
+          }
+          send({type:'step',stage:'retrieve',label:'检索已授权的产品知识',elapsed_ms:10})
+          window.finishQA=fail=>{
+            if(!fail)send({type:'done',result:{mode:'extract',answer:'请核对以下原文',sources:[
+              {id:'ek:2:1:9',title:'退票规则',location:'第 2 行',text:'核对转赠记录',revision:1,
+               local_url:'/api/enterprise/product-citations/ek:2:1:9',reference_url:'https://www.yuque.com/example/refund'},
+              {id:'ek:3:1:9',title:'本地记录',text:'退款',revision:1,url:'https://www.yuque.com/archive/doc/1193'}
+            ]}})
+            ctrl.close()
+          }
+        }}),{headers:{'Content-Type':'text/event-stream'}}))
+        function assertStream(options){if(options.headers.Accept!=='text/event-stream')throw Error('没有请求实时进度')}
+      }
+    })
+    await ask('次卡能否退款')
+    const progress=dialog.locator('.pq-progress')
+    await progress.getByText('检索已授权的产品知识',{exact:true}).first().waitFor()
+    await shot('processing')
+    assert.equal(await progress.evaluate(e=>e.open),true)
+    await progress.locator('summary').click()
+    assert.equal(await progress.evaluate(e=>e.open),false)
+    await page.evaluate(()=>window.finishQA(false))
+    await dialog.getByText(/查看本地原文/).first().click()
+    const local=page.locator('.pq-local:visible')
+    await local.locator('mark').getByText('核对转赠记录').waitFor()
+    await shot('local')
+    await page.keyboard.press('Escape')
+    await local.waitFor({state:'hidden'})
+    assert.equal(await dialog.locator('a[href*="yuque.com/archive/doc"]').count(),0)
+    assert.equal(await dialog.getByRole('link',{name:/语雀/}).count(),1)
+    await ask('网络异常时的追问')
+    await dialog.locator('.pq-progress[open]').waitFor()
+    await page.evaluate(()=>window.finishQA(true))
+    await dialog.getByRole('alert').filter({hasText:'中断'}).waitFor()
+    assert.equal(await question.inputValue(),'网络异常时的追问')
+    await dialog.getByRole('button',{name:'新对话'}).click()
+    await ask('中止本轮')
+    await dialog.locator('.pq-progress[open]').waitFor()
+    await dialog.getByRole('button',{name:'新对话'}).click()
+    assert.equal(await progress.count(),0)
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({state:'hidden'})
+    await page.setViewportSize({width:390,height:844})
+    assert.ok(await hub.evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+    await shot('small')
+    // 非产品岗位使用真实学习接口，只能读取已授权的标准资料。
+    const headers={Authorization:'Bearer '+token}
+    const ingest=await page.request.post(origin+'/api/enterprise/read-yuque',{headers,data:{
+      urls:['https://xxx.feishu.cn/docx/DocToken123S'],team_confirmed:true,
+      allow_ai:true,allow_product:true,product:'会员卡',folder:'产品规则'}})
+    assert.ok(ingest.ok(),await ingest.text())
+    assert.ok((await ingest.json()).items[0].id)
+    await page.setViewportSize({width:1366,height:900})
+    await page.reload()
+    const composer=page.locator('.hc-composer textarea')
+    await composer.fill('示例转赠时限')
+    await composer.press('Enter')
+    const homeAnswer=page.locator('.hc-turn.assistant').last()
+    await homeAnswer.getByRole('button',{name:/查看本地原文/}).first().waitFor()
+    await homeAnswer.locator('.pq-progress summary').click()
+    await homeAnswer.getByText('复核引用版本和访问权限').waitFor()
+    await shot('home-answer')
+    const staff=await browser.newPage({viewport:{width:390,height:844}})
+    staff.setDefaultTimeout(6000)
+    staff.on('pageerror',e=>errors.push(e.message))
+    const auth=await staff.request.post(origin+'/api/auth/login',{data:{username:'learner',password}})
+    await staff.addInitScript(t=>{localStorage.setItem('tc_token',t);localStorage.setItem('kasi.uiStyle','ai')},(await auth.json()).token)
+    await staff.goto(origin)
+    await staff.locator('.home-actions').getByRole('button',{name:'产品知识问答'}).click()
+    const learn=staff.getByRole('dialog',{name:'产品知识问答'})
+    await learn.getByText(/员工学习/).waitFor()
+    assert.equal(await learn.getByRole('button',{name:'高级筛选'}).count(),0)
+    const input=learn.getByLabel('产品问题')
+    await input.fill('示例转赠时限')
+    await input.press('Enter')
+    await learn.getByRole('button',{name:/查看本地原文/}).first().click()
+    await staff.locator('.pq-local:visible mark').getByText(/示例转赠时限为 3 天/).waitFor()
+    assert.ok(await staff.locator('.pq-local:visible').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+    assert.deepEqual(errors,[])
+    console.log('PASS real product stream, incremental view, authenticated local citation, failure and reset')
+  }finally{
+    await browser?.close()
+    proc.kill()
+    await once(proc,'exit').catch(()=>{})
+    fs.rmSync(tmp,{recursive:true,force:true})
+  }
+})().catch(e=>{console.error(e);process.exitCode=1})

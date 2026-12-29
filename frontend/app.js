@@ -324,7 +324,7 @@ const workbenchApp = createApp({
     },
     SupportCenter:window.SupportCenter,
     UserMemoryDrawer:window.UserMemoryDrawer,
-    HomeDesk:window.HomeDesk, SmartImport:window.SmartImport, WorkReport:window.WorkReport, XiaokaLauncher:window.XiaokaLauncher, TestRail:window.TestRail, AgentHub:window.AgentHub,
+    HomeActions:window.HomeActions, HomeDesk:window.HomeDesk, SmartImport:window.SmartImport, WorkReport:window.WorkReport, XiaokaLauncher:window.XiaokaLauncher, TestRail:window.TestRail, AgentHub:window.AgentHub,
     PlatformPanel:window.PlatformPanel, ScopeRules:window.ScopeRules, CoverageReview:window.CoverageReview,
     BugIntake:window.BugIntake, EnterpriseKnowledge:window.EnterpriseKnowledge, ArchiveKnowledge:window.ArchiveKnowledge,
     PrdTemplates:window.PrdTemplates, PrdFiles:window.PrdFiles, FeatureTreeNav:window.FeatureTreeNav, FeatureWorkspace:window.FeatureWorkspace,
@@ -436,7 +436,7 @@ const workbenchApp = createApp({
     const chatExpanded=ref(false);
     const uiStyle=ref(localStorage.getItem('kasi.uiStyle')==='ai'?'ai':'traditional');
     function setUiStyle(value){uiStyle.value=value;localStorage.setItem('kasi.uiStyle',value);goHome();}
-    const newHome=()=>({input:'',conversation:'',busy:false,turns:[],error:'',optionsOpen:false,step:'',pendingText:'',pendingSource:null,
+    const newHome=()=>({input:'',conversation:'',busy:false,turns:[],error:'',keepDraft:false,optionsOpen:false,step:'',pendingText:'',pendingSource:null,
       sources:[],includeTasks:false,workerId:'',priority:1,workers:[],requestId:'',reportVersion:0,personalVersion:0});
     const aiHome=reactive(newHome());
     const aiCapabilities=computed(()=>Object.entries(user.value?.agents||{})
@@ -499,6 +499,18 @@ const workbenchApp = createApp({
       reserveHomeChat();
       return goJob(id);
     }
+    function startQuickStory(text,source){
+      if(aiHome.busy || aiHome.optionsOpen || !canQA.value)return;
+      handoffHome(text,'kasiqa',source);
+      // 快捷入口的需求号独立输入，保留首页未发送的草稿。
+      aiHome.keepDraft=true;
+    }
+    async function openPrdJob(id){
+      aiHome.personalVersion++;
+      if(employeeLocked.value)return ElMessage.info('PRD 已上传，可从首页待办打开并确认资料。');
+      try{await openReportTask(id);}
+      catch{ElMessage.warning('PRD 已上传，请从任务历史打开并确认资料。');}
+    }
     async function submitAiHome(){
       const text=aiHome.input.trim();
       if(!text || aiHome.busy || aiHome.optionsOpen)return;
@@ -508,6 +520,7 @@ const workbenchApp = createApp({
       const source=parseTestSource(text);
       return handoffHome(text,dispatchEmployee(text,aiCapabilities.value,source),source);
     }
+    let homeQuestion;
     async function handoffHome(text,target,source){
       aiHome.error='';
       if(!target){
@@ -518,11 +531,16 @@ const workbenchApp = createApp({
         aiHome.busy=true;
         const owner=user.value;
         try{
-          const r=await api('/api/platform/product',{method:'POST',json:{question:text,space_id:'*',conversation:aiHome.conversation}});
+          const turn=window.ProductAnswer.start(text);
+          const reply=reactive({role:'assistant',text:'',productAnswer:turn});
+          aiHome.turns.push({role:'user',text},reply);
+          homeDesk.value?.showLatest();
+          homeQuestion=new AbortController();
+          const r=await window.ProductAnswer.ask(api,turn,{question:text,space_id:'*',conversation:aiHome.conversation},homeQuestion);
           if(user.value!==owner) return;
           aiHome.conversation=r.conversation||'';
           homeDesk.value?.remember('product',text,text);
-          aiHome.turns.push({role:'user',text},{role:'assistant',text:r.answer||r.text||'暂无回答',sources:r.sources||[],receipt:window.AiActivity.receiptOf(r)});
+          reply.text=r.answer||r.text||'暂无回答';
           aiHome.input='';
         }catch(e){
           if(user.value===owner){
@@ -536,6 +554,7 @@ const workbenchApp = createApp({
       if(source){
         if(text.length>4000){aiHome.error='任务说明请控制在 4000 字以内。';return;}
         // Bug intake has its own fact-checking dialog. Only Story work can be delegated.
+        aiHome.keepDraft=false;
         aiHome.pendingSource=source;
         aiHome.pendingText=text;
         aiHome.sources=[];
@@ -621,7 +640,8 @@ const workbenchApp = createApp({
       }
       if(user.value!==account)return;
       aiHome.optionsOpen=false;
-      aiHome.input=aiHome.pendingText='';
+      if(!aiHome.keepDraft)aiHome.input='';
+      aiHome.pendingText='';
       aiHome.pendingSource=null;
       aiHome.personalVersion++;
       if(result.status==='queued' || employeeLocked.value || !inHub.value || area.value!=='work'){
@@ -672,7 +692,7 @@ const workbenchApp = createApp({
         if(user.value!==owner)return;
         if(!retryId){
           aiHome.optionsOpen=false;
-          aiHome.input='';
+          if(!aiHome.keepDraft)aiHome.input='';
           aiHome.pendingText='';
           aiHome.pendingSource=null;
         }
@@ -810,7 +830,7 @@ const workbenchApp = createApp({
         name: (preset?.name || '').slice(0, 256),
         project: preset?.project || '',
         version: '',
-        summary: '',
+        summary: (preset?.summary || '').slice(0,500),
       });
       featureState.createOpen = true;
     }
@@ -839,7 +859,7 @@ const workbenchApp = createApp({
       }
     }
 
-    const knowledge = reactive({ q: '', kind: 'all', product: '', module: '', file: null, busy: false, items: [], warnings: [], searched: false });
+    const knowledge = reactive({ productOpen:false, q: '', kind: 'all', product: '', module: '', file: null, busy: false, items: [], warnings: [], searched: false });
     const knowledgeProductGroups = computed(() => {
       const pg = archiveRef.value?.stats?.product_groups;
       if (pg && Object.values(pg).some(arr => arr?.length)) {
@@ -1209,6 +1229,8 @@ const workbenchApp = createApp({
       } finally { loggingIn.value = false; }
     }
     function logout() {
+      knowledge.productOpen=false;
+      homeQuestion?.abort();
       closeImport();
       featureDrafts.clear();
       featureState.files = [];
@@ -3069,6 +3091,14 @@ const workbenchApp = createApp({
       card._phase = 'done';
       scrollDown();
     }
+    async function confirmLocalPrd(card){
+      if(busy.value || card.job_id!==jobId.value || activeJob.value?.status!=='tasks' || card._phase!=='confirm')return;
+      const ok=await streamChatRequest({
+        job_id:card.job_id, library_id:card.library_id, session_id:chatSession.value,
+        message:card._note?.trim()||'', attachment_ids:card.attachment_ids,
+      },{role:'user',text:'确认资料并分析「'+card.filename+'」',files:[],cards:[]});
+      if(ok)card._phase='done';
+    }
     async function confirmMaterials(card) {
       const ready = () => canSupplement.value && currentStory.value === card && !busy.value && !materialBlocker(card);
       if (!ready()) return;
@@ -3607,7 +3637,10 @@ const workbenchApp = createApp({
         else { libraryId.value=1;area.value='knowledge'; }
         clearFeatureSelection();
         knowledge.kind='document';
-        if(item)featureState.id=item.id;
+        if(action==='new_prd' && item?.kind==='requests'){
+          const summary=['用户需求 #'+item.id,item.description,item.expected && '预期结果为'+item.expected].filter(Boolean).join(' · ');
+          openCreateFeature({name:item.title,product:item.product,project:item.project,summary});
+        }else if(item)featureState.id=item.id;
         else openCreateFeature();
         return true;
       }
@@ -3704,7 +3737,7 @@ const workbenchApp = createApp({
       scopeLabels, scopeOptions, scopeValue, changeScope, resetFilters,
       scopeCatalog, projectLabel, scopedProjects, changeCustomer, activeClassifications, stepGapOptions,
       batchScope, scopeCommands, submitScope,
-      openDeliveryJob, openReportTask, jobWorkerChanged, selfTest, chooseWorker, assignableWorkers, delegateStory, assignment, chatExpanded, uiStyle, setUiStyle, aiHome, aiCapabilities, submitAiHome, rulePoints, loadRulePoints, saveColumnWidth, isFreezeBoundary, freezeCaseColumns, freezeListColumns, listLayouts, listDrag, listSave, listVisible, listMove, listReset, listCompare, caseColumns, visibleCaseColumns, dragCaseColumn, setCaseColumnVisible, moveCaseColumn, resetCaseColumns, compareCaseColumn, cases, pagedCases, total, page, pageSize, loading, selected, filters, loadCases, reloadList, onPageChange, batch, exportCases,
+      openDeliveryJob, openReportTask, jobWorkerChanged, selfTest, chooseWorker, assignableWorkers, delegateStory, assignment, chatExpanded, uiStyle, setUiStyle, aiHome, aiCapabilities, submitAiHome, parseTestSource, startQuickStory, openPrdJob, confirmLocalPrd, rulePoints, loadRulePoints, saveColumnWidth, isFreezeBoundary, freezeCaseColumns, freezeListColumns, listLayouts, listDrag, listSave, listVisible, listMove, listReset, listCompare, caseColumns, visibleCaseColumns, dragCaseColumn, setCaseColumnVisible, moveCaseColumn, resetCaseColumns, compareCaseColumn, cases, pagedCases, total, page, pageSize, loading, selected, filters, loadCases, reloadList, onPageChange, batch, exportCases,
       modes, fields, operators, rules, newRule, resetRules, changeField, searchMode, searchQ, activeQuery, inSearchMode, searchInput, runSearch, clearSearch, onModeChange, hitLabel,
       removal, removeJob, removeCases, confirmRemoval, readyItems, conflictItems, batchView, inspectBatch, undoBatch, logs, openLogs, loadLogs, leftRev, rightRev, differences, restoring, restoreRevision,
       expectationEditor, editorOpen, editorTab, editing, editingStages, caseImages, caseDocs, caseFileInput, history, similarCases,
@@ -3757,4 +3790,5 @@ workbenchApp.directive('ghost',window.AssistMemory.ghost);
 workbenchApp.component('visual-reading',window.VisualReview);
 workbenchApp.component('ai-activity',window.AiActivity.Drawer);
 workbenchApp.component('ai-receipt',window.AiActivity.Receipt);
+workbenchApp.component('product-answer',window.ProductAnswer.View);
 workbenchApp.mount('#app');

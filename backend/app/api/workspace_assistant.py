@@ -53,3 +53,11 @@ def story(response: Response, project_id: int = Path(gt=0, lt=2**31), story_id: 
           db: Session = Depends(get_db), user: User = Depends(current_user)):
     response.headers['Cache-Control'] = 'private, no-store'
     return story_desk.overview(db, user, project_id, story_id)
+
+
+@router.get('/requests')
+def prd_requests(response: Response, q: str = Query('', max_length=160),
+                 offset: int = Query(0, ge=0, lt=2**31), request_id: int = Query(0, ge=0, lt=2**31),
+                 db: Session = Depends(get_db), user: User = Depends(current_user)):
+    response.headers['Cache-Control'] = 'private, no-store'
+    return desk.prd_requests(db, user, q, offset, request_id)

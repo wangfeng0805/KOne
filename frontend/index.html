@@ -109,7 +109,11 @@
       </div>
       <home-desk ref="homeDesk" :desk="desk" :key="user.id" :api="api" :state="aiHome" :can-qa="canQA" :capabilities="aiCapabilities"
         :jobs="jobs" :load-jobs="loadJobs" :submit-text="submitAiHome" :confirm-write="confirmWrite"
-        @import="openImport" @resume="openReportTask" @cases="enterQA('cases')"></home-desk>
+        @import="openImport" @resume="openReportTask" @cases="enterQA('cases')">
+        <home-actions :api="api" :desk="desk" :library-id="libraryId" :state="aiHome" :can-qa="canQA"
+          :parse-story="parseTestSource" @story="startQuickStory" @uploaded="openPrdJob"
+          @knowledge="knowledge.productOpen=true"></home-actions>
+      </home-desk>
       <el-alert v-if="aiHome.error && !aiHome.optionsOpen" :title="aiHome.error" type="error"/>
       <p v-if="!aiCapabilities.length && !desk.actions.length">当前角色尚无已开放的对话能力，请联系管理员。</p>
       <div class="ai-native-shortcuts"><el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button><el-button @click="navigate('links')">需求池</el-button><el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button><el-button @click="navigate('knowledge')">知识库</el-button></div>
@@ -222,12 +226,16 @@
         <el-button type="primary" :loading="featureState.creating" :disabled="!featureState.options || (!featureState.form.archive_id && featureState.form.template_id===null)" @click="submitCreateFeature">创建并编辑</el-button>
       </template>
     </el-dialog>
+    <el-dialog :key="'product-qa-'+user.id+'-'+(user.jobs||[]).join(',')" v-model="knowledge.productOpen" class="wr-product-dialog"
+               title="产品知识问答" width="min(94vw,720px)" append-to-body align-center>
+      <platform-panel :api="api" :user="user" :embedded="true" :learning="!user.agents?.product || user.agents.product.planned"></platform-panel>
+    </el-dialog>
     <section v-if="area==='knowledge' && !canQA" class="ks-layout">
       <split-pane name="knowledge">
         <nav class="ks-menu" aria-label="知识分类">
           <button class="ks-back" aria-label="返回工作台" @click="goHome">返回工作台</button>
           <strong>企业知识中心</strong>
-          <button class="current" v-if="user.agents?.product" @click="area='work';inHub=true;hub.pick('product')">产品知识问答</button>
+          <button class="current" v-if="user.agents?.product" @click="knowledge.productOpen=true">产品知识问答</button>
         </nav>
       </split-pane>
       <main class="ka-page">
@@ -244,7 +252,7 @@
       <prd-files v-if="user.jobs?.includes('PM')" :api="api" :library-id="libraryId" :product="featureState.scope?.product" author-only
         @create="openCreateFeature" @edit="featureState.id=$event"></prd-files>
       <template v-if="user.agents?.product"><p>当前角色可以通过产品 Agent 查询已授权资料。</p>
-      <el-button type="primary" @click="area='work';inHub=true;hub.pick('product')">打开产品知识问答</el-button></template>
+      <el-button type="primary" @click="knowledge.productOpen=true">打开产品知识问答</el-button></template>
       <p v-else>当前角色没有知识检索权限。请联系管理员确认角色。</p></template></div></main>
     </section>
     <div class="ks-layout" v-if="canQA" v-show="!inHub && (area==='work'||area==='knowledge')">
@@ -259,6 +267,7 @@
               :class="{current:!featureState.id && !featureState.scope && knowledge.kind===k}"
               @click="clearFeatureSelection();chooseKind(k)">{{title}}</button>
           </div>
+          <button v-if="user.agents?.product" @click="knowledge.productOpen=true">产品知识问答</button>
           <feature-tree-nav ref="featureTreeRef" :api="api" :library-id="libraryId"
             :active-feature-id="featureState.id" :active-scope="featureState.scope"
             @select-feature="id => { featureState.id = id; featureState.scope = null; }"
@@ -984,6 +993,16 @@
                 </div>
               </div>
 
+              <section v-if="card.type==='local_prd'" class="card local-prd-card">
+                <strong>{{card.filename}}</strong><span> · PRD · {{card.characters}} 字</span>
+                <p>{{card.preview}}{{card.characters>card.preview.length?'…':''}}</p>
+                <template v-if="card._phase==='confirm' && activeJob?.status==='tasks'">
+                  <el-input v-model="card._note" :disabled="busy" type="textarea" :rows="2" maxlength="2000"
+                    placeholder="补充测试范围或要求（选填）"/>
+                  <el-button type="primary" :disabled="busy" @click="confirmLocalPrd(card)">确认资料并分析</el-button>
+                </template>
+                <small v-else-if="card._phase==='done'">资料已确认</small>
+              </section>
               <!-- 禅道需求卡：已读取文档 + 关联任务确认 -->
               <div v-if="card.type==='zentao_story'" class="card zt-card">
                 <div class="card-title">
@@ -1904,6 +1923,7 @@
 <script src="/static/requirement-pool.js"></script>
 <link rel="stylesheet" href="/static/execution-trace.css">
 <script src="/static/execution-trace.js"></script>
+<script src="/static/product-answer.js"></script>
 <script src="/static/platform.js"></script>
 <script src="/static/workbench.js"></script>
 <script src="/static/work-report.js"></script>
@@ -1965,6 +1985,7 @@
 <link rel="stylesheet" href="/static/simple-workspace.css">
 <script src="/static/assist-memory.js"></script>
 <script src="/static/simple-workspace.js"></script>
+<script src="/static/home-actions.js"></script>
 <script src="/static/home-desk.js"></script>
 <script src="/static/smart-import.js"></script>
 <script src="/static/app.js"></script>

@@ -223,3 +223,34 @@ def respond(db, user, body):
     data.update(intent=intent, label=role + " Agent", mode="data", hints=hints)
     data["context"] = {**data.get("context", {}), "intent":intent}
     return data
+
+
+def prd_requests(db, user, query, offset, request_id):
+    """列表只显示标题与归属，选中时再校验成员身份并读取新建 PRD 所需的摘要。"""
+    from . import desk_delivery
+    from .delivery import Entry
+    if "prd" not in available(user, registry.roles(db, user), registry.visible(db, user)):
+        raise HTTPException(403, "当前账号无权编写 PRD")
+    teams = {p["id"]: p for p in desk_delivery.projects(db, user)}
+    rows = db.query(Entry).filter(Entry.kind == "requests", Entry.project_id.in_(teams))
+    text = unicodedata.normalize("NFKC", query).strip()
+    if request_id:
+        rows = rows.filter(Entry.id == request_id)
+    elif text:
+        number = re.fullmatch(r"#?\s*([0-9]+)", text)
+        if number:
+            rows = rows.filter(Entry.id == min(int(number[1]), 2**31 - 1))
+        else:
+            rows = rows.filter(Entry.fields["title"].as_string().icontains(text, autoescape=True))
+    total = rows.count()
+    items = []
+    for row in rows.order_by(Entry.fields["updated"].as_string().desc().nulls_last(),
+                             Entry.id.desc()).offset(offset).limit(30):
+        team, data = teams[row.project_id], row.fields
+        item = dict(id=row.id, kind="requests", title=data["title"], status=data.get("status", ""),
+                    project_id=row.project_id, product=team["product"],
+                    project=team["title"] if team["kind"] == "delivery" else "")
+        if request_id:
+            item.update(description=data.get("description", "")[:500], expected=data.get("expected", "")[:500])
+        items.append(item)
+    return dict(total=total, items=items)

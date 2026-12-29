@@ -66,7 +66,7 @@ window.HomeDesk = (() => {
         remember('import',file.name,summary);
         showLatest();
       }
-      expose({receipt,remember});
+      expose({receipt,remember,showLatest});
       function sheet(file){
         if(!p.canQa){ h.error='导入用例需要测试权限。'; return; }
         emit('import',file||null,true);
@@ -223,7 +223,8 @@ window.HomeDesk = (() => {
       <div class="ai-native-conversation" aria-live="polite">
         <article v-for="(turn,i) in h.turns" :key="i" :class="['hc-turn',turn.role]">
           <strong>{{turn.role==='user'?'你':turn.label||'产品数字员工'}}</strong>
-          <p>{{turn.text}}</p><small v-for="s in turn.sources" :key="s.id">{{s.title}} </small>
+          <product-answer v-if="turn.productAnswer" :turn="turn.productAnswer" :api="api"></product-answer>
+          <p v-else>{{turn.text}}</p>
           <ai-receipt :result="turn.receipt"></ai-receipt>
           <desk-result v-if="turn.result" :desk="desk" :result="turn.result"/>
           <span v-if="turn.archived" class="muted">历史摘要 · 如需继续分析，请重新上传原文件。</span>
@@ -304,8 +305,9 @@ window.HomeDesk = (() => {
           </el-button>
         </div>
       </form>
+      <slot></slot>
       <nav class="desk-start" v-if="desk.shortcuts.length && !doc && !active && !h.turns.length" aria-label="常用工作">
-        <button v-for="action in expanded ? desk.shortcuts : desk.shortcuts.slice(0,2)" type="button" :disabled="busy" :key="action.intent"
+        <button v-for="action in (expanded ? desk.shortcuts : desk.shortcuts.slice(0,2)).filter(a=>a.intent!=='prd')" type="button" :disabled="busy" :key="action.intent"
           @click="expanded=false;desk.ask(action.label,action.intent)">{{action.label}}</button>
         <button type="button" class="desk-more" v-if="desk.shortcuts.length>2" :aria-expanded="expanded" @click="expanded=!expanded">
           {{expanded?'收起提问':'更多提问'}}
