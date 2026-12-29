@@ -1,10 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..ai_platform import pool, product, registry, scheduling, work_report, workforce
+from ..ai_platform import activity, pool, product, registry, scheduling, work_report, workforce
 from ..ai_platform.records import Profile, Space, Run, RequirementLink, Feedback
 from ..db import get_db
 from ..models import User
@@ -14,6 +14,13 @@ from ..services.enterprise import Source
 from .enterprise import Label
 
 router = APIRouter(prefix="/api/platform", tags=["AnTank AI"])
+
+
+@router.get("/my-activity")
+def my_activity(response: Response, before: str = Query("", max_length=32), failed: bool = False,
+                user: User = Depends(current_user), db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return activity.personal(db, user.username, before, failed)
 
 
 @router.get("/model-modes")

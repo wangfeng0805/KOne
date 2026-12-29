@@ -12,9 +12,9 @@ const root = path.resolve(__dirname, '../../frontend');
     page.on('pageerror', error=>errors.push(error.message));
     page.setDefaultTimeout(2500);
     await page.setContent('<!doctype html><div id="app" style="height:100vh;overflow:auto"></div>');
-    for (const file of ['vendor/index.css','app.css','matrix.css'])
+    for (const file of ['vendor/index.css','app.css','job-process.css','matrix.css'])
       await page.addStyleTag({path:path.join(root,file)});
-    for (const file of ['vendor/vue.global.prod.js','vendor/index.full.min.js','matrix.js'])
+    for (const file of ['vendor/vue.global.prod.js','vendor/index.full.min.js','job-process.js','matrix.js'])
       await page.addScriptTag({path:path.join(root,file)});
     await page.evaluate(()=>{
       window.actions = [];
@@ -44,6 +44,12 @@ const root = path.resolve(__dirname, '../../frontend');
     assert.doesNotMatch(await panel.innerText(),/输入\s*0/);
     await button('自动分批分析').click();
     await update({cursor:2,point_count:182,analysis:{...stats,status:'running'}});
+    await update({batch_current:[{id:'active',kind:'model',status:'running',label:'测试点提取'}]});
+    const timeline = panel.locator('.jp-timeline');
+    assert.match(await timeline.innerText(),/测试点提取/);
+    await timeline.getByRole('button').click();
+    await update({batch_current:[{id:'active',kind:'model',status:'ok',label:'测试点提取'}]});
+    assert.equal(await timeline.getByRole('button').getAttribute('aria-expanded'),'false');
     assert.equal(await progress.evaluate(el=>el.position),0.5);
     assert.match(await panel.innerText(),/50%/);
     assert.match(await panel.innerText(),/模型调用\s*4\s*次/);
@@ -61,6 +67,10 @@ const root = path.resolve(__dirname, '../../frontend');
     assert.equal(await page.locator('.cr-submit').count(),0);
 
     await update({cursor:3,analysis:{...stats,status:'paused',error:'模拟服务重启，已保存进度'}});
+    await update({batch_process:[{id:'saved',kind:'result',status:'ok',label:'本批提取完成'}]});
+    await timeline.getByRole('button').click();
+    assert.match(await timeline.innerText(),/本批提取完成/);
+    await timeline.getByRole('button').click();
     assert.equal(await progress.evaluate(el=>el.position),0.75);
     assert.match(await panel.innerText(),/模拟服务重启/);
     assert.ok(await page.locator('.cr-pending input').isEnabled());
@@ -73,13 +83,15 @@ const root = path.resolve(__dirname, '../../frontend');
     await button('重试分析').click();
     await update({cursor:4,analysis:{...stats,status:'completed'}});
     assert.equal(await progress.evaluate(el=>el.position),1);
-    assert.equal(await panel.getByRole('button').count(),0);
+    assert.equal(await panel.getByRole('button').count(),1);
+    assert.equal(await timeline.getByRole('button').getAttribute('aria-expanded'),'false');
     assert.ok(await page.locator('.cr-submit button').isEnabled());
     await button('保存并重新匹配').click();
     assert.deepEqual(await page.evaluate(()=>actions),
       [[true,true],[true,'pause'],[true,true],[true,true],[true,false]]);
     await update({_submitted:true,cursor:3,analysis:{...stats,status:'paused'}});
-    assert.equal(await panel.getByRole('button').count(),0);
+    assert.equal(await panel.getByRole('button').count(),1);
+    assert.equal(await timeline.getByRole('button').getAttribute('aria-expanded'),'false');
     assert.equal(await page.locator('input:enabled,textarea:enabled,.cr-submit').count(),0);
     await update({_submitted:false,example:true});
     assert.equal(await panel.count(),0);

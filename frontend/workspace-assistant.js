@@ -157,6 +157,7 @@ window.WorkspaceAssistant = (() => {
     template:`
       <div class="desk-result" :data-intent="result.intent">
         <small class="desk-badge">{{result.mode==='model'?'模型建议 · 请确认':result.mode==='rule'?'请选择用途':'业务数据直答 · 未调用模型'}}</small>
+        <ai-receipt :result="result"></ai-receipt>
         <div v-if="result.action==='collaboration' && desk.collab.enabled" class="desk-links">
           <button type="button" :disabled="desk.busy" @click="desk.collab.show()">打开任务协作</button>
         </div>

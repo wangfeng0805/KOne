@@ -88,6 +88,7 @@ window.PrdPrecheck = {
         </p>
       </div>
       <template v-if="report">
+        <ai-receipt :result="report"></ai-receipt>
         <div v-if="report.warnings.length" class="prd-check-warn">
           <p v-for="(warning,i) in report.warnings" :key="i">{{ warning }}</p>
         </div>

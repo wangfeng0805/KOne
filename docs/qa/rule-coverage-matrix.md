@@ -149,6 +149,8 @@
 | `R-GOV-09` 操作指引每章均有问答、点击直读与草稿保留、三级回答与暂缓明细 | `test_operation_guide.py`, `test_guide_updates.py`, `test_guide_impact.py` | `operation-guide.cjs`, `matrix-impact.cjs` | `KONE-REG-32` | 真实截图问答在本地 Qwen 下的响应质量抽检 |
 | `R-GOV-10` 提示词版本指纹 | `test_platform.py`, `test_execution_trace.py` | — | `KONE-REG-30` | 无显著缺口 |
 | `R-GOV-11` 私有对象存储与历史文件迁移 | `test_object_storage.py`, `test_object_images.py`, `test_attachment_objects.py`, `test_archive_objects.py`, `test_legacy_objects.py`, `test_migrate_objects.py`, `test_operation_guide.py` | `operation-guide.cjs`（指引交互） | `KONE-REG-189`, `KONE-REG-190`, `KONE-REG-191` | 模拟存储验证新旧文件、权限、语雀归档 PNG 内容校验、回读校验、异常保留与跨桶复制。部署后核验原链接、私有桶权限和恢复能力 |
+| `R-GOV-14` 本人调用与权限隔离 | `test_ai_activity.py`, `test_operation_guide.py` | `ai-activity.cjs`, `operation-guide.cjs` | `KONE-REG-207`, `KONE-REG-208` | 核对运行中、筛选、分页、重试与 Token 缺报，多进程环境的运行中记录仅覆盖当前进程 |
+| `R-GOV-15` 测试助手处理步骤 | `test_job_process.py`, `test_matrix_batches.py`, `test_operation_guide.py` | `job-process.cjs`, `matrix-analysis.cjs`, `matrix-batch-workbench.cjs`, `operation-guide.cjs` | `KONE-REG-209`, `KONE-REG-210` | 核对长任务中途刷新、分阶段回看、失败重试与任务权限 |
 
 ## 07 · 预留边界与部署验收（`R-PLAN-*`）
 

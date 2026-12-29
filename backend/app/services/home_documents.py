@@ -4,6 +4,7 @@ import re
 from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
 from zipfile import ZipFile
 
 from fastapi import HTTPException
@@ -291,7 +292,7 @@ def enrich(result, lines, question, answers, actor, key):
             break
     payload = {"kind": result["kind"], "question": question, "confirmed": answers, "document": excerpt}
     try:
-        with gateway.track(actor):
+        with gateway.track(actor, "home-doc-" + uuid4().hex):
             reply = gateway.complete(llm.chat_client(), key, temperature=0, max_tokens=900,
                                      response_format={"type": "json_object"},
                                      messages=[{"role": "system", "content": _PROMPT},

@@ -11,7 +11,7 @@ from uuid import uuid4
 from ..config import settings
 from ..db import SessionLocal
 from .records import Run
-from . import billing, model_settings, tracing
+from . import activity, billing, model_settings, tracing
 from .registry import AGENTS, Agent, prompt
 from .model_mode import current_mode
 from ..services import ollama
@@ -20,11 +20,12 @@ _active = ContextVar("ai_run", default=None)
 
 
 @contextmanager
-def collect(actor=None, trace=None):
+def collect(actor=None, trace=None, *, request_state=None):
     records = []
     token = _active.set((actor, (trace or uuid4().hex)[:64], records))
     try:
-        yield records
+        with activity.window(request_state):
+            yield records
     finally:
         _active.reset(token)
 
@@ -49,6 +50,12 @@ def track(actor, trace=None):
                 yield records
         finally:
             persist(records, actor)
+
+
+def current_actor():
+    """Only copy the initiating username to an independent background worker."""
+    ctx = _active.get()
+    return (ctx[0] or activity.current_actor()) if ctx else None
 
 
 def pending_runs():
@@ -85,6 +92,10 @@ def meter(provider, model, key, version, citations=(), params=None):
     status = "error"
     result = []
     error = None
+    ctx = _active.get()
+    sources = list(citations or _evidence.get())
+    if ctx:
+        event = activity.begin(ctx[0], ctx[1], at, key, provider, model, version, len(sources))
     try:
         yield result
         status = "ok"
@@ -92,19 +103,19 @@ def meter(provider, model, key, version, citations=(), params=None):
         error = exc
         raise
     finally:
-        ctx = _active.get()
         if ctx:
             agent, task = key.split(".")
             response = result[0] if result else None
             usage = getattr(response,"usage",None)
             incoming = getattr(usage,"prompt_tokens",None)
             outgoing = 0 if task=="embedding" else getattr(usage,"completion_tokens",None)
-            ctx[2].append(Run(actor=ctx[0], trace=ctx[1], agent=agent, task=task, prompt=version,
+            ctx[2].append(Run(id=event['id'], actor=ctx[0], trace=ctx[1], agent=agent, task=task, prompt=version,
                               created_at=at, mode=mode, model=model, status=status,
                               elapsed_ms=int((monotonic()-started)*1000),
                               input_tokens=incoming, output_tokens=outgoing,
                               **billing.charge(provider,model,incoming,outgoing,usage=usage,at=at),
-                              citations=list(citations or _evidence.get())))
+                              citations=sources))
+            activity.finish(event, ctx[2][-1])
             if params is not None:
                 tracing.model_call(ctx[2][-1], params, response, error, local=provider=="local")
 

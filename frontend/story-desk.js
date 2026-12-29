@@ -235,6 +235,7 @@ window.StoryDesk = (() => {
                   </template>
                   <p v-for="t in snapshot.design_titles">关联设计 · {{t}}</p>
                 </details>
+                <ai-receipt v-if="s.ai" :result="s.ai"></ai-receipt>
                 <template v-for="(rows,source) in {'AI 评审建议':s.ai?.findings,'本地核对':data.findings}">
                   <h4 v-if="rows">{{source}} · {{rows.length}}</h4>
                   <article v-for="f in rows" class="sp-box"><span class="sp-tag">{{f.level}}</span><b>{{f.title}}</b><p>{{f.detail}}</p></article>

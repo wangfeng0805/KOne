@@ -173,7 +173,7 @@ def model_call(run, params, response, error, *, local):
                  "resolve":"核对业务规则", "repair":"修订草稿", "vision":"识别图片"}.get(run.task, run.task)
         event = _event(label, detail, kind="model", status=run.status,
                        summary=detail["route"] + (" · " + type(error).__name__ if error else ""))
-        run.id = event.id = uuid4().hex
+        run.id = event.id = run.id or uuid4().hex
         event.elapsed_ms = run.elapsed_ms
         events.append(event)
     except Exception:

@@ -27,6 +27,10 @@ CHROMIUM_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrom
 node backend/tests/p0-workbench.cjs
 ```
 
+## AI 处理过程
+
+`KONE-REG-207` 至 `KONE-REG-210` 覆盖个人调用、权限隔离以及小卡的实时步骤和历史回看。在隔离库使用两个测试账号与模拟模型，分别执行 `test_ai_activity.py`、`test_job_process.py`、`test_matrix_batches.py` 和浏览器脚本 `ai-activity.cjs`、`job-process.cjs`、`matrix-batch-workbench.cjs`。人工复核时留意同一次提问的重试、未上报用量和长任务省略提示。
+
 ## 票务测试范围审核
 
 `KONE-REG-186` 和 `KONE-REG-187` 用虚构票务资料核对五层审核。原检查点编号、要求和勾选应可回读，异常及时间边界单列，不能从其他业务借用支付步骤。执行 `(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_ticketing_matrix.py)`。真实脱敏样本和人工标注仍按 Eval-04 另行验证。

@@ -18,6 +18,7 @@ from ..domain.text_rules import (
     split_lines,
 )
 from ..models import GenerationJob, TestCase
+from . import job_process
 from . import advice, coverage, decision_scope, enterprise, regression_suggestions
 
 ACTIONS = MATRIX_ACTIONS
@@ -201,7 +202,9 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
         options["database"] = False
     if automatic:
         options["stop_on_error"] = True
+    first = n
     if len(windows) <= 1:
+        job_process.mark("资料分段", f"共 {len(windows)} 段，按已确认范围提取。")
         rows = builder(*args, **options)
         n = len(windows)
     else:
@@ -218,6 +221,7 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
                 break
             parts[sid] = (f"{title} · 字符 {start + 1}–{stop}", body)
             n += 1
+        job_process.mark("资料分段", f"本批处理第 {first+1}–{n} 段，共 {len(windows)} 段。")
         rows = builder(*args, documents=parts, **options)
         if state.get("delivery_review"):
             from .delivery_analysis import review_visuals
@@ -234,6 +238,7 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
             for i, (_, t, a, b, _) in enumerate(windows)
         ],
     )
+    previous = len(card["items"])
     seen = {(r["source"], r["point"]) for r in card["items"]}
     rules = {_rule_key(p): p.get("rule_id", "R" + p["id"][1:]) for p in card["items"]}
     for row in rows:
@@ -247,6 +252,8 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
         row["case_ids"] = [row["case_id"]] if row.get("case_id") else []
         card["items"].append(row)
 
+    new_items = len(card["items"]) - previous
+    job_process.mark("汇入覆盖矩阵", f"新增 {new_items} 个测试点，跳过 {len(rows)-new_items} 个已收录项。")
     # Avoid scanning the complete, growing matrix once per processed window.
     sources = {row["source"] for row in card["items"]}
     prefixes = {source[:m.start()] for source in sources for m in re.finditer(" · ", source)}

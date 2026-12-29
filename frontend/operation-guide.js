@@ -287,6 +287,7 @@ window.OperationGuide = {
                 <p class="og-question"><span v-if="result.withImage">[截图] </span>{{result.text}}</p>
                 <strong class="og-source-label">{{answerSource}}</strong>
                 <div class="og-answer">{{result.answer}}</div>
+                <ai-receipt :result="result"></ai-receipt>
                 <section v-if="result.route==='data' && result.impact" class="og-impact" aria-label="暂缓明细">
                   <small>#{{result.impact.story}} · 第 {{result.impact.revision}} 版 · {{result.impact.updated_at}} 更新</small>
                   <a v-if="result.impact.items.length" target="_blank" rel="noopener noreferrer"
