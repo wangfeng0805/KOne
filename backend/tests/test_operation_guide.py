@@ -156,6 +156,13 @@ def test_chapter_questions(client):
         ("sources", "输入禅道号后为什么只回答问题？", "点击下方指令"),
         ("desk_assistant", "在首页怎么查需求进展和上线时间？", "目标发布日期"),
         ("desk_assistant", "首页怎么写 PRD？", "新建 PRD"),
+        ("navigation", "首页有哪些常用操作？", "查版本状态"),
+        ("home_files", "从首页写用例可以上传 PRD 吗？", "确认资料并分析"),
+        ("desk_assistant", "怎么从首页选用户需求写 PRD？", "创建并编辑"),
+        ("desk_assistant", "首页查版本状态只看近一周吗？", "不限近一周"),
+        ("product", "没有产品角色怎么在首页查产品知识？", "同时授权给 AI 和产品助手"),
+        ("product", "产品知识问答一直转圈，怎么查看进度？", "展开或收起"),
+        ("product", "产品问答怎么查看本地原文和语雀参考？", "本地知识快照"),
         ("story_desk", "需求全景能用禅道编号查吗？", "本地编号"),
         ("story_desk", "传统工作台哪些功能是演示？", "查看流程演示"),
         ("story_desk", "产品 Agent 和测试工作台在哪里看真实需求？", "研发需求与验收"),
@@ -329,8 +336,9 @@ def test_chapter_questions(client):
         ("image_storage", "对象存储不可用时，图片会改存数据库吗？", "不会自动改存数据库"),
         ("matrix", "范围审核里的矩阵和已完成任务有什么区别？", "正式用例"),
     ]:
-        entry = next(q for q in guide.BY_ID[key]["questions"] if q["text"] == prompt)
-        assert expected in " ".join(entry["answer"])
+        entry = next((q for q in guide.BY_ID[key]["questions"] if q["text"] == prompt), None)
+        assert entry is not None, f"{key} 章节缺少常见问题「{prompt}」"
+        assert expected in " ".join(entry["answer"]), (key, prompt, expected)
 
 
 def test_image_storage_guide():
@@ -1018,6 +1026,13 @@ def test_guide_current_paths_and_discovery():
     ("如何检查用例步骤完整性？", "case_steps", "关联已有"),
     ("如何用客户模板导出 Excel？", "client_excel", "预览导出"),
     ("产品知识问答怎么用？", "product", "高级筛选"),
+    ("没有产品角色怎么在首页查产品知识？", "product", "标准产品"),
+    ("产品知识问答一直转圈，怎么查看进度？", "product", "展开或收起"),
+    ("产品问答怎么查看本地原文和语雀参考？", "product", "本地知识快照"),
+    ("从首页写用例可以上传 PRD 吗？", "home_files", "确认资料并分析"),
+    ("怎么从首页选用户需求写 PRD？", "desk_assistant", "创建并编辑"),
+    ("首页查版本状态只看近一周吗？", "desk_assistant", "已关闭项目"),
+    ("首页有哪些常用操作？", "navigation", "写用例"),
     ("怎么授权产品助手？", "doc_access", "同步记录"),
     ("手册直答是什么意思？", "guide", "模型解答"),
     ("需求池有什么用？", "pool", "用例库"),

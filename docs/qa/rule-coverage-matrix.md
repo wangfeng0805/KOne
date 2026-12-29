@@ -36,6 +36,8 @@
 | `R-WS-27` 本地记忆与隔离 | — | `assist-memory.cjs` | `KONE-REG-153` | 核对共享浏览器换号、禁止本地存储及过期数据清理 |
 | `R-WS-28` 本地需求全景 | `test_story_desk.py`, `test_operation_guide.py` | `story-desk.cjs`, `p0-workbench.cjs` | `KONE-REG-168`, `KONE-REG-169` | 真实需求优先，显式切换流程演示。同号禅道、同名跨团队和访问权变更分别核对 |
 | `R-WS-29` 岗位视角与原单 | `test_story_desk.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-170` | 切换七个岗位视角，核对原单、发布范围和授权 |
+| `R-WS-31` 首页写用例 | `test_home_prd_job.py`, `test_home_documents.py`, `test_operation_guide.py` | `home-prd-upload.cjs`, `workspace-assistant.cjs` | `KONE-REG-219` | 验证禅道分流、单份 PRD 提交和任务确认，真实禅道权限另验 |
+| `R-WS-32` 首页写 PRD 与查版本状态 | `test_home_requests.py`, `test_workspace_assistant.py`, `test_operation_guide.py` | `product-flows.cjs`, `workspace-assistant.cjs` | `KONE-REG-220` | 核对可见项目、选材、取消、空白创建、跨周版本和评估跳转 |
 
 ## 02 · 用例资产管理、检索与交付（`R-CASE-*`）
 
@@ -134,6 +136,9 @@
 | `R-EK-26` 评审发布授权 | `test_prd_publication.py`, `test_operation_guide.py` | `prd-editor.cjs`, `delivery-review-http.cjs` | `KONE-REG-162`, `KONE-REG-165`, `KONE-REG-166` | 新来源不自动授权产品助手，已有授权不扩大，管理员只能恢复已评审内容，废弃后不再引用 |
 | `R-EK-27` 原归档停用 | `test_prd_archive_retirement.py`, `test_operation_guide.py` | `archive-knowledge.cjs` | `KONE-REG-167` | 隔离同模块或共享来源的其他文档，停用原归档后只供回查，不得重新启用或覆盖 |
 | `R-EK-28` 预检与现行规则来源 | `test_prd_precheck.py`, `test_prd_precheck_engine.py`, `test_operation_guide.py` | `prd-editor.cjs`, `delivery-review-http.cjs` | `KONE-REG-181`, `KONE-REG-182`, `KONE-REG-183`, `KONE-REG-184` | 核实单篇保存、同篇生效版、角色授权、范围隔离与多产品缺少依据时的提示 |
+| `R-EK-32` 标准产品学习 | `test_product_stream.py`, `test_product_citations.py`, `test_operation_guide.py` | `product-flows.cjs` | `KONE-REG-216` | 复核岗位、资料授权、标准产品、项目和对话边界 |
+| `R-EK-33` 问答处理过程 | `test_product_stream.py`, `test_ai_activity.py` | `product-flows.cjs` | `KONE-REG-217` | 本地模拟慢响应，部署后复核代理不缓冲事件 |
+| `R-EK-34` 本地引用与外部参考 | `test_product_citations.py`, `test_operation_guide.py` | `product-flows.cjs` | `KONE-REG-218` | 本地原件、快照、撤权与换版，真实外部站点访问另验 |
 
 ## 06 · 模型治理、执行追踪与运维反馈（`R-GOV-*`）
 

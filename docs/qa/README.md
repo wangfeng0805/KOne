@@ -27,6 +27,18 @@ CHROMIUM_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrom
 node backend/tests/p0-workbench.cjs
 ```
 
+## 首页常用操作与产品知识问答
+
+`KONE-REG-216` 至 `KONE-REG-220` 使用隔离库、不同岗位的账号、模拟禅道和私有对象存储。为无客户项目的标准产品资料同时授权 AI 和产品助手，保留仅一项授权、未分类、定制和已撤权样本作对照。延迟模型响应，核对回答前的步骤、引用本地原文与来源，检查写用例和写 PRD 的确认点、项目隔离和跨周版本。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_product_stream.py tests/test_product_citations.py tests/test_home_prd_job.py tests/test_home_requests.py tests/test_operation_guide.py tests/test_guide_updates.py)
+node backend/tests/home-prd-upload.cjs
+node backend/tests/product-flows.cjs
+node backend/tests/workspace-assistant.cjs
+node backend/tests/operation-guide.cjs
+```
+
 ## 首页多任务与调度
 
 `KONE-REG-211` 至 `KONE-REG-214` 核对空白助手复用、并发回复归属、自己测试后台读取和失败重试、委派分配、排队优先级与本人进度。用隔离测试库、两个账号和模拟禅道、模型响应，保留一项慢请求观察其他任务。区分工作概览「刷新」与重新加载网页，临时提问依赖当前连接。用例详情见[回归库](regression-cases.md)。
