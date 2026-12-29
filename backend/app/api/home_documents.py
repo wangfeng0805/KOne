@@ -1,4 +1,4 @@
-"""Read-only document analysis for the AI Native homepage."""
+"""工作台文件预览与独立的 PRD 测试任务入口。"""
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
@@ -6,9 +6,11 @@ from sqlalchemy.orm import Session
 
 from ..ai_platform import registry
 from ..db import get_db
-from ..models import User
+from ..models import Library, User
 from ..services import home_documents as documents
-from ..services.auth import current_user
+from ..services import external_docs, jobs, object_storage
+from ..services.audit import record
+from ..services.auth import current_user, require_qa
 
 router = APIRouter(prefix="/api/home/documents", tags=["home"])
 
@@ -32,3 +34,28 @@ def analyze(response: Response, file: UploadFile = File(...),
         key = "product.answer" if "product" in enabled else "kasiqa.analyze"
         documents.enrich(result, lines, question, confirmed, actor, key)
     return result
+
+
+@router.post("/test-job", status_code=201)
+def create_prd_job(response: Response, file: UploadFile = File(...),
+                   library_id: int = Form(1, ge=1, lt=2**31),
+                   db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    """仅建立本人待确认任务。点击确认后才由通用调度器发起分析。"""
+    response.headers["Cache-Control"] = "private, no-store"
+    if not db.get(Library, library_id):
+        raise HTTPException(404, "用例库不存在")
+    name, data, text = documents.read_document(file)
+    if len(name) > 250 or any(ord(ch) < 32 for ch in name):
+        raise HTTPException(422, "请缩短文件名或移除特殊字符")
+    attachment = external_docs.save_source(
+        db, user.username, source_type="upload", title=name, filename=name, url="", kind="prd",
+        data=data, text=text, mime=object_storage.file_mime(name),
+    )
+    job = jobs.create(db, user.username, f"PRD · {name}", "tasks", [attachment.id])
+    job.state["library_id"] = library_id
+    card = dict(type="local_prd", filename=name, characters=len(text), preview=text[:500],
+                library_id=library_id, attachment_ids=[attachment.id], _phase="confirm")
+    jobs.append(job, "已读取上传的 PRD，请核对分析资料。", [card])
+    record(db, user.username, "上传 PRD 编写用例", job.id)
+    db.commit()
+    return dict(job_id=job.id, status=job.status)

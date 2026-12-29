@@ -14,7 +14,8 @@ from . import doc_parser, llm, uploads
 from .smart_import import identify_header, module_label
 
 
-def extract(file):
+def read_document(file):
+    """只解析一次。普通预览丢弃原件，用户主动发起测试时才保留文件。"""
     name = Path((file.filename or "").replace("\\", "/")).name
     suffix = Path(name).suffix.lower()
     if suffix not in {".pdf", ".docx", ".txt", ".md"}:
@@ -22,7 +23,6 @@ def extract(file):
     if file.size is not None and file.size > 10 * 1024**2:
         raise HTTPException(413, "单份文档不能超过 10 MB")
     data = uploads.read_upload(file)
-    warnings = []
     try:
         if suffix in {".md", ".txt"}:
             try:
@@ -53,8 +53,13 @@ def extract(file):
         raise HTTPException(422, "没有读取到文字，请将扫描件转换为可复制文字的文档。")
     if len(text) > 60000:
         raise HTTPException(422, "文档正文超过 6 万字，请拆分后重新上传。")
+    return name, data, text
+
+
+def extract(file):
+    name, _, text = read_document(file)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    return name, lines, warnings
+    return name, lines, []
 
 
 _FIELDS = ("title", "steps", "expected", "precondition", "module", "priority")

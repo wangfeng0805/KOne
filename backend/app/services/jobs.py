@@ -166,7 +166,8 @@ STORY_REQUIRED = "请先读取禅道研发需求（Story）编号或链接，再
 
 
 def require_source(job):
-    if not (card_of(job, "zentao_story") or job.state.get("bug_id") or job.state.get("delivery_review")):
+    if not (card_of(job, "zentao_story") or card_of(job, "local_prd")
+            or job.state.get("bug_id") or job.state.get("delivery_review")):
         raise HTTPException(422, STORY_REQUIRED)
 
 
@@ -242,10 +243,22 @@ def prepare(db, owner, body, *, automatic=False):
             story["_phase"] = "done"
             if not story["taskSources"]:
                 story["_taskChecked"] = []
-        bug_id = bugs.source_bug(db,owner,state["attachment_ids"],library_id=body.library_id or 1,project=project)
-        if not story and not bug_id:
-            raise HTTPException(422, STORY_REQUIRED)
-        message = _story_prompt(story, body.message) if story else body.message or job.title
+        local = card_of(job, "local_prd")
+        if local:
+            # 只信任上传时写入的资料确认卡。普通聊天携带附件或伪造卡片不能创建任务。
+            if body.library_id != state["library_id"] or body.attachment_ids != state["attachment_ids"]:
+                raise HTTPException(409, "本次上传的 PRD 与用例库已固定，请重新打开任务核对资料")
+            verify_files(db, owner, state["attachment_ids"])
+            local["_phase"] = "done"
+            bug_id = None
+            message = "请基于上传的 PRD 分析测试需求，先确认归属、版本和测试范围。"
+            if body.message:
+                message += "\n补充要求：" + body.message
+        else:
+            bug_id = bugs.source_bug(db,owner,state["attachment_ids"],library_id=body.library_id or 1,project=project)
+            if not story and not bug_id:
+                raise HTTPException(422, STORY_REQUIRED)
+            message = _story_prompt(story, body.message) if story else body.message or job.title
         state.update(message=message, library_id=body.library_id or 1,
                      module_id=body.module_id, project=project, bug_id=bug_id)
         if body.design_sources is not None:
