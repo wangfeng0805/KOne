@@ -1,5 +1,5 @@
 /* 安全 Markdown 富文本与本地归档图片渲染器（严格转义 HTML，零 XSS 风险） */
-window.renderArchiveMarkdown = function renderArchiveMarkdown(raw, docId, token, libraryId = 1) {
+window.renderArchiveMarkdown = function renderArchiveMarkdown(raw, docId, canDownload = false) {
   const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const text = String(raw || '').replace(/\r\n?/g, '\n');
   const codeBlocks = [];
@@ -14,15 +14,15 @@ window.renderArchiveMarkdown = function renderArchiveMarkdown(raw, docId, token,
     // Images: ![alt](src)
     out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (_, alt, src) => {
       const cleanSrc = src.replace(/&amp;/g, '&');
-      let href = '';
-      if (/^https?:\/\//i.test(cleanSrc)) {
-        href = cleanSrc;
-      } else if (docId) {
-        href = `/api/enterprise/archive/${docId}/asset?ref=${encodeURIComponent(cleanSrc)}&library_id=${encodeURIComponent(libraryId)}&token=${encodeURIComponent(token || '')}`;
-      }
-      if (!href) return `<span class="ek-muted">[图片: ${alt || src}]</span>`;
       const cap = alt ? `<figcaption>${alt}</figcaption>` : '';
-      return `<figure class="ak-img-fig"><a href="${esc(href)}" target="_blank" rel="noreferrer"><img src="${esc(href)}" alt="${alt || '文档内嵌图片'}" loading="lazy"/></a>${cap}</figure>`;
+      if (/^https?:\/\//i.test(cleanSrc)) {
+        return `<figure class="ak-img-fig"><a href="${esc(cleanSrc)}" target="_blank" rel="noreferrer"><img src="${esc(cleanSrc)}" alt="${alt || '文档内嵌图片'}" loading="lazy" referrerpolicy="no-referrer"/></a>${cap}</figure>`;
+      } else if (docId && !canDownload) {
+        return '<span class="ek-muted">原图需「下载原件」权限</span>';
+      } else if (docId) {
+        return `<figure class="ak-img-fig"><a target="_blank" rel="noreferrer"><img data-archive-ref="${esc(cleanSrc)}" alt="${alt || '文档内嵌图片'}"/></a>${cap}</figure>`;
+      }
+      return `<span class="ek-muted">[图片: ${alt || src}]</span>`;
     });
     // Links: [text](https://...)
     out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label, url) =>
@@ -93,7 +93,6 @@ window.ArchiveKnowledge = {
     api: { type: Function, required: true },
     libraryId: { type: Number, default: 1 },
     canManage: { type: Boolean, default: false },
-    token: { type: String, default: '' },
     product: { type: String, default: '' },
     moduleName: { type: String, default: '' },
     query: { type: String, default: '' },
@@ -104,6 +103,7 @@ window.ArchiveKnowledge = {
     const { ref, reactive, computed, watch, onMounted } = Vue;
     const { ElMessage, ElMessageBox } = ElementPlus;
     const base = '/api/enterprise/archive';
+    const canDownload = Vue.inject('canDownloadOriginal', ref(false));
 
     const statusMeta = {
       unverified: { label: '待核验', tag: 'info' },
@@ -290,8 +290,44 @@ window.ArchiveKnowledge = {
     );
     const renderedDetailBody = computed(() => {
       if (!detail.value) return '';
-      return window.renderArchiveMarkdown(detail.value.body_text || '', detail.value.id, props.token, props.libraryId);
+      return window.renderArchiveMarkdown(detail.value.body_text || '', detail.value.id, canDownload.value);
     });
+    // Only fetch local references through the authenticated API. Never put the login token in a URL.
+    const previewBody = ref(null);
+    watch([previewBody, renderedDetailBody, detailOpen, canDownload, () => detail.value?.id, () => props.libraryId],
+      ([root, , open, granted, id, library], _, cleanup) => {
+        if (!root || !open || !granted || !id) return;
+        const controller = new AbortController();
+        const objects = [];
+        const observer = new IntersectionObserver(entries => {
+          for (const {target, isIntersecting} of entries) {
+            if (!isIntersecting) continue;
+            observer.unobserve(target);
+            showImage(target);
+          }
+        }, {rootMargin:'200px'});
+        async function showImage(img) {
+          try {
+            const params = new URLSearchParams({ref:img.dataset.archiveRef, library_id:library});
+            const response = await props.api(`${base}/${id}/asset?${params}`,
+              {quiet:true, signal:controller.signal, cache:'no-store'});
+            const blob = await response.blob();
+            if (controller.signal.aborted) return;
+            if (!/^image\/(jpeg|png|webp|bmp|gif)$/i.test(blob.type)) throw new Error();
+            const url = URL.createObjectURL(blob);
+            objects.push(url);
+            img.src = img.parentElement.href = url;
+          } catch {
+            if (!controller.signal.aborted) img.alt = '原图未授权或暂不可用';
+          }
+        }
+        root.querySelectorAll('img[data-archive-ref]').forEach(img => observer.observe(img));
+        cleanup(() => {
+          controller.abort();
+          observer.disconnect();
+          objects.forEach(url => URL.revokeObjectURL(url));
+        });
+      }, {flush:'post'});
 
     // Quick promote dialog (admin only)
     const promoteOpen = ref(false);
@@ -912,7 +948,7 @@ window.ArchiveKnowledge = {
       statusMeta, sourceLabels, sortOptions, stats, viewCounts, docModules, filters, productGroups, moduleOptions, onProductFilterChange, items, total, page, size, loading, error,
       showFilters, activeFilterCount,
       selectedDocs, selectedIds, isSelected, toggleSelect, clearSelected,
-      detailOpen, detailLoading, detail, bodyViewMode, existingLocalImageCount, renderedDetailBody, savingStatus, statusForm, statusModuleOptions, onStatusProductChange, jumpScope,
+      canDownload, previewBody, detailOpen, detailLoading, detail, bodyViewMode, existingLocalImageCount, renderedDetailBody, savingStatus, statusForm, statusModuleOptions, onStatusProductChange, jumpScope,
       bindFeatOpen, bindFeatDoc, featureChoices, chosenFeatureId, bindingFeat, openBindFeature, submitBindFeature,
       promoteOpen, promoting, promoteTarget, promoteForm,
       createOpen, createTab, creating, linkForm, linkResults, linkModuleOptions, onLinkProductChange, uploadFileObj, onPickUploadFile, createForm,
@@ -1063,12 +1099,12 @@ window.ArchiveKnowledge = {
           </div>
           <div class="ak-card-ops">
             <el-button link size="small" type="primary" @click="openDetail(doc)">{{doc.status==='unverified'?'去核验':'查看全文'}}</el-button>
-            <el-button v-if="doc.retired_by_prd" link size="small" @click="$emit('edit-prd',doc)">编辑为 PRD</el-button>
+            <el-button v-if="doc.retired_by_prd" :disabled="!canDownload" link size="small" @click="$emit('edit-prd',doc)">编辑为 PRD</el-button>
             <el-dropdown v-else trigger="click">
               <el-button link size="small">更多</el-button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item @click="$emit('edit-prd',doc)" title="打开可编辑的 PRD 副本，保留归档原文">编辑为 PRD</el-dropdown-item>
+                  <el-dropdown-item :disabled="!canDownload" @click="$emit('edit-prd',doc)" title="打开可编辑的 PRD 副本，保留归档原文。需要下载原件权限。">编辑为 PRD</el-dropdown-item>
                   <el-dropdown-item v-if="doc.status!=='verified'" @click="quickMark(doc, 'verified')">标为现行</el-dropdown-item>
                   <el-dropdown-item @click="quickMark(doc, 'partial_deprecated')">部分废弃批注</el-dropdown-item>
                   <el-dropdown-item v-if="doc.status!=='deprecated'" @click="quickMark(doc, 'deprecated')">标为已废弃</el-dropdown-item>
@@ -1156,23 +1192,24 @@ window.ArchiveKnowledge = {
             <section class="ak-detail-body">
               <div class="fw-editor-bar">
                 <h3>文档正文（{{ detail.char_count }} 字）</h3>
-                <visual-reading v-if="!detail.retired_by_prd" :api="api" :library="libraryId" :archive="detail.id" @reviewed="openDetail(detail)"></visual-reading>
-                <el-button size="small" type="primary" plain title="打开可编辑的 PRD 副本，保留归档原文"
-                  @click="detailOpen=false; $emit('edit-prd',detail)">编辑为 PRD</el-button>
+                <visual-reading v-if="!detail.retired_by_prd" :disabled="!canDownload" :api="api" :library="libraryId" :archive="detail.id" @reviewed="openDetail(detail)"></visual-reading>
+                <el-button size="small" type="primary" plain title="打开可编辑的 PRD 副本，保留归档原文。需要下载原件权限。"
+                  :disabled="!canDownload" @click="detailOpen=false; $emit('edit-prd',detail)">编辑为 PRD</el-button>
                 <el-radio-group v-model="bodyViewMode" size="small">
                   <el-radio-button value="rich">图文预览</el-radio-button>
                   <el-radio-button value="raw">Markdown 原文</el-radio-button>
                 </el-radio-group>
               </div>
               <div v-if="existingLocalImageCount" class="ak-img-bar">
-                <span>本文含 <b>{{ existingLocalImageCount }}</b> 张本地内嵌图片（流程图 / 原型图），图文预览已就地渲染。</span>
-                <span v-if="!detail.retired_by_prd">视觉解析图片与流程图请打开「图文与影响」，核对后确认。</span>
+                <span>本文含 <b>{{ existingLocalImageCount }}</b> 张本地内嵌图片（流程图 / 原型图）。</span>
+                <span v-if="!canDownload">查看原图需要管理员授予「下载原件」权限。</span>
+                <span v-else-if="!detail.retired_by_prd">视觉解析图片与流程图请打开「图文与影响」，核对后确认。</span>
               </div>
               <details v-if="detail.image_notes" open class="ak-img-notes">
                 <summary><strong>图片与流程图解析补充</strong><template v-if="!detail.retired_by_prd">（人工喂 AI、AI 合成现行 PRD 及进入 AI 知识库时自动附带）</template></summary>
                 <pre>{{ detail.image_notes }}</pre>
               </details>
-              <div v-if="bodyViewMode==='rich'" class="ak-md-view" v-html="renderedDetailBody"></div>
+              <div v-if="bodyViewMode==='rich'" ref="previewBody" class="ak-md-view" v-html="renderedDetailBody"></div>
               <pre v-else>{{ detail.body_text }}</pre>
             </section>
           </template>

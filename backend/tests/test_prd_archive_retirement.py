@@ -26,6 +26,9 @@ def db(monkeypatch):
     with Session(engine, autoflush=False, expire_on_commit=False) as session:
         session.add_all([Library(id=1, name="甲"), Library(id=2, name="乙"),
                          User(username=ACTOR, password_hash="unused")])
+        session.flush()
+        from app.models import Profile
+        session.add(Profile(user_id=session.query(User).filter_by(username=ACTOR).one().id, jobs=['QA', 'PM']))
         session.commit()
         yield session
     engine.dispose()

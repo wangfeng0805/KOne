@@ -12,7 +12,7 @@ from app.models import GenerationJob, TraceEvent, User
 from app.services import yuque_agent
 from app.services.auth import create_token
 from app.services.zentao import ZentaoClient, ZentaoError
-from test_core import client
+from test_core import add_tester, client
 from test_delegate import assign, detail, queue
 from test_fair_dispatch import limits
 
@@ -189,14 +189,14 @@ def test_read_restart_does_not_run_stale_callback(client, queue):
 def test_revalidate_account_before_reading_and_restrict_retry(client, queue, monkeypatch):
     with SessionLocal() as db:
         user = User(username="self_" + uuid4().hex[:12], password_hash="unused")
-        db.add(user)
+        add_tester(db, user)
         db.commit()
         auth = {"Authorization": "Bearer " + create_token(user)}
     key = uuid4().hex
     jid = submit(client, request_id=key, headers=auth)
     assert client.get("/api/jobs/" + jid).status_code == 404
     with SessionLocal() as db:
-        db.add(Profile(user_id=user.id, jobs=["PM"]))
+        db.merge(Profile(user_id=user.id, jobs=["PM"]))
         db.commit()
     reads = []
     monkeypatch.setattr(ZentaoClient, "get_story", lambda *args: reads.append(1))

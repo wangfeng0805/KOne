@@ -203,6 +203,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.rdr-automation { margin: 0 0 14px; }
 .rd-drawer .rdr-panel { margin-top: 14px; }
 .rdr-panel .rd-bar { gap: 5px 10px; }
 .rdr-panel p, .rdr-job p { margin: 5px 0; white-space: pre-line; }

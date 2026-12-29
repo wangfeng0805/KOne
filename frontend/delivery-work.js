@@ -1,7 +1,7 @@
 // The hub owns project state. Dialog drafts remain local until the action succeeds.
 window.DeliveryWork = {
   name: 'DeliveryWork',
-  components: {PrdPrecheck:window.PrdPrecheck,DeliveryRevisionPicker:window.DeliveryRevisionPicker,DeliveryReviewMaterials:window.DeliveryReviewMaterials,DeliveryDelegate:window.DeliveryDelegate},
+  components: {DeliveryAutomation:window.DeliveryAutomation,PrdPrecheck:window.PrdPrecheck,DeliveryRevisionPicker:window.DeliveryRevisionPicker,DeliveryReviewMaterials:window.DeliveryReviewMaterials,DeliveryDelegate:window.DeliveryDelegate},
   props: ['d','act','open','go','page','busy','focusId'],
   setup(p) {
     const { computed, ref, reactive, watch } = Vue
@@ -194,6 +194,11 @@ window.DeliveryWork = {
       task_edit:'调整任务', task_log:'登记工时', task_confirm:'确认设计', task_return:'退回开发'
     }
     const op = ref(''), visible = ref(false), form = ref({}), record = ref({})
+    const desk = Vue.inject('storyDesk', null)
+    const openProof = id => desk.show({project_id:project.value.id,id,kind:'stories'},'criteria')
+    const assessment = computed(()=>p.d.patrol?.projects.find(t=>t.id===project.value.id)?.versions.find(v=>v.id===record.value.id))
+    const coverage = computed(()=>assessment.value?.evidence)
+    const releaseChanged = computed(()=>op.value==='version_release' && form.value.evidence_token!==assessment.value?.evidence_token)
     const submitting = ref(false), error = ref('')
     const original = ref('')
     const linkFromStory = computed(() => !!record.value.request_id)
@@ -270,7 +275,8 @@ window.DeliveryWork = {
         case 'task_log': fields = {hours:'',remaining:row.remaining,note:''}; break
         case 'task_finish': fields = {result:''}; if (row.type === '测试') fields.plan_id = get(row.story_id).plan_id || row.tracking_plan_id || 0; break
         case 'task_return': fields = {task_id:0,note:''}; break
-        case 'ticket_resolve': case 'iteration_finish': case 'version_release': fields = {note:''}; break
+        case 'ticket_resolve': case 'iteration_finish': fields = {note:''}; break
+        case 'version_release': fields = {note:'',confirm_release:false,exception_reason:'',evidence_token:assessment.value?.evidence_token}; break
       }
       // A subsequent text-only submission or draft is visible to all team members.
       if (row.review_round_id && ['story_edit','story_submit'].includes(action)) {
@@ -303,7 +309,9 @@ window.DeliveryWork = {
     })
     const blocked = computed(() => {
       const f = form.value
-      return submitting.value || p.busy || stale.value || ('reporter' in f && !f.reporter)
+      return submitting.value || p.busy || stale.value || releaseChanged.value
+        || (op.value==='version_release' && (!f.confirm_release || !coverage.value ||
+          ((coverage.value.missing||coverage.value.stale) && f.exception_reason.length<5))) || ('reporter' in f && !f.reporter)
         || (op.value === 'story_submit' && (!reviewPayload.value || decision.value?.request!==reviewPayload.value))
         || (record.value.review_round_id && !reviewAccess.value && (op.value==='story_design' || (review.value && f.passed)))
         || ('assignee' in f && !f.assignee) || (op.value === 'story_plan' && !openIterations.value.length)
@@ -357,7 +365,7 @@ window.DeliveryWork = {
       reset(p.focusId || 0)
       visible.value = false
     }, {immediate:true})
-    return {api, canPrecheck, reviewPayload, decision, precheckKey,
+    return {api, desk, openProof, coverage, assessment, releaseChanged, canPrecheck, reviewPayload, decision, precheckKey,
       project, reviewed, picked, pendingRevision, reviewAccess, teamPage, releaseGroups, versionTitle, roles, can, owner, members, shared, name, get, children, scheduled, iterations, tasks, bugs, logs, reviewable, overdue,
       unresolved, done, accepted, complete, completedStories, openIterations, openVersions, pending,
       reporters, isTicket, isClosed, fmt, tone, nav, tabs, reset, stages, rows, totals, storyTypes,
@@ -411,6 +419,10 @@ window.DeliveryWork = {
           </template>
         </div>
         <p v-if="v.goal">{{ v.goal }}</p>
+        <p v-if="v.release_evidence">发布时有效依据 {{v.release_evidence.verified}} / {{v.release_evidence.total}}
+          · 缺失 {{v.release_evidence.missing}} · 失效 {{v.release_evidence.stale}} · 发版人 {{name(v.done_by)}}
+          <span v-if="v.exception_reason"> · 例外理由 {{v.exception_reason}}（SR #{{v.release_gaps.join('、#')}}）</span>
+        </p>
         <div v-for="i in iterations(v.id)" :key="i.id" class="rdw-sprint" :class="{ 'rdw-target': nav.focus===i.id }">
           <div>
             <div class="rd-bar">
@@ -462,6 +474,8 @@ window.DeliveryWork = {
           <button v-else class="rd-btn" @click="go('研发需求')">查看研发需求</button>
         </template>
       </div>
+      <delivery-automation v-if="page==='研发需求' && d.can_qa && d.qa_automation" :key="project.id"
+        :settings="d.qa_automation" :project="project" @saved="d.qa_automation=$event" @open="open"/>
       <div class="rd-bar rdw-filters">
         <input type="search" v-model="nav.text" :placeholder="page==='需求与工单'?'编号、标题、客户、成员或描述':'搜索编号、标题或负责人'" aria-label="搜索编号、标题或负责人">
         <select v-model="nav.stage" aria-label="状态筛选"><option value="">全部状态</option><option v-for="s in stages" :key="s">{{ s }}</option></select>
@@ -551,7 +565,7 @@ window.DeliveryWork = {
       </div>
 
       <div class="rd-scroll" v-else-if="page==='研发需求'">
-        <p v-if="rows.some(reviewed)" class="rd-context">委派小卡将按当前模型设置分析评审资料和设计快照中的文字。再次点击可打开原任务，生成的用例需人工采纳才入库。</p>
+        <p v-if="rows.some(reviewed)" class="rd-context">手动委派将按当前模型模式分析本轮评审资料和快照文字。依据明确时小卡会生成草稿并自检，疑点进入待办。再次点击可打开原任务，人工采纳后才入库。</p>
         <table class="rd-table"><thead><tr><th>研发需求 / 来源</th><th>当前阶段</th><th>模块 / 优先级</th><th>迭代 / 版本</th><th>任务 / Bug</th><th>操作</th></tr></thead>
           <tbody><tr v-for="s in rows" :key="s.id">
             <td class="rdw-subject">
@@ -571,6 +585,7 @@ window.DeliveryWork = {
               <span v-else class="rd-muted">未排期</span>
             </td>
             <td>
+              <button v-if="desk?.enabled" class="rd-link" @click="openProof(s.id)">验收依据</button>
               <button v-if="tasks(s.id).length" class="rd-link" @click="go('任务与测试',s.id)">{{ complete(tasks(s.id)) }} / {{ tasks(s.id).length }} 已完成</button>
               <span v-else class="rd-muted">暂无任务</span>
               <small v-if="bugs(s.id).length" :class="{'rdw-high':unresolved(s.id).length}">{{ bugs(s.id).length }} 个 Bug · {{ unresolved(s.id).length }} 个迭代 Bug 未关闭</small>
@@ -625,6 +640,7 @@ window.DeliveryWork = {
               <td><div class="rdw-actions">
                 <template v-if="canWork(t)">
                   <button class="rd-btn small primary" @click="begin('task_log',t)">登记工时</button>
+                  <button v-if="desk?.enabled&&t.type==='测试'" class="rd-link" @click="openProof(t.story_id)">验收依据</button>
                   <button v-if="t.status==='进行中'" class="rd-btn small" @click="begin('task_finish',t)"
                     :disabled="t.type==='测试' && !!unresolved(t.story_id).length">{{ finishTitle(t) }}</button>
                   <button v-if="t.type==='产品验收'" class="rd-btn small danger" @click="begin('task_return',t)">退回开发</button>
@@ -816,7 +832,17 @@ window.DeliveryWork = {
         </template>
         <label class="rd-wide" v-if="op==='iteration_finish'">迭代复盘<textarea v-model.trim="form.note" required maxlength="4000" rows="4" placeholder="记录达成情况、遗留问题及行动项"></textarea></label>
         <template v-if="op==='version_release'">
-          <div class="rd-wide">确认发布将更新此版本及关联需求的发布状态，记录分支 <code>release/{{ record.title }}</code>。</div>
+          <div class="rd-wide">仅登记版本及关联需求的发布状态，记录分支 <code>release/{{ record.title }}</code>，不执行部署。</div>
+          <div class="rd-wide rdw-notice" v-if="coverage">
+            <b>发布风险 · {{assessment.level}}</b>　验收依据 {{coverage.verified}} / {{coverage.total}}（含人工 {{coverage.manual}}）
+            · 缺失 {{coverage.missing}} · 失效 {{coverage.stale}}
+            <p v-for="issue in assessment.issues" :key="issue.code">{{issue.title}} · #{{issue.ids.join('、#')}}</p>
+          </div>
+          <div v-if="releaseChanged||!coverage" class="rd-wide rdw-high">评估结果已变化或暂不可用，请关闭窗口并刷新后核对。</div>
+          <label v-if="coverage&&(coverage.missing||coverage.stale)" class="rd-wide">例外理由
+            <textarea v-model.trim="form.exception_reason" rows="2" minlength="5" maxlength="500" required placeholder="先请测试补证。确需例外时说明风险与补救安排，团队可见，至少 5 字。"></textarea>
+          </label>
+          <label class="rd-wide rdw-check"><input v-model="form.confirm_release" required type="checkbox">我已核对本次范围和风险，确认登记发布</label>
           <label class="rd-wide">发布说明<textarea v-model.trim="form.note" required maxlength="4000" rows="4"></textarea></label>
         </template>
 

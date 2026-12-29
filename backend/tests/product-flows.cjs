@@ -122,13 +122,17 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[s])
     await page.setViewportSize({width:390,height:844})
     assert.ok(await hub.evaluate(e=>e.scrollWidth<=e.clientWidth+1))
     await shot('small')
-    // 非产品岗位使用真实学习接口，只能读取已授权的标准资料。
+    // 非产品岗位使用真实学习接口，只能读取已公开的标准资料。
     const headers={Authorization:'Bearer '+token}
     const ingest=await page.request.post(origin+'/api/enterprise/read-yuque',{headers,data:{
       urls:['https://xxx.feishu.cn/docx/DocToken123S'],team_confirmed:true,
       allow_ai:true,allow_product:true,product:'会员卡',folder:'产品规则'}})
     assert.ok(ingest.ok(),await ingest.text())
-    assert.ok((await ingest.json()).items[0].id)
+    const doc=(await ingest.json()).items[0]
+    const release=await page.request.put(origin+'/api/enterprise/access/document',{headers,data:{
+      library_id:1,source_id:doc.id,revision:doc.revision,expected:0,level:'public',
+      allow_cloud:false,allow_original:true,summary:''}})
+    assert.ok(release.ok(),await release.text())
     await page.setViewportSize({width:1366,height:900})
     await page.reload()
     const composer=page.locator('.hc-composer textarea')

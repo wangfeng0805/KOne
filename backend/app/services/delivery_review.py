@@ -68,10 +68,12 @@ def _products(project: dict) -> set[str]:
     return {canonical_product(name) for name in project['products']}
 
 
-def _features(db: Session, user: User, project: dict | None = None, library_id: int = 0) -> Query[FeatureSpec] | None:
+def _features(db: Session, user: User, project: dict | None = None, library_id: int = 0,
+              *, for_model: bool = False) -> Query[FeatureSpec] | None:
     """Mirror the PRD reader: admin/QA or a PM's own default-library file only."""
     jobs = roles(db, user)
-    query = db.query(FeatureSpec)
+    from .knowledge_acl import raw_filter
+    query = db.query(FeatureSpec).filter(raw_filter(FeatureSpec, user, for_model=for_model))
     if user.role != 'admin' and 'QA' not in jobs:
         if 'PM' not in jobs or library_id not in (0, 1):
             return None
@@ -376,7 +378,7 @@ def submission_materials(c: ProjectRequest, *, lock: bool) -> tuple[int, str, li
         raise HTTPException(422, '请选择已保存的 PRD 正文版本并核对更新时间') from None
     lid = c.num('library_id', c.p['library_id'] or 1)
     check(lid and (not c.p['library_id'] or lid == c.p['library_id']), '请选择当前项目的资料库')
-    query = _features(c.db, c.user, c.p, lid)
+    query = _features(c.db, c.user, c.p, lid, for_model=not lock)
     require_access(query is not None)
     ids = {ref.feature_id for ref in refs}
     check(len(ids) == len(refs), '同一篇 PRD 只能选择一个版本')

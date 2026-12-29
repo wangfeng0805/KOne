@@ -19,8 +19,10 @@ def _grant(job, name):
     return not job.state.get("delivery_review") and matrix.source_allowed(job, name)
 
 
-def _scope(job):
-    return enterprise._scope(job.state["library_id"], **matrix.context(job.state), for_model=True)
+def _scope(db, job):
+    from . import knowledge_acl as acl
+    scope = enterprise._scope(job.state["library_id"], **matrix.context(job.state), for_model=True)
+    return [*scope, acl.source_filter(acl.reader(db, job.owner))]
 
 
 def _documents(db, job):
@@ -30,7 +32,7 @@ def _documents(db, job):
     features = db.query(FeatureSpec.id).filter(FeatureSpec.library_id == lid, released_feature(db))
     archives = db.query(ArchiveDocument.id).filter_by(library_id=lid, status="verified").filter(
         ArchiveDocument.promoted_source_id == Source.id)
-    return db.query(Source).filter(*_scope(job), or_(features.exists(), archives.exists())).populate_existing()
+    return db.query(Source).filter(*_scope(db, job), or_(features.exists(), archives.exists())).populate_existing()
 
 
 def _publication(db, job, source_id):
@@ -68,7 +70,7 @@ def check(db, job, proof):
         if not _grant(job, "knowledge"):
             raise HTTPException(403, "本次委派未授权使用知识库")
         pins = dict(proof["sources"])
-        authorized = _documents(db, job) if proof.get("published") else db.query(Source).filter(*_scope(job))
+        authorized = _documents(db, job) if proof.get("published") else db.query(Source).filter(*_scope(db, job))
         rows = authorized.with_entities(Source.id, Source.revision).filter(Source.id.in_(pins)).all()
         if dict(rows) != pins:
             raise HTTPException(409, _CHANGED)
@@ -180,7 +182,9 @@ def preview(db, job, card, *, source_id=None, query="", internal=False):
         if designs >= 10:
             warnings.append("已达到本次 10 份原型的核对上限，请分批查询。")
             return
-        result = design_graph.report(db, lid, **anchor, **ctx, include_shared=knowledge, for_job=True)
+        from . import knowledge_acl as acl
+        result = design_graph.report(db, lid, **anchor, **ctx, include_shared=knowledge, for_job=True,
+                                     user=acl.reader(db, job.owner))
         if not result["version"]:
             return
         designs += 1

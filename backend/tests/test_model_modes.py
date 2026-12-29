@@ -101,7 +101,7 @@ def test_status_and_mode_validation(client, routes, monkeypatch):
 def test_member_cannot_inspect_or_override_mode(client, monkeypatch):
     monkeypatch.setattr(ollama, "available", lambda: True)
     credentials = dict(username="mode-member", password="fixture-password")
-    assert client.post("/api/users", json=credentials).status_code == 200
+    assert client.post("/api/users", json=dict(credentials, jobs=["QA"])).status_code == 200
     token = client.post("/api/auth/login", json=credentials).json()["token"]
     headers = {"Authorization": "Bearer " + token}
     assert client.get("/api/platform/model-modes", headers=headers).status_code == 403

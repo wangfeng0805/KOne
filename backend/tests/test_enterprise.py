@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from test_core import client, _fake_external
+from test_core import add_tester, client, _fake_external
 from test_yuque_agent import agent, URL
 from app.config import settings
 from app.db import SessionLocal
@@ -109,7 +109,7 @@ def test_policy_and_link_safety(client, monkeypatch):
         assert all(h["url"] != url for h in ek.retrieve(db, "admin", 1, "报表格式"))
         assert not ek.resolve(db, "admin", 1, [hit["id"]])
         member = User(username="knowledge_reader", role="member", password_hash="unused")
-        db.add(member)
+        add_tester(db, member)
         db.commit()
         auth = {"Authorization": "Bearer " + create_token(member)}
     assert (

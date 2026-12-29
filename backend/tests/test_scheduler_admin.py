@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from threading import Event
 from types import SimpleNamespace
 
-from test_core import client
+from test_core import add_tester, client
 from test_delegate import assign, queue
 from app.ai_platform import dispatch, scheduling, workforce
 from app.config import settings
@@ -22,7 +22,7 @@ DEFAULT = dict(LEGACY, resident_count=5, burst_limit=10, borrowing_enabled=True)
 def member(actor):
     with SessionLocal() as db:
         user = User(username=actor, password_hash="unused", display_name="测试同事")
-        db.add(user)
+        add_tester(db, user)
         db.commit()
         return {"Authorization": "Bearer " + create_token(user)}
 

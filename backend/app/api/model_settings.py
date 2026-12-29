@@ -33,7 +33,7 @@ async def _body(request):
 async def evaluate_model(request: Request, response: Response, user=Depends(require_admin)):
     from ..ai_platform.model_evaluation import evaluate
     response.headers["Cache-Control"] = "no-store"
-    return await run_in_threadpool(evaluate, await _body(request))
+    return await run_in_threadpool(evaluate, await _body(request), actor=user.username)
 
 
 @router.put("/models")

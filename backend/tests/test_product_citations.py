@@ -36,6 +36,13 @@ def _publish(tmp_path, *, url="", project="", header=False):
         return hit, key, doc.id
 
 
+def _public(client, hit, *, original=True):
+    saved = client.put("/api/enterprise/access/document", json=dict(
+        library_id=1, source_id=hit["source_id"], revision=hit["revision"], expected=0,
+        level="public", allow_cloud=False, allow_original=original, summary="核准的摘要"))
+    assert saved.is_success, saved.text
+
+
 def _reader(role):
     with SessionLocal() as db:
         user = User(username="feat_member", role="member", password_hash="unused")
@@ -87,6 +94,7 @@ def test_product_citation_checks_role_and_standard_scope_before_reading(client, 
         assert not enterprise.resolve(db, "admin", None, [hit["id"]], space_id="*", standard_only=True)
         db.get(ArchiveDocument, did).project = ""
         db.commit()
+        _public(client, hit)
         learner, = enterprise.resolve(db, "admin", None, [hit["id"]], space_id="*", standard_only=True)
     assert not bucket.reads
     assert learner["local_url"] == path + "?learn=true"
@@ -138,6 +146,7 @@ def test_product_citation_missing_or_mismatched_object_shows_approved_snapshot_o
 ])
 def test_learning_requires_explicit_standard_classification(client, bucket, tmp_path, change):
     hit, _, _ = _publish(tmp_path)
+    _public(client, hit)
     with SessionLocal() as db:
         db.query(EnterpriseSource).filter_by(id=hit["source_id"]).update(change)
         db.commit()
@@ -152,6 +161,7 @@ def test_learning_accepts_catalog_alias_and_rechecks_grant_after_object_read(
     with SessionLocal() as db:
         db.get(EnterpriseSource, hit["source_id"]).product = "会员基础管理"
         db.commit()
+        _public(client, hit)
         learner, = enterprise.resolve(db, "admin", None, [hit["id"]], space_id="*", standard_only=True)
     read = object_storage.read_file
 
@@ -170,6 +180,7 @@ def test_learning_accepts_catalog_alias_and_rechecks_grant_after_object_read(
 @pytest.mark.parametrize("role", [None, "", "UNKNOWN"])
 def test_learning_requires_registered_job_even_for_direct_links(client, bucket, tmp_path, role):
     hit, _, _ = _publish(tmp_path)
+    _public(client, hit)
     auth = _reader(role)
     with SessionLocal() as db:
         assert not enterprise.retrieve(db, "feat_member", None, "次卡转赠退款", standard_only=True)
@@ -181,6 +192,7 @@ def test_learning_requires_registered_job_even_for_direct_links(client, bucket, 
 @pytest.mark.parametrize("origin", ["archive", "prd"])
 def test_learning_excludes_hidden_project_origins(client, bucket, tmp_path, origin):
     hit, _, did = _publish(tmp_path)
+    _public(client, hit)
     auth = _reader("DEV")
     with SessionLocal() as db:
         if origin == "archive":
@@ -194,4 +206,14 @@ def test_learning_excludes_hidden_project_origins(client, bucket, tmp_path, orig
         assert not enterprise.resolve(db, "feat_member", None, [hit["id"]], standard_only=True)
     page = client.get(hit["local_url"] + "?learn=true", headers=auth)
     assert page.status_code == 404 and "次卡转赠退款" not in page.text
+    assert not bucket.reads
+
+
+def test_summary_only_disables_preview_for_both_product_and_learning(client, bucket, tmp_path):
+    hit, _, _ = _publish(tmp_path)
+    auth = _reader("PM")
+    assert client.get(hit["local_url"] + "?learn=true", headers=auth).status_code == 404
+    _public(client, hit, original=False)
+    for path in (hit["local_url"], hit["local_url"] + "?learn=true"):
+        assert client.get(path, headers=auth).status_code == 404
     assert not bucket.reads

@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 import pytest
 from PIL import Image
 
-from test_core import client
+from test_core import add_tester, client
 from app.db import SessionLocal
 from app.models import (
     ArchiveDocument,
@@ -115,8 +115,9 @@ def test_archive_local_asset_security_and_vision_parse(client, tmp_path, monkeyp
             choices=[NS(message=NS(content="- 步骤1：运营在后台配置渠道二维码\n- 步骤2：用户扫码进入指定项目"))],
             usage=NS(prompt_tokens=80, completion_tokens=30),
         )
-    monkeypatch.setattr(llm, "vision_client", lambda: NS(chat=NS(completions=NS(create=fake_vision))))
-    parsed = client.post(f"{ARCHIVE}/{doc_id}/parse-images", json={"library_id": 1, "limit": 6})
+    monkeypatch.setattr(llm.ollama, "complete", fake_vision)
+    parsed = client.post(f"{ARCHIVE}/{doc_id}/parse-images", json={"library_id": 1, "limit": 6},
+                         headers={"X-AI-Mode": "local"})
     assert parsed.status_code == 200, parsed.text
     assert "运营在后台配置渠道二维码" in parsed.json()["image_notes"]
     assert parsed.json()["pending_review"]
@@ -186,8 +187,8 @@ def test_feature_spec_tree_bind_synthesize_and_promote(client, monkeypatch):
             choices=[NS(message=NS(content="## 1. 功能定位\n同一渠道支持多项目投放与批量导入导出 [文档2]。"))],
             usage=NS(prompt_tokens=150, completion_tokens=60),
         )
-    monkeypatch.setattr(llm, "chat_client", lambda: NS(chat=NS(completions=NS(create=fake_chat))))
-    syn = client.post(f"{FEAT}/{fid}/synthesize", json={"library_id": 1})
+    monkeypatch.setattr(llm.ollama, "complete", fake_chat)
+    syn = client.post(f"{FEAT}/{fid}/synthesize", json={"library_id": 1}, headers={"X-AI-Mode": "local"})
     assert syn.status_code == 200, syn.text
     assert "同一渠道支持多项目投放" in syn.json()["draft_prd"]
     assert "仅支持单项目投放的旧限制已废弃" in captured["messages"][1]["content"]
@@ -406,7 +407,7 @@ def test_prd_draft_image_access_permissions_and_expiry(client, tmp_path):
     ref, abandoned = [client.post(endpoint, files=files).json()["url"] for _ in range(2)]
     with SessionLocal() as db:
         member = User(username="feat_member", role="member", password_hash="unused")
-        db.add(member)
+        add_tester(db, member)
         db.commit()
         member_id = member.id
         auth = {"Authorization": "Bearer " + create_token(member)}
@@ -416,7 +417,7 @@ def test_prd_draft_image_access_permissions_and_expiry(client, tmp_path):
     assert client.put(url, json={"current_prd": md}).status_code == 200
     assert client.get(ref, headers=auth).status_code == 200
     with SessionLocal() as db:
-        db.add(Profile(user_id=member_id, jobs=["PM"]))
+        db.merge(Profile(user_id=member_id, jobs=["PM"]))
         db.query(FeaturePrdImage).filter_by(feature_id=int(url.split("/")[-1])).update(
             {FeaturePrdImage.created_at: datetime.now(timezone.utc) - timedelta(days=2)}
         )

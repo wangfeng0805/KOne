@@ -20,7 +20,8 @@ window.ExecutionTrace = {
       completed:'已完成',failed:'失败',interrupted:'已中断',error:'失败',warning:'注意',ok:'成功',running:'执行中',
       processing:'处理中',resolved:'已处理',rejected:'驳回'};
     const kinds={model:'模型调用',stage:'阶段',error:'异常',action:'操作'};
-    const titles={route:'模型来源',question:'用户追问',task_ids:'研发任务编号',include_tasks:'关联任务',priority:'优先级',request:'模型请求',response:'模型响应',error:'异常信息',citations:'引用依据',story:'禅道研发需求',
+    const titles={project_id:'团队编号',story_id:'内部研发需求编号',round_id:'评审轮次',auto_dispatch:'自动委派',
+      resolved_count:'自主决策数',pending_count:'待确认数',draft_count:'草稿数',issue_count:'自检提示数',route:'模型来源',question:'用户追问',task_ids:'研发任务编号',include_tasks:'关联任务',priority:'优先级',request:'模型请求',response:'模型响应',error:'异常信息',citations:'引用依据',story:'禅道研发需求',
       tasks:'研发任务',sources:'来源资料',attachments:'附件',confirmed:'确认内容',design_sources:'辅助设计',
       decision_card:'确认问题与回答',coverage:'测试点覆盖矩阵',case_drafts:'用例草稿',reason:'决策依据',
       note:'说明',points:'测试点',refinement:'精简结果',scenarios:'业务场景',flows:'业务流程',risk:'风险评估',impact:'变更影响',result:'执行结果',
@@ -33,7 +34,13 @@ window.ExecutionTrace = {
       return Number.isFinite(ms)?format.format(ms).replaceAll('/','-'):'—';
     }
     function title(job) {
-      return (job.title||'').replace(/^#\d+\s+/,'') || '读取研发需求';
+      return (job.title||'').replace(/^#(?:SR-)?\d+\s+/,'') || '读取研发需求';
+    }
+    function number(job) {
+      return job.story_id.startsWith('SR-')?job.story_id:'#'+job.story_id;
+    }
+    function mode(job) {
+      return job.mode==='automatic'?'自动委派':job.mode==='delegated'?'委派小卡':'自己测试';
     }
     function text(value) {
       return typeof value==='string'?value:JSON.stringify(value,null,2);
@@ -65,9 +72,9 @@ window.ExecutionTrace = {
     function search(clear=false) {
       if(clear)filters.value={rating:''};
       const {story_id,actor,start,end,rating}=filters.value;
-      if(story_id && !/^#?\d+$/.test(story_id)) {error.value='请输入数字需求 ID，例如 #4482。';return;}
+      if(story_id && !/^(?:#?\d{1,32}|SR-[1-9]\d{0,9})$/i.test(story_id)) {error.value='请输入禅道编号（如 #4482）或内部需求编号（如 SR-123）。';return;}
       if(start && end && start>end){error.value='结束日期不能早于开始日期。';return;}
-      applied=Object.fromEntries(Object.entries({story_id:story_id?.replace(/^#/,''),actor,start,end,rating}).filter(([,v])=>v));
+      applied=Object.fromEntries(Object.entries({story_id:story_id?.replace(/^#/,'').toUpperCase(),actor,start,end,rating}).filter(([,v])=>v));
       return load();
     }
     async function save(){
@@ -110,7 +117,7 @@ window.ExecutionTrace = {
     }
     onMounted(()=>load());
     return {ranges,filters,result,loading,error,edit,days,saved,saving,canSave,opened,timeline,selected,payload,drawerError,detailError,
-      issues,onlyIssues,resetDetail,statuses,kinds,titles,time,title,text,load,search,save,inspect,expand,close};
+      issues,onlyIssues,resetDetail,statuses,kinds,titles,time,title,number,mode,text,load,search,save,inspect,expand,close};
   },
   template:`
     <section class="kt-trace" aria-label="AI 执行追踪">
@@ -129,7 +136,7 @@ window.ExecutionTrace = {
       </form>
       <article class="kt-register">
         <form class="kt-filters" @submit.prevent="search()">
-          <label>禅道需求 ID<input v-model.trim="filters.story_id" maxlength="33" placeholder="如 #4482" aria-label="禅道需求 ID"></label>
+          <label>需求编号<input v-model.trim="filters.story_id" maxlength="33" placeholder="#4482 或 SR-123" aria-label="需求编号"></label>
           <label>测试账号<input v-model.trim="filters.actor" maxlength="64" placeholder="全部账号" aria-label="测试账号"></label>
           <label>开始日期<input type="date" v-model="filters.start" aria-label="开始日期"></label>
           <label>结束日期<input type="date" v-model="filters.end" aria-label="结束日期"></label>
@@ -159,8 +166,8 @@ window.ExecutionTrace = {
               <span>研发需求 / 任务编号</span><span>账号 / 方式</span><span>任务状态</span><span>结果评分</span><span>调用与反馈</span><span>更新时间</span><span>操作</span>
             </div>
             <div class="kt-grid kt-entry" v-for="job in result.items" :key="job.job_id">
-              <div class="kt-name"><b>#{{job.story_id}}</b> {{title(job)}}<small :title="job.job_id">任务 {{job.job_id.slice(0,10)}}</small></div>
-              <div><span>{{job.actor}}</span><small>{{job.mode==='delegated'?'委派小卡':'自己测试'}}</small></div>
+              <div class="kt-name"><b>{{number(job)}}</b> {{title(job)}}<small :title="job.job_id">任务 {{job.job_id.slice(0,10)}}</small></div>
+              <div><span>{{job.actor}}</span><small>{{mode(job)}}</small></div>
               <div><span class="kt-state" :data-state="job.status">{{statuses[job.status]||job.status}}</span></div>
               <div class="kt-rating"><span v-if="job.rating">★ {{job.rating}} 分</span><small v-else>未评分</small></div>
               <div>{{job.calls}} 次调用 · {{job.tickets}} 条反馈<small v-if="job.errors" class="kt-err">{{job.errors}} 次异常</small></div>
@@ -183,12 +190,13 @@ window.ExecutionTrace = {
         <div v-else-if="!timeline" role="status">正在读取执行详情…</div>
         <template v-else>
           <div class="kt-overview">
-            <h2>#{{timeline.job.story_id}} {{title(timeline.job)}}</h2>
-            <div>{{timeline.job.actor}} · {{timeline.job.mode==='delegated'?'委派小卡':'自己测试'}} · {{statuses[timeline.job.status]||timeline.job.status}} · {{time(timeline.job.updated_at)}} 更新</div>
+            <h2>{{number(timeline.job)}} {{title(timeline.job)}}</h2>
+            <div>{{timeline.job.actor}} · {{mode(timeline.job)}} · {{statuses[timeline.job.status]||timeline.job.status}} · {{time(timeline.job.updated_at)}} 更新</div>
             <div>结果评分 · {{timeline.job.rating?timeline.job.rating+' 分':'未评分'}}</div>
             <div v-if="timeline.job.rating_comment" class="kt-comment"><strong>评价内容</strong>{{timeline.job.rating_comment}}</div>
             <rating-gallery v-if="timeline.job.rating_images?.length" :key="timeline.job.job_id" :api="api"
                             :job-id="timeline.job.job_id" :images="timeline.job.rating_images"></rating-gallery>
+            <small v-if="timeline.job.story_id.startsWith('SR-')">内部评审仅展示执行信息，正文及模型输入输出不纳入追踪。</small>
             <small>任务编号 <code>{{timeline.job.job_id}}</code></small>
           </div>
           <template v-if="timeline.feedback.length">

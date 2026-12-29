@@ -29,14 +29,14 @@ def test_release_requires_designated_owner(client, actor):
     p.call('version_release', p.v, headers=backup_headers if actor == 'backup' else None,
            note='尝试代发', status=403)
     assert p.data() == before
-    released = p.call('version_release', p.v, headers=owner_headers, note='已正式发布')
+    released = p.approve_release('已正式发布', headers=owner_headers)
     assert released['done_by'] == released['assignee'] == owner
     assert p.data()['requests'][0]['status'] == '已发布'
 
 
 def test_reassign_only_unpublished_versions_with_history(client):
     p = _ready_for_release(client, 'release_change')
-    published = p.call('version_release', p.v, note='原发版人发布')
+    published = p.approve_release('原发版人发布')
     drafts = [p.call('version_create', title=title, date='2027-05-12') for title in ('V2', 'V3')]
     owner, _ = member('release_replacement')
     p.project['roles'][str(owner)] = ['发版']

@@ -22,6 +22,7 @@ def test_delivery_catalog_uses_product_names_not_modules_or_document_contents(cl
     pm, _ = member('delivery_catalog_pm')
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
+        db.add(Profile(user_id=qa, jobs=['QA']))
         db.add(Profile(user_id=pm, jobs=['PM']))
         lib = Library(name='产品目录测试库')
         db.add(lib)

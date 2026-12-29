@@ -26,7 +26,8 @@ def materials(engine, project):
     with Session(engine) as db:
         db.add_all([Library(id=1, name='默认'), Library(id=2, name='另一个库'),
                     Profile(user_id=ids['pm'], jobs=['PM']), Profile(user_id=ids['pm2'], jobs=['PM']),
-                    Profile(user_id=ids['peer'], jobs=['DEV'])])
+                    Profile(user_id=ids['peer'], jobs=['DEV']),
+                    *(Profile(user_id=ids[key], jobs=['QA']) for key in ('qa', 'qa2', 'lead', 'dev'))])
         db.flush()
         for i in range(1, 5):
             feat = FeatureSpec(id=i, library_id=2 if i == 4 else 1, name=f'保密文档{i}', version='v1',
@@ -111,7 +112,7 @@ def test_frozen_revision_design_and_technical_resubmission(engine, project, mate
         with pytest.raises(HTTPException):
             approved_review(db, user, pid, story['id'], 2)
         assert approved_review(db, user, pid, story['id'], 2, historical=True)['title'] == STORY['title']
-        db.add(Profile(user_id=ids['qa'], jobs=['DEV']))
+        db.get(Profile, ids['qa']).jobs = ['DEV']
         db.commit()
         with pytest.raises(HTTPException):
             approved_review(db, user, pid, story['id'], 2, historical=True)
@@ -131,7 +132,7 @@ def test_scope_rejections_and_legacy_return(engine, project, materials):
     assert not get()['items']
     post('pm', 'story_submit', story, prd='保密补充', prd_revisions=[ref()])
     with Session(engine) as db:
-        db.add(Profile(user_id=ids['lead'], jobs=['DEV']))
+        db.get(Profile, ids['lead']).jobs = ['DEV']
         db.commit()
     post('lead', 'story_review', story, passed=True, note='无权限', denied=True)
     for who in ('pm2', 'lead', 'peer'):
@@ -329,9 +330,8 @@ def test_job_rechecks_current_role_in_a_long_lived_worker_session(engine, projec
     post('lead', 'story_tech', story, passed=True, note='通过')
     pid = snapshot()['project']['id']
     with Session(engine, expire_on_commit=False) as db:
-        profile = Profile(user_id=ids['qa'], jobs=['QA'])
-        db.add(profile)
-        db.commit()
+        profile = db.get(Profile, ids['qa'])
+        assert profile.jobs == ['QA']
         user = db.get(User, ids['qa'])
         authorize_review(db, user, pid, story['id'], 1)
         with Session(engine) as update:

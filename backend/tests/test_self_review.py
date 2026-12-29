@@ -187,8 +187,10 @@ def test_block_unsupported_fix_for_unknown_pin(job,monkeypatch):
 
 def test_review_only_compares_authorized_selected_rules(job,monkeypatch):
     refs=[]
-    def evidence(db,owner,ids,strict=True):
+    def evidence(db,owner,ids,strict=True,*,points=()):
         assert owner is job
+        if ids:
+            assert points and points[0]['evidence_ids'] == ['rule']
         refs.extend(ids)
         return {'rule':{'id':'rule','text':'免收手续费', 'private':'不要提供内部字段'}}
     calls=[]

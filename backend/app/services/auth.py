@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..models import User
+from ..models import TransferGrant, User
 
 
 def hash_password(pwd: str) -> str:
@@ -35,7 +35,8 @@ def create_token(user: User) -> str:
 
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     auth = request.headers.get("Authorization", "")
-    token = auth.removeprefix("Bearer ").strip() or request.query_params.get("token", "")
+    # URLs can be copied or logged. Always use the viewer's authenticated request.
+    token = auth.removeprefix("Bearer ").strip()
     if not token:
         raise HTTPException(401, "未登录")
     try:
@@ -50,14 +51,36 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     if user.role != "admin" and request.headers.get("X-AI-Mode") not in (None, snapshot().mode):
         raise HTTPException(403, "仅管理员可切换模型模式，请刷新页面后重试")
     request.state.metrics_actor = user.username
+    from .knowledge_acl import protect_session
+    protect_session(db, user)
     return user
 
 
 def require_qa(user: User = Depends(current_user), db: Session = Depends(get_db)) -> User:
     from ..ai_platform.registry import visible
     if visible(db, user).get("kasiqa", {}).get("planned", True):
+        from .ai_safety import record_event
+        record_event(user.username, "qa", "denied", "permission")
         raise HTTPException(403,"当前账号未分配测试角色")
     return user
+
+
+def transfer_flags(user: User, jobs: list[str], grant: TransferGrant | None) -> dict[str, bool]:
+    if user.role == "admin":
+        return dict(download=True, export=True)
+    if "QA" not in jobs or not grant:
+        return dict(download=False, export=False)
+    return dict(download=grant.download, export=grant.export)
+
+
+def check_transfer(db: Session, user: User, action: str) -> None:
+    from ..ai_platform.registry import roles
+    flags = transfer_flags(user, roles(db, user), db.get(TransferGrant, user.id))
+    if not flags.get(action):
+        from .ai_safety import record_event
+        record_event(user.username, action, "denied", "permission")
+        label = "下载原件" if action == "download" else "导出用例"
+        raise HTTPException(403, f"请联系管理员分配测试角色并授权「{label}」")
 
 
 def require_admin(user: User = Depends(current_user)) -> User:

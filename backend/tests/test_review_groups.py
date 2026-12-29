@@ -2,7 +2,7 @@
 from copy import deepcopy
 from uuid import uuid4
 
-from test_core import client
+from test_core import add_tester, client
 from app.ai_platform import work_report
 from app.db import SessionLocal
 from app.models import DraftReceipt, GenerationJob, User
@@ -89,7 +89,7 @@ def test_legacy_report_rolls_up_warnings_without_leaking_details_or_acknowledgin
     key = uuid4().hex
     with SessionLocal() as db:
         user = User(username=uuid4().hex, password_hash="unused")
-        db.add(user)
+        add_tester(db, user)
         db.flush()
         headers = {"Authorization": "Bearer " + create_token(user)}
         employee = work_report.list_workers(db, user.username)[0]

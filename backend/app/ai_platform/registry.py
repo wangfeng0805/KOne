@@ -38,8 +38,11 @@ VERSIONS = {"workspace.intent":1, "kasiqa.chat":1, "kasiqa.coverage":1, "kasiqa.
 
 
 def roles(db, user):
-    row = db.get(Profile, user.id)
-    return row.jobs if row else ["QA"]
+    # A missing or obsolete job code cannot grant access, even from a saved link.
+    row = db.get(Profile, user.id, populate_existing=True)
+    if not row or not isinstance(row.jobs, list):
+        return []
+    return [job for job in row.jobs if job in JOBS]
 
 
 def visible(db, user):

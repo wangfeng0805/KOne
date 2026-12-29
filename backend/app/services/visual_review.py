@@ -137,7 +137,7 @@ def _get_input(db, row, batch):
     from . import archive_knowledge as ak
     from ..api.features import document_user, file_user
     from .auth import require_qa
-    user = db.query(User).filter_by(username=batch.actor).first()
+    user = db.query(User).filter_by(username=batch.actor).populate_existing().first()
     if not user:
         raise HTTPException(403)
     if row.feature_id:
@@ -146,6 +146,9 @@ def _get_input(db, row, batch):
     else:
         require_qa(user, db)
         doc = db.get(ArchiveDocument, row.archive_id)
+    from .knowledge_acl import require_model_docs
+    if doc:
+        require_model_docs(db, user, type(doc), [doc.id])
     if not doc or doc.library_id != row.library_id:
         raise HTTPException(404)
     if row.archive_id and ak.is_retired_prd_origin(db, doc):
@@ -207,7 +210,8 @@ def run_one(db, *, batch_filter=None):
     db.commit()
     result, message, used = None, "", reserve
     try:
-        with use_mode(mode):
+        from ..ai_platform.data_safety import local_only
+        with use_mode(mode), local_only():
             result = visual_engine.analyze(data, actor=actor, budget=reserve)
         used = result.get("calls", 0)
         if not any(result.get(k) for k in ("text", "nodes", "edges")):
@@ -226,6 +230,13 @@ def run_one(db, *, batch_filter=None):
             ReadingBatch.revision: ReadingBatch.revision + 1,
         }, synchronize_session=False)
     batch = db.query(ReadingBatch).filter_by(id=batch_id).populate_existing().with_for_update().one()
+    if result:
+        from . import knowledge_acl as acl
+        try:
+            acl.require_model_docs(db, acl.actor(db, actor), FeatureSpec if row.feature_id else ArchiveDocument,
+                                   [row.feature_id or row.archive_id])
+        except HTTPException:
+            result, message = None, "权限发生变化，请刷新"
     if row.archive_id:
         from . import archive_knowledge as ak
         if ak.retired_origin_ids(db, row.library_id, [row.archive_id]):

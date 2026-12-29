@@ -27,7 +27,7 @@ def test_private_file_access_and_range_after_case_binding(client, bucket):
         db.add(Profile(user_id=pm.id, jobs=["PM"]))
         product = {"Authorization": "Bearer " + create_token(pm)}
         db.commit()
-    qa = member()
+    qa = member(download=True)
     for path in (url, url + "/file", url + "/file?download=true"):
         assert client.get(path, headers={"Authorization": ""}).status_code == 401
         assert client.get(path, headers=product).status_code == 403
@@ -67,7 +67,7 @@ def test_cloned_files_retain_independent_keys_and_permissions(client, bucket):
         assert set(bucket.files) == {copy.object_key, src.object_key} and copy.object_key != src.object_key
     assert client.delete(f"/api/attachments/{aid}").is_success
     assert set(bucket.files) == {copy.object_key}
-    assert client.get(f"/api/attachments/{copy.id}/file", headers=member()).content == b"example"
+    assert client.get(f"/api/attachments/{copy.id}/file", headers=member(download=True)).content == b"example"
     assert client.delete(f"/api/attachments/{copy.id}").is_success
     assert not bucket.files
 

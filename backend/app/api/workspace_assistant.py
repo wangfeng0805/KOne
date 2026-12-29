@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_db
+from ..services.ai_safety import check_request
 from ..models import User
 from ..services import story_desk, workspace_assistant as desk
 from ..services.auth import current_user
@@ -37,6 +38,7 @@ def ask(body: Question, response: Response, db: Session = Depends(get_db), user:
     response.headers["Cache-Control"] = "private, no-store"
     if any(key and key not in desk.TOOLS for key in (body.choice, body.context.intent)):
         raise HTTPException(422, "请选择可用的工作台操作")
+    check_request(user.username, "home", body.question)
     return desk.respond(db, user, body)
 
 

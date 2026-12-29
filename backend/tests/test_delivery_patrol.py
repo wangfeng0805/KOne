@@ -183,7 +183,9 @@ def test_immediate_bound_plan_failure_and_live_recovery(engine,team):
         db.commit()
     assert not row(call,'release')['decisions']
     decide(call,'release',before,409,choice='暂缓发布')
-    assert next(v for v in row(call)['versions'] if v['id']==1)['level']=='就绪'
+    version = next(v for v in row(call)['versions'] if v['id']==1)
+    assert version['level']=='受阻'
+    assert [i['code'] for i in version['issues']] == ['evidence_missing']  # no criteria in this legacy story
 
     # A second run may fail before the next scheduled scan. A previous
     # decision must not suppress the need to review the fresh evidence.

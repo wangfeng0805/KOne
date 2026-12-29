@@ -9,6 +9,11 @@ from app.models import Library, Profile, TestCase, TestPlan, TestPlanCase
 from test_delivery_bugs import build_ready_story, engine, project, tested_sr
 
 
+def exception(snapshot):
+    risk = snapshot()['patrol']['projects'][0]['versions'][0]
+    return dict(confirm_release=True, evidence_token=risk['evidence_token'], exception_reason='历史演练未登记明细，上线前人工复查')
+
+
 def test_plan_binding_access_and_recheck_against_live_results(engine, project, tested_sr):
     ids, post, snapshot = project
     _, dev, qa, acceptance = tested_sr
@@ -71,7 +76,7 @@ def test_plan_binding_access_and_recheck_against_live_results(engine, project, t
         assert data["stories"][0]["status"] == "已验收"
         item.exec_status = "passed"
         db.commit()
-        post("release", "version_release", version, note="已核对")
+        post("release", "version_release", version, note="已核对", **exception(snapshot))
         assert snapshot()["versions"][0]["status"] == "已发布"
 
 
@@ -133,7 +138,7 @@ def test_bound_plan_delete_blocked_until_all_linked_stories_released(engine, pro
             test_plans.delete_plan(db, pid, "qa2")
         assert err.value.status_code == 409
         db.rollback()
-        post("release", "version_release", snapshot()["versions"][0], note="发布完成")
+        post("release", "version_release", snapshot()["versions"][0], note="发布完成", **exception(snapshot))
         assert test_plans.delete_plan(db, pid, "qa2") == {"ok": True}
         assert db.get(TestCase, case.id) is not None
 

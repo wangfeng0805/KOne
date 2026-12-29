@@ -997,6 +997,10 @@ def promote_to_enterprise(
         doc.status = "verified"
     doc.suspect_deprecated = False
     doc.promoted_source_id = source.id
+    from .knowledge_acl import Policy, pin_archive_policy
+    if db.get(Policy, source.id):
+        db.flush()
+        pin_archive_policy(db, source.id)
     doc.reviewed_by = actor
     doc.reviewed_at = _utc_now()
     record(
@@ -1075,6 +1079,8 @@ def analyze_archive_docs(
     )
     if len(docs) != len(unique_ids):
         raise HTTPException(404, "部分勾选的文档不存在或不属于当前资料库")
+    from . import knowledge_acl as acl
+    acl.require_model_docs(db, acl.actor(db, actor), ArchiveDocument, unique_ids)
     if retired_origin_ids(db, library_id, unique_ids):
         raise HTTPException(409, RETIRED_PRD_REASON)
 
@@ -1173,7 +1179,8 @@ def analyze_archive_docs(
 
     trace = f"archive-{uuid4().hex[:12]}"
     try:
-        with gateway.track(actor, trace):
+        from ..ai_platform.data_safety import local_only
+        with local_only(), gateway.track(actor, trace):
             response = gateway.complete(
                 client,
                 "kasiqa.analyze",
@@ -1190,6 +1197,7 @@ def analyze_archive_docs(
         log.warning("Archive AI analysis failed: %s", exc)
         raise HTTPException(502, f"AI 分析调用失败：{exc}") from None
 
+    acl.require_model_docs(db, acl.actor(db, actor), ArchiveDocument, unique_ids)
     if retired_origin_ids(db, library_id, unique_ids):
         raise HTTPException(409, RETIRED_PRD_REASON)
     return {
@@ -1626,7 +1634,7 @@ def _upsert_and_maybe_promote(
             if explicit_mods or not _doc_modules(row.module_name, row.module_names):
                 row.module_names = clean_mods
                 row.module_name = clean_mods[0][:128] if clean_mods else ""
-            if project_override.strip() or not row.project:
+            if can_promote and (project_override.strip() or not row.project):
                 row.project = clean_proj[:128]
             if story_ref:
                 _link_story(row, story_ref)

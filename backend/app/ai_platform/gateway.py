@@ -12,7 +12,7 @@ from ..config import settings
 from ..db import SessionLocal
 from .records import Run
 from .interrupts import wait as sleep
-from . import activity, billing, interrupts, model_settings, tracing
+from . import activity, billing, data_safety, interrupts, model_settings, tracing
 from .registry import AGENTS, Agent, prompt
 from .model_mode import CLOUD_MODES, current_mode
 from ..services import ollama
@@ -67,7 +67,7 @@ def pending_runs():
 
 @contextmanager
 def evidence(ids):
-    token = _evidence.set(tuple(dict.fromkeys(ids)))
+    token = _evidence.set(tuple(dict.fromkeys((*_evidence.get(), *ids))))
     try:
         yield
     finally:
@@ -75,6 +75,10 @@ def evidence(ids):
 
 
 _evidence = ContextVar("ai_evidence", default=())
+
+
+def current_evidence():
+    return _evidence.get()
 
 
 _INTERNAL_AGENTS = {
@@ -95,7 +99,7 @@ def missing_model_notice(scene):
 
 
 @contextmanager
-def meter(provider, model, key, version, citations=(), params=None):
+def meter(provider, model, key, version, citations=(), params=None, *, trace_content=True):
     """Record every attempt, including a failed local attempt before an automatic retry."""
     started = monotonic()
     at = datetime.now(timezone.utc)
@@ -128,7 +132,9 @@ def meter(provider, model, key, version, citations=(), params=None):
                               citations=sources))
             activity.finish(event, ctx[2][-1])
             if params is not None:
-                tracing.model_call(ctx[2][-1], params, response, error, local=provider=="local")
+                # Keep timing/usage for protected turns without recording the evidence or answer.
+                tracing.model_call(ctx[2][-1], params if trace_content else {},
+                                   response if trace_content else None, error, local=provider=="local")
 
 
 _retry_event = ContextVar("job_retry_event", default=None)
@@ -208,7 +214,7 @@ def _evaluation_route(state, client, scene, route):
     if (client is not MANAGED or scene != "kasiqa.analyze" or not isinstance(route, str)
             or (route not in model_settings.OPENAI_MODELS and route != "deepseek:deepseek-flash")):
         raise ValueError("不支持该评测模型")
-    if current_mode() == "local" or not settings.AI_ALLOW_CLOUD_DATA:
+    if not data_safety.cloud_enabled():
         raise RuntimeError("当前配置不允许云端评测")
     if not route_ready(state, route):
         if route.startswith("openai:"):
@@ -217,8 +223,8 @@ def _evaluation_route(state, client, scene, route):
     return [route]
 
 
-def complete(client, key, *, citations=(), prompt_variant="", allow_cloud_image=False,
-             evaluation_route=None, **kwargs):
+def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
+             allow_cloud_image=False, standard_only=False, evaluation_route=None, **kwargs):
     from ..services import llm
     agent, task = key.split(".")
     spec = _INTERNAL_AGENTS.get(agent) or AGENTS[agent]
@@ -229,6 +235,15 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud_image=
     version = "guide.v1" if agent == "guide" else ("vision.v1" if task == "vision" else prompt(prompt_key)[1])
     state = model_settings.snapshot()
     mode = current_mode()
+    # UI events stream complete, filtered results. Do not expose unreviewed token streams.
+    image_grant = allow_cloud_image if key == "guide.image" else settings.AI_ALLOW_CLOUD_IMAGES
+    citations = tuple(citations or ())
+    turn = data_safety.Turn(current_actor(), (*_evidence.get(), *citations),
+                            scope="learn" if standard_only else "product" if agent == "product" else "qa",
+                            allow_cloud=allow_cloud, allow_image=image_grant)
+    if kwargs.get("stream"):
+        turn.reject("unfiltered_stream")
+    kwargs["messages"] = turn.prepare(kwargs.get("messages", []))
     if evaluation_route is not None:
         routes = _evaluation_route(state, client, key, evaluation_route)
         version = "model-evaluation.v1"
@@ -238,24 +253,24 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud_image=
         routes = [r for r in routes if r.startswith("local:")]
     if mode in CLOUD_MODES:
         routes = [r for r in routes if not r.startswith("local:")]
-    # A configured model is not permission to upload images. Guide screenshots
-    # require one-shot consent; other images follow the server-wide policy.
-    has_image = any(isinstance(m.get("content"), list) and any(
-        part.get("type") == "image_url" for part in m["content"])
-        for m in kwargs.get("messages", []) if isinstance(m, dict))
-    image_grant = allow_cloud_image is True if key == "guide.image" else settings.AI_ALLOW_CLOUD_IMAGES
-    if not settings.AI_ALLOW_CLOUD_DATA or (has_image and not image_grant):
+    if any(not r.startswith("local:") for r in routes) and not turn.can_send():
         routes = [r for r in routes if r.startswith("local:")]
+        # Many hybrid workflows normally use the cloud first. A protected document
+        # can still be handled by the configured on-device model, with no further route.
+        if evaluation_route is None and not routes and mode == "hybrid" and settings.LOCAL_CHAT_MODEL:
+            routes = ["local:" + settings.LOCAL_CHAT_MODEL]
         if not routes:
-            raise RuntimeError("当前资料传输设置不允许此次云端调用")
+            turn.reject("cloud_denied")
+        data_safety.audit(turn.actor, "blocked", "cloud_fallback_denied")
     for i, route in enumerate(routes):
         interrupts.checkpoint()
         provider, _, model = route.partition(":")
         kwargs["model"] = model
         if provider=="local":
             try:
-                with meter(provider,model,key,version,citations,kwargs) as result:
-                    response = ollama.complete(**kwargs)
+                with meter(provider, model, key, version, citations, kwargs,
+                           trace_content=evaluation_route is None and turn.trace_content()) as result:
+                    response = turn.finish(ollama.complete(**kwargs))
                     result.append(response)
                     return response
             except ollama.LocalModelError:
@@ -277,8 +292,12 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud_image=
         notify = _retry_event.get() if evaluation_route is None else None
         for attempt in range(len(DELAYS)+1):
             interrupts.checkpoint()
+            # Re-read current grants after a queue wait, local failure or cloud backoff.
+            if not turn.can_send():
+                turn.reject("cloud_denied")
             try:
-                with meter(provider,model,key,version,citations,kwargs) as result:
+                with meter(provider, model, key, version, citations, kwargs,
+                           trace_content=evaluation_route is None and turn.trace_content()) as result:
                     if client is MANAGED:
                         try:
                             with llm.cloud_client(provider,state) as active:
@@ -287,6 +306,7 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud_image=
                             raise CloudFailure(exc, attempt) from None
                     else:
                         response = client.chat.completions.create(**kwargs)
+                    turn.finish(response)
                     result.append(response)
                     return response
             except CloudFailure as failure:

@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
-from test_core import client
+from test_core import add_tester, client
 from test_fair_dispatch import limits
 from test_delegate import assign, detail, queue, report, URL
 from app.api import chat
@@ -94,7 +94,7 @@ def test_cross_account_rejected_and_queue_restart(client, queue):
     wid = detail(client, first)['worker_id']
     with SessionLocal() as db:
         foreign = User(username='queue_other',password_hash='unused')
-        db.add(foreign)
+        add_tester(db, foreign)
         db.commit()
         auth = {'Authorization':'Bearer '+create_token(foreign)}
     assert client.post(URL, json=dict(url='4482', request_id=uuid4().hex,worker_id=wid),

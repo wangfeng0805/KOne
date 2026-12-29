@@ -188,8 +188,12 @@ def test_old_scope_cannot_reopen_after_product_removed(engine, project, material
 
 
 def test_reapproval_order_preserves_scope_and_locks_metadata(engine, project, materials):
-    _, post, _ = project
-    first, get, *_ = materials
+    ids, post, _ = project
+    first, get, client, auth = materials
+    for name in ("pm", "lead"):
+        for label in ("仅限客户甲", "仅限客户乙"):
+            assert client.put("/api/enterprise/access/grant", headers=auth["admin"], json=dict(
+                library_id=1, user_id=ids[name], project=label, access="read", revision=0)).is_success
     submit(post, first, ref())
     second, third = another(post), another(post)
     for row, scope in [(second, '仅限客户甲'), (third, '')]:

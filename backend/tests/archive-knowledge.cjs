@@ -61,6 +61,9 @@ const root = path.resolve(__dirname, '../../frontend');
       if (p === '/api/libraries/1/scope') return route.fulfill({ json: { projects: [], customers: [], tags: [] } });
       if (p === '/api/cases') return route.fulfill({ json: { items: [], total: 0 } });
       if (p === '/api/jobs') return route.fulfill({ json: [] });
+      if (p === '/api/knowledge/search') {
+        return route.fulfill({json:{items:[{kind:'image',attachment_id:77,title:'测试截图',score:1}]}});
+      }
       if (p === '/api/enterprise/sources') return route.fulfill({ json: { can_manage: true, items: [], active: 0, options: {} } });
       if (p === '/api/enterprise/archive/stats') {
         return route.fulfill({
@@ -104,7 +107,9 @@ const root = path.resolve(__dirname, '../../frontend');
       if (p === '/api/enterprise/archive/102' && method === 'GET') {
         return route.fulfill({json:{...docs[1],local_images:[]}});
       }
-      if (p === '/api/enterprise/archive/101/asset') {
+      if (p === '/api/enterprise/archive/101/asset' || p === '/api/attachments/77/file') {
+        assert.equal(new URL(route.request().url()).searchParams.has('token'),false);
+        assert.equal(route.request().headers().authorization,'Bearer fixture');
         // 1x1 valid transparent PNG
         const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
         return route.fulfill({ status: 200, contentType: 'image/png', body: png });
@@ -213,6 +218,14 @@ const root = path.resolve(__dirname, '../../frontend');
     await panel.getByText('历史文档搜索与纯化中心').waitFor();
     await panel.getByRole('button', { name: '次卡转赠规则 V2' }).waitFor();
     await panel.getByText('第 2 条手续费比例已废弃').waitFor();
+    const query = page.getByPlaceholder(/输入关键词搜历史文档/);
+    await query.fill('次卡');
+    await query.press('Enter');
+    const hit = page.locator('.knowledge-hit');
+    await hit.locator('img[src^="blob:"]').waitFor();
+    assert.equal(await hit.getByText(/打开原件/).getAttribute('href'),'#step-file/77');
+    assert.equal(await hit.locator('[href*="token="],[src*="token="]').count(),0);
+    await query.fill('');
 
     // Check two docs and invoke manual AI multi-version compare
     await panel.locator('.ak-card .el-checkbox').nth(0).click();
@@ -255,7 +268,8 @@ const root = path.resolve(__dirname, '../../frontend');
     // Open V2 rich image detail drawer and verify local image tag + vision parse button
     await panel.getByRole('button', { name: '次卡转赠规则 V2' }).click();
     await page.getByText('视觉解析图片与流程图').waitFor();
-    await page.locator('.ak-md-view img').first().waitFor();
+    await page.locator('.ak-md-view img[src^="blob:"]').first().waitFor();
+    assert.equal(await page.locator('.ak-md-view [href*="token="], .ak-md-view [src*="token="]').count(),0);
     await page.locator('.ak-detail-body .vr-open').click();
     await reading.locator('.vr-canvas img').waitFor();
     assert.equal(await reading.getByLabel('图片说明与业务规则').inputValue(),'请核对转赠次数');

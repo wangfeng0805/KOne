@@ -1,0 +1,36 @@
+.br-nav { display:grid; gap:2px; flex:none }
+.br-nav small { padding:7px 9px 3px!important; margin:0!important; font-size:12px }
+.ks-menu .br-nav button:not(.el-button) { padding:6px 9px; font-size:13px; line-height:19px }
+.br-nav svg { width:16px; height:16px; stroke:currentColor; stroke-width:1.7; fill:none; stroke-linejoin:round; stroke-linecap:round }
+.ks-menu.ks-knowledge-menu { overflow-y:auto!important }
+.br-view { max-width:1020px; margin:0 auto; color:#1e3555; font-size:14px; overflow-wrap:anywhere }
+.br-view h1 { margin:0; font-size:22px }
+.br-view h3 { margin:0; font-size:16px }
+.br-view h3 small { color:#225cac; font-weight:650; margin-right:5px }
+.br-view p,.br-modal p { margin:6px 0; font-size:13px; color:#526986; line-height:1.6 }
+.br-line,.br-actions,.br-tags { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+.br-line { justify-content:space-between }
+.br-actions .el-button+.el-button { margin:0 }
+.br-find,.br-grid { display:grid; grid-template-columns:minmax(0,2fr) 1fr 1fr auto; gap:10px; margin:14px 0 }
+.br-row,.br-blank { background:white; border:1px solid #dbe4f2; border-radius:12px; padding:18px; margin-top:12px }
+.br-blank { text-align:center; padding:56px 16px }
+.br-body,.br-alt { white-space:pre-wrap; line-height:1.7; margin:8px 0 }
+.br-alt { font-size:13px; color:#375373; border-left:3px solid #c8dcfb; padding-left:10px }
+.br-row .br-actions { border-top:1px solid #e7edf6; padding-top:10px; margin-top:12px }
+.br-modal { margin-top:5vh!important; overflow-wrap:anywhere; max-height:90vh; display:flex; flex-direction:column }
+.br-modal .el-dialog__body { overflow:auto; padding-right:4px }
+.br-modal .el-input,.br-modal .el-select,.br-modal .el-textarea { margin-top:6px }
+.br-modal .el-checkbox { white-space:normal }
+.br-view [role=alert],.br-modal [role=alert] { color:#aa2c25 }
+.br-grid { grid-template-columns:repeat(2,minmax(0,1fr)) }
+.br-wide { grid-column:1/-1 }
+@media(max-width:900px) {
+  .br-nav { display:flex; gap:4px }
+  .br-find { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .br-find>.el-input { grid-column:1/-1 }
+}
+@media(max-width:520px) {
+  .br-grid { grid-template-columns:1fr }
+  .br-view .br-actions { gap:7px }
+  .br-view .br-row { padding:12px }
+}

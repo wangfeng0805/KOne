@@ -18,7 +18,7 @@ from .api import story_impact, collaboration, workspace_assistant, home_document
 from .ai_platform import activity, dispatch, model_settings, tracing, gateway
 from .api.model_settings import router as model_router
 from .ai_platform.model_mode import MODES, use_mode
-from .api import reading
+from .api import reading, business_rules, insights, ai_safety
 from .services import object_storage, visual_review
 from .config import settings, running_tests
 from .db import Base, SessionLocal, engine, ensure_schema
@@ -105,6 +105,9 @@ async def collect_model_calls(request: HTTPConnection):
 
 app = FastAPI(dependencies=[Depends(collect_model_calls)], title="KASI ONE · AI NATIVE WORKSPACE", version="1.2.0", lifespan=lifespan)
 app.include_router(reading.router)
+app.include_router(insights.router)
+app.include_router(ai_safety.router)
+app.include_router(business_rules.router)
 for r in (deletions.router, platform.router, enterprise.router, archive.router, features.router, test_plans.router, case_reviews.router, bugs.router, operations.router, auth.router, catalog.router, knowledge.router, cases.router, chat.router, zentao.router):
     app.include_router(r)
 app.include_router(export_templates.router)
@@ -188,7 +191,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 @app.get("/")
 def home():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
-    for name in ("ai-activity.js", "ai-activity.css", "job-process.js", "job-process.css", "workspace-assistant.js", "assist-memory.js", "assist-memory.css", "next-work.css", "simple-workspace.js", "simple-workspace.css",
+    for name in ("ai-security.js", "ai-security.css", "ai-activity.js", "ai-activity.css", "job-process.js", "job-process.css", "business-rules.css", "business-rules.js", "insights.css", "insights.js", "workspace-assistant.js", "assist-memory.js", "assist-memory.css", "next-work.css", "simple-workspace.js", "simple-workspace.css",
                  "delivery-patrol.js", "delivery-patrol.css", "delivery-overview.js", "delivery-overview.css",
                  "home-desk.css", "home-actions.js", "home-desk.js", "product-answer.js", "smart-import.css", "smart-import.js",
                  "delivery-execution.css", "delivery-execution.js", "delivery-trace.js", "delivery-trace.css",

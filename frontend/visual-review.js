@@ -103,7 +103,7 @@
       async function start(whole=false){
         if(!await discard())return
         if(budget.value>0){
-          try{await ElMessageBox.confirm('本批最多调用模型 '+budget.value+' 次，按当前模式处理，云端可能计费。请确认有权处理这些图片。','使用视觉模型',{confirmButtonText:'开始解析',cancelButtonText:'取消'})}
+          try{await ElMessageBox.confirm('本批最多调用本地模型 '+budget.value+' 次，图片只在本机解析。请确认有权处理这些图片。','使用视觉模型',{confirmButtonText:'开始解析',cancelButtonText:'取消'})}
           catch{return}
         }
         if(!props.ids)return load(whole?'':selected.value,{action:'parse',budget:budget.value})
@@ -204,7 +204,7 @@
             <label>模型调用上限 <el-input-number size="small" v-model="budget" :min="0" :max="200" :precision="0"/></label>
             <el-button :disabled="busy||running||progress?.pending>0" type="primary" @click="start(false)">开始解析</el-button>
             <el-button v-if="data?.images.length>1" :disabled="busy||live" @click="start(true)">补齐本文配图</el-button>
-            <span>{{budget?'按当前模式处理，云端可能计费':'0 次 · 仅本机 OCR'}}</span>
+            <span>{{budget?'只在本机解析，不发送到云端模型':'0 次 · 仅本机 OCR'}}</span>
           </div>
           <div v-if="ids && batch" class="vr-note" role="status">
             本批排队 {{batch.queued}} 张，跳过 {{batch.skipped}} 张。

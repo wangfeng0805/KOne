@@ -1,0 +1,19 @@
+.kas-heading,.kas-policy,.kas-filters,.kas-counts{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.kas-heading h1{margin:0 auto 0 0}
+.kas-heading .el-button+.el-button{margin-left:0}
+.kas-policy{background:#eaf2ff;color:#234575;border-radius:9px;padding:14px 16px;font-size:14px;gap:8px 22px}
+.kas-policy small{margin-left:auto}
+.kas-filters{align-items:flex-end;margin:22px 0;color:#3c5271}
+.kas-filters label{display:grid;gap:6px;font-size:13px;flex:1 1 130px;min-width:0}
+.kas-filters input,.kas-filters select{font:inherit;color:#193451;box-sizing:border-box;min-width:0;width:100%;height:32px;border-radius:6px;border:1px solid #cbd8e8;background:white;padding:0 8px}
+.kas-counts{font-size:14px;margin-bottom:14px;color:#516786}
+.kas-counts b{font-size:16px;color:#162f52;margin-right:10px}
+.kas-table{overflow:auto}
+.kas-table table{width:100%;border-collapse:collapse;font-size:14px;text-align:left}
+.kas-table td,.kas-table th{padding:13px 10px;border-bottom:1px solid #e2eaf4;text-align:left;white-space:nowrap}
+.kas-table td:nth-child(2){white-space:normal;overflow-wrap:anywhere;min-width:80px;max-width:175px}
+.kas-table th{font-size:13px;background:#f5f8fc;color:#455e7f}
+.kas-tag{font-size:13px;border-radius:5px;background:#edf4ff;color:#1e55a5;padding:3px 7px}
+.kas-tag.denied,.kas-tag.blocked{background:#fff1ed;color:#ac301a}
+.kas-tag.isolated,.kas-tag.redirected{background:#fff5db;color:#8c5006}
+.kas-tag.redacted{background:#e7f7f2;color:#0d6854}

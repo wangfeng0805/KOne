@@ -1,7 +1,8 @@
 """Current review evidence and human rechecks. Never change project or document state."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import hashlib
 import json
+import re
 
 from fastapi import HTTPException
 from sqlalchemy import ForeignKey, String, Text, UniqueConstraint, func
@@ -9,11 +10,13 @@ from sqlalchemy.orm import Mapped, Session, mapped_column, selectinload, defer
 
 from ..ai_platform.registry import roles
 from ..db import Base
-from ..models import FeaturePrdRevision, User
+from ..domain.cards import card_of
+from ..models import DraftReceipt, FeaturePrdRevision, GenerationJob, TestCase, User
 from . import collaboration, delivery as rd, delivery_review as reviews, story_evidence as evidence
 from .audit import record
 from .delivery_analysis import ReviewJob
-from .delivery_patrol import now
+from .delivery_patrol import now, refresh_decided
+from . import delivery_evidence as proof
 
 
 class Recheck(Base):
@@ -44,7 +47,65 @@ def _hash(*data) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def _snapshot(db: Session, user: User, story: dict, row: reviews.ReviewRound | None,
+def _analysis(db: Session, user: User, review: reviews.ReviewRound, snapshot: dict, rows: list) -> None:
+    """Read only the caller's job after the whole round has passed the access check."""
+    job = (db.query(GenerationJob).join(ReviewJob, ReviewJob.job_id == GenerationJob.id)
+           .filter(ReviewJob.review_id == review.id, ReviewJob.actor_id == user.id,
+                   GenerationJob.owner == user.username).first())
+    if not job:
+        return
+    ref = dict(project_id=review.project_id, story_id=review.story_id, round_id=review.round_id)
+    if job.state.get('delivery_review') != ref:
+        return
+    snapshot['analysis_job_ids'] = [job.id]
+    try:
+        coverage = card_of(job, 'coverage') or {}
+        drafts = (card_of(job, 'case_drafts') or {}).get('items') or []
+    except (KeyError, TypeError):
+        # A legacy job without structured messages must not block the whole story.
+        return
+    if not drafts and job.state.get('stage') == 'confirm_coverage':
+        # Failed generations may have reviewable checkpoint drafts but no final card.
+        drafts = job.state.get('generated') or []
+    points = Counter(p['id'] for p in coverage.get('items') or []
+                     if isinstance(p, dict) and isinstance(p.get('id'), str)
+                     and re.fullmatch(r'T[0-9]{1,9}', p['id']))
+    accepted = []
+    snapshot['analysis_job'] = dict(job_id=job.id, status=job.status,
+        worker_id=(job.state.get('delegation') or {}).get('worker_id'),
+        point_count=len(points), draft_count=len(drafts), accepted=accepted)
+    if not drafts or job.state.get('library_id') != review.library_id:
+        return
+    # A suggested case, title, or editable requirement number is never a receipt.
+    originals = defaultdict(list)
+    for draft in drafts:
+        if isinstance(draft, dict) and isinstance(draft.get('draft_id'), str) and not draft.get('discarded'):
+            originals[draft['draft_id']].append(draft)
+    receipts = (db.query(DraftReceipt.draft_id, TestCase.id, TestCase.revision)
+                .join(TestCase, TestCase.id == DraftReceipt.case_id)
+                .filter(DraftReceipt.job_id == job.id, TestCase.library_id == review.library_id,
+                        TestCase.status != 'deleted').order_by(TestCase.id))
+    original_points = {}
+    for draft_id, case_id, revision in receipts:
+        candidates = originals.get(draft_id, [])
+        if len(candidates) != 1 or candidates[0].get('accepted_case_id') != case_id:
+            continue
+        ids = candidates[0].get('point_ids')
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and points[i] == 1 for i in ids):
+            continue
+        source = list(dict.fromkeys(ids))
+        accepted.append(dict(case_id=case_id, revision=revision, point_ids=source))
+        # Acceptance creates a new case at revision 1. Never infer coverage after edits.
+        if revision == 1:
+            original_points[case_id] = source
+    for criterion in rows:
+        run = criterion.get('proof') or {}
+        if (criterion['state'] == 'verified' and run.get('execution_id') and run.get('case_revision') == 1
+                and run.get('case_id') in original_points):
+            run['point_ids'] = original_points[run['case_id']]
+
+
+def _snapshot(story: dict, row: reviews.ReviewRound | None,
               restricted: bool) -> dict:
     snapshot = dict(prd='', prototype='', design='', status='', design_titles=[],
                     product_review='', technical_review='', analysis_job_ids=[])
@@ -60,9 +121,6 @@ def _snapshot(db: Session, user: User, story: dict, row: reviews.ReviewRound | N
             decision = material.get(field)
             if decision:
                 snapshot[field] = ('通过' if decision['passed'] else '退回') + ' · ' + decision.get('note', '')
-        if row.status == '已通过' and rd.can_qa(db, user):
-            snapshot['analysis_job_ids'] = [j for j, in db.query(ReviewJob.job_id).filter_by(
-                review_id=row.id, actor_id=user.id)]
     return snapshot
 
 
@@ -215,7 +273,7 @@ def inspect(db: Session, user: User, project_id: int, story_id: int, *, command:
     if rid:
         row = reviews._rounds(db, project_id).filter_by(story_id=story_id, round_id=rid).first()
     restricted = bool(rid and (not row or row.id not in reviews._visible(db, user, p, [row])))
-    snapshot = _snapshot(db, user, story, row, restricted)
+    snapshot = _snapshot(story, row, restricted)
     docs, texts, versions = [], [], []
     if row and not restricted:
         docs, texts, versions = evidence.compare(db, row, command is not None)
@@ -250,15 +308,29 @@ def inspect(db: Session, user: User, project_id: int, story_id: int, *, command:
     report = dict(project_id=project_id, story_id=story_id, title=story['title'], status=story['status'],
                   revision=revision, round_id=rid, restricted=restricted, snapshot=snapshot, documents=docs,
                   impacts=impacts, history=history, can_request=not hint, request_hint=hint, can_model=can_model)
+    binding = command if command and 'ordinals' in command else None
+    rows = proof.attach(db, user, p, story, tasks, report, binding, now().isoformat())
+    if binding:
+        refresh_decided(db, project)
+        return inspect(db, user, project_id, story_id)
     if command:
         _write(db, user, report, command, baseline)
         return inspect(db, user, project_id, story_id)
     findings = evidence.checks(story, snapshot, docs, source, restricted, bugs)
-    criteria, clipped, cases = evidence.criteria(db, story, tasks, bugs, rd.can_qa(db, user))
+    qa = not restricted and rd.can_qa(db, user)
+    criteria, clipped, cases = evidence.criteria(db, story, tasks, bugs, qa)
+    if qa and row and row.status == '已通过':
+        _analysis(db, user, row, snapshot, rows)
+    for i, criterion in enumerate(rows):
+        if not qa:
+            criterion.pop('proof', None)
+        if i >= len(criteria):
+            criteria.append(dict(status='未匹配候选', evidence=[]))
+        criteria[i].update(criterion)
     evidence.relate_changes(impacts, docs, tasks, cases)
     if clipped:
         findings.append(dict(level='建议', title='验收证据预览有省略',
-                             detail='最多展示 80 条标准，匹配前 2000 条计划用例，每条显示 8 项依据，请在原记录核对。'))
+                             detail='仅前 80 条标准匹配候选，匹配前 2000 条计划用例，每条显示 8 项依据，请在原记录核对。'))
     return dict(report, criteria=criteria, findings=findings)
 
 

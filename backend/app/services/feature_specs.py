@@ -349,6 +349,7 @@ def create_feature(
         existing = db.query(PrdFile).filter_by(archive_id=archive_id).first()
         if existing:
             return get_feature_detail(db, library_id, existing.feature_id)
+        project = doc.project or project
         doc_ids = [archive_id]
     now = _utc_now()
     feat = FeatureSpec(
@@ -758,6 +759,8 @@ def synthesize_prd(
 
     def check_origins():
         # 合成期间原资料也可能被新版 PRD 取代，发给模型前和返回草稿前都要核实。
+        from . import knowledge_acl as acl
+        acl.require_model_docs(db, acl.actor(db, actor), FeatureSpec, [feat.id])
         if retired_origin_ids(db, library_id, [d.id for d in docs]):
             raise HTTPException(409, "所选归档已由评审版 PRD 取代，请刷新后重新选择")
 
@@ -835,7 +838,8 @@ def synthesize_prd(
 
     trace = f"feat-syn-{feat.id}-{uuid4().hex[:8]}"
     try:
-        with gateway.track(actor, trace):
+        from ..ai_platform.data_safety import local_only
+        with local_only(), gateway.track(actor, trace):
             resp = gateway.complete(
                 client,
                 "kasiqa.analyze",

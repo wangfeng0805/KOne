@@ -7,8 +7,8 @@
 | 层级 | 文件 / 位置 | 解决什么问题 | 运行 / 使用方式 |
 |---|---|---|---|
 | **L1 自动化契约与 UI 回归** | `backend/tests/test_*.py`<br>`backend/tests/*.cjs` | 保障接口、权限、事务、调度、状态机与前端交互不退化（使用独立临时 SQLite 与模拟外部响应） | 见下方命令；详细映射见 [rule-coverage-matrix.md](rule-coverage-matrix.md) |
-| **L2 平台功能与真实联调回归库** | [regression-cases.md](regression-cases.md)<br>[kasi-one-regression-cases.xlsx](kasi-one-regression-cases.xlsx) | 覆盖 Mock 测不到的真实禅道、Chrome 语雀扩展 1.5.1、真实 Ollama/DeepSeek 混合切换、并发冲突、重启恢复与迁移验收 | 可直接通过 KOne 界面「导入 → Excel 导入」导入到独立的 `KASI ONE 平台测试用例库` 中日常维护与回归 |
-| **L3 AI 质量离线评测集（Eval Set）** | [eval-set-guide.md](eval-set-guide.md)<br>`backend/scripts/evaluate_history.py` | 每次改 Prompt、换模型（Qwen / DeepSeek）或泛化精简规则时，量化对比规则遗漏率、误复用率、引文支持度与改稿率 | 结合脱敏黄金样本与离线评测脚本执行 |
+| **L2 平台功能与真实联调回归库** | [regression-cases.md](regression-cases.md)<br>[kasi-one-regression-cases.xlsx](kasi-one-regression-cases.xlsx) | 覆盖 Mock 测不到的真实禅道、Chrome 语雀扩展 1.5.1、Ollama、DeepSeek 与 OpenAI 的模式切换和场景联调、并发冲突、重启恢复与迁移验收 | 可直接通过 KOne 界面「导入 → Excel 导入」导入到独立的 `KASI ONE 平台测试用例库` 中日常维护与回归 |
+| **L3 AI 质量离线评测集（Eval Set）** | [eval-set-guide.md](eval-set-guide.md)<br>`backend/scripts/evaluate_history.py` | 每次改 Prompt、换模型（Qwen / DeepSeek / GPT）或泛化精简规则时，量化对比规则遗漏率、误复用率、引文支持度与改稿率 | 结合脱敏黄金样本与离线评测脚本执行 |
 
 ## 隔离测试安全运行命令
 
@@ -27,9 +27,37 @@ CHROMIUM_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrom
 node backend/tests/p0-workbench.cjs
 ```
 
+## 模型切换与对比评测
+
+`KONE-REG-28`、`KONE-REG-29` 和 `KONE-REG-32` 覆盖本地、混合、云端和 ChatGPT 四种模式。用管理员和普通成员分别验证配置权限、推荐搭配、场景改选与重置。用不同的模拟密钥和同一份脱敏样本核对评测请求、返回结果、用量和费用。取消评测后检查没有后续调用，评测前后核对业务任务和路由配置未变化。
+
+再按 `KONE-REG-227` 和 `KONE-REG-228` 分别核对云端传输、任务图片和操作指引截图的授权。关闭云端传输后，单次同意不能使截图、评测样本或远程向量请求发往外部。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_chatgpt_runtime.py tests/test_model_settings.py tests/test_model_evaluation.py tests/test_model_billing.py tests/test_gateway_safety.py)
+node backend/tests/model-modes.cjs
+node backend/tests/model-settings.cjs
+node backend/tests/model-metrics.cjs
+node backend/tests/operation-guide.cjs
+```
+
+## AI 安全与知识访问
+
+`KONE-REG-221` 至 `KONE-REG-232` 覆盖岗位、下载与导出、业务范围、指令干扰、工具权限、模型脱敏、云端传输、安全事件和知识策略。使用临时库中的模拟资料和虚构身份。用仅问答成员和获原文权限的成员对照，验证更换文档修订和撤回授权后重新提问、重新打开引用和模型重试。切勿用真实密钥、客户截图或真实全库导出验证。
+
+复测既有用例时，先为执行导出的测试账号授予「导出用例」。预览、下载步骤附件和查看归档配图的测试账号须获「下载原件」，涉及项目资料的账号还须获该项目的原文权限。撤权后用原会话和旧链接再次核对。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_ai_safety.py tests/test_knowledge_acl.py tests/test_gateway_safety.py tests/test_transfer_permissions.py tests/test_enterprise.py tests/test_product_citations.py tests/test_operation_guide.py tests/test_guide_updates.py)
+node backend/tests/ai-security.cjs
+node backend/tests/knowledge-access.cjs
+node backend/tests/transfer-permissions.cjs
+node backend/tests/operation-guide.cjs
+```
+
 ## 首页常用操作与产品知识问答
 
-`KONE-REG-216` 至 `KONE-REG-220` 使用隔离库、不同岗位的账号、模拟禅道和私有对象存储。为无客户项目的标准产品资料同时授权 AI 和产品助手，保留仅一项授权、未分类、定制和已撤权样本作对照。延迟模型响应，核对回答前的步骤、引用本地原文与来源，检查写用例和写 PRD 的确认点、项目隔离和跨周版本。
+`KONE-REG-216` 至 `KONE-REG-220` 使用隔离库、不同岗位的账号、模拟禅道和私有对象存储。选用无客户项目的标准产品资料，把当前修订设为公开并授权 AI 和产品助手。保留未公开、仅一项授权、未分类、定制和已撤权样本作对照。单独检查云端传输授权和仅问答账号的摘要范围。延迟模型响应，核对回答前的步骤、引用本地原文与来源，检查写用例和写 PRD 的确认点、项目隔离和跨周版本。
 
 ```bash
 (cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_product_stream.py tests/test_product_citations.py tests/test_home_prd_job.py tests/test_home_requests.py tests/test_operation_guide.py tests/test_guide_updates.py)
@@ -57,6 +85,32 @@ node backend/tests/operation-guide.cjs
 ## 小卡中断与继续
 
 `KONE-REG-215` 覆盖小卡中断与继续。在隔离库运行 `test_job_interrupt.py` 和浏览器脚本 `job-interrupt.cjs`，模拟排队、「自己测试」后台读取、分段分析和草稿自检。在第 2 段等待时中断，刷新原对话后继续，核对从第 2 段重做，已保存的第 1 段只处理一次。确认其他助手、其他账号和新轮次不受影响。
+
+## 从评审委派到人工发布
+
+`KONE-REG-192` 至 `KONE-REG-206` 覆盖双审后委派、相同问题同步和同组澄清、自检和采纳、验收证据、巡检与人工发版、业务规则与禅道委派引用、研发决策驾驶舱及 AI 效能评估。使用隔离测试库、脱敏资料、模拟模型和本地浏览器。评测可使用 [退款规则](examples/refund-rules.json)、[优化前矩阵](examples/refund-before.json) 和 [优化后矩阵](examples/refund-after.json)。对调前后矩阵可验证回退提示。
+
+从仓库根目录执行这些专项回归。使用本机 Chrome 时按上例设置 `CHROMIUM_EXECUTABLE`。
+
+```bash
+(
+  cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q \
+    tests/test_review_dispatch.py tests/test_delivery_delegate.py tests/test_review_projection.py \
+    tests/test_group_decisions.py tests/test_delivery_evidence.py tests/test_delivery_plan_binding.py \
+    tests/test_delivery_risk.py tests/test_delivery_patrol.py tests/test_risk_followup.py \
+    tests/test_collaboration_rules.py tests/test_business_rules.py tests/test_insights.py \
+    tests/test_operation_guide.py tests/test_guide_updates.py tests/test_guide_impact.py
+)
+(
+  set -e
+  for scenario in delivery-review execution-trace story-desk delivery-patrol delivery-cycle delivery-trio business-rules insights simple-workspace p0-workbench decision-exclusions
+  do
+    env -u DATABASE_URL KASIQA_TEST_MODE=1 KASI_PYTHON="$PWD/.venv/bin/python" node "backend/tests/$scenario.cjs"
+  done
+)
+```
+
+复测原有发布场景时，先为每项验收标准登记对应执行记录或人工核验依据。仅考察日期或计划状态时，保持其他依据有效。即使评估就绪，仍由指定发版人填写说明、核对风险并勾选确认。缺口例外仅在隔离版本中按 `KONE-REG-200` 复测。核对小卡任务时，生成草稿、自检与人工采纳分别验收。自动化回归不向业务用例库写入，也不执行实际部署。
 
 ## 票务测试范围审核
 

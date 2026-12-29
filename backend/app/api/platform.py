@@ -15,11 +15,15 @@ from sqlalchemy.orm import Session
 from ..ai_platform import activity, pool, product, registry, scheduling, work_report, workforce
 from ..ai_platform.records import Profile, Space, Run, RequirementLink, Feedback
 from ..db import SessionLocal, get_db
-from ..models import User
-from ..services.auth import current_user, require_admin, require_qa
+from ..models import TransferGrant, User
+from ..services.auth import current_user, require_admin, require_qa, transfer_flags
 from ..services.audit import record
-from ..services.enterprise import Source, can_learn
+from ..services.enterprise import Source
+from ..services import knowledge_acl as acl
+from ..services import business_rules
 from .enterprise import Label
+
+from ..services.ai_safety import check_request, record_event
 
 router = APIRouter(prefix="/api/platform", tags=["AnTank AI"])
 
@@ -57,6 +61,8 @@ class Question(BaseModel):
     project: Label = ""
     version: Label = ""
     product: Label = ""
+    module: Label = ""
+    environment: Label = ""
     domain: Label = ""
     knowledge_type: Label = ""
 
@@ -71,44 +77,77 @@ def config(user: User=Depends(current_user), db: Session=Depends(get_db)):
     agents = registry.visible(db,user)
     spaces = []
     if "product" in agents:
-        fields = ("product","project","version","domain","knowledge_type")
+        fields = ("product","project","version","domain","knowledge_type","module")
         for space in db.query(Space).order_by(Space.name):
             docs = db.query(*(getattr(Source,f) for f in fields)).filter_by(
-                space_id=space.id, status="active", allow_ai=True, allow_product=True).distinct().all()
-            options = {k: sorted({d[i] for d in docs if d[i]}) for i,k in enumerate(fields)}
-            spaces.append(dict(id=space.id, name=space.name, options=options))
+                space_id=space.id, status="active", allow_ai=True, allow_product=True).filter(
+                    acl.source_filter(user)).distinct().all()
+            labels = {k: {d[i] for d in docs if d[i]} for i,k in enumerate(fields)}
+            labels["environment"] = set()
+            if space.legacy_library:
+                business_rules.options(db, space.legacy_library, labels)
+            spaces.append(dict(id=space.id, name=space.name, options={k: sorted(v) for k, v in labels.items()}))
     return dict(agents=agents, spaces=spaces, jobs=registry.roles(db,user))
 
 
 @router.get("/jobs")
 def assignments(user: User=Depends(require_admin), db: Session=Depends(get_db)):
     profiles = {r.user_id:r.jobs for r in db.query(Profile)}
+    grants = {r.user_id:r for r in db.query(TransferGrant)}
     return dict(options=registry.JOBS, labels=registry.JOB_LABELS, users=[dict(id=u.id, role=u.role, name=u.display_name or u.username,
-            username=u.username, jobs=profiles.get(u.id,["QA"])) for u in db.query(User).order_by(User.id)])
+            username=u.username, jobs=profiles.get(u.id, []),
+            transfer=transfer_flags(u, profiles.get(u.id, []), grants.get(u.id))) for u in db.query(User).order_by(User.id)])
+
+
+class TransferAssignment(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    user_id: int
+    download: bool
+    export: bool
+
+
+@router.put("/transfer")
+def assign_transfer(body: TransferAssignment, user: User=Depends(require_admin), db: Session=Depends(get_db)):
+    target = db.get(User, body.user_id, with_for_update=True)
+    if not target or target.role == "admin" or "QA" not in registry.roles(db, target):
+        raise HTTPException(409, "仅可为具有测试角色的普通成员设置下载和导出权限")
+    db.merge(TransferGrant(**body.model_dump()))
+    summary = "、".join(name for name, allowed in (("下载原件", body.download), ("导出用例", body.export)) if allowed)
+    record(db, user.username, "设置下载与导出权限", target.username, summary or "全部撤销")
+    record_event(user.username, "transfer", "updated", "permission", db=db)
+    db.commit()
+    return body.model_dump(exclude={"user_id"})
 
 
 @router.put("/jobs")
 def assign(body: Assignment, user: User=Depends(require_admin), db: Session=Depends(get_db)):
-    target = db.get(User,body.user_id)
+    target = db.get(User,body.user_id,with_for_update=True)
     if not target or set(body.jobs)-set(registry.JOBS):
         raise HTTPException(422,"请核对用户和岗位")
     if target.role=="admin":
         raise HTTPException(409,"管理员可查看全部助手，无需配置业务角色")
     jobs = registry.validate_jobs(body.jobs)
+    if "QA" not in jobs and db.query(TransferGrant).filter_by(user_id=target.id).delete():
+        record_event(user.username, "transfer", "updated", "permission", db=db)
+        record(db, user.username, "设置下载与导出权限", target.username, "移除测试角色，全部撤销")
     db.merge(Profile(user_id=target.id,jobs=jobs))
     record(db,user.username,"设置助手岗位",target.username,", ".join(jobs))
+    record_event(user.username, "roles", "updated", "permission", db=db)
     db.commit()
     return {"jobs":jobs}
 
 
 def _check_product_access(body, user, db, standard_only):
+    acl.protect_session(db, user)
     if standard_only:
-        if not can_learn(db, user):
+        if user.role != "admin" and not registry.roles(db, user):
+            record_event(user.username, "product", "denied", "permission")
             raise HTTPException(403, "需要授权岗位才能访问标准产品知识")
         if body.space_id != "*" or any(body.model_dump(exclude={"space_id", "question", "conversation"}).values()):
             raise HTTPException(422, "标准产品学习仅查询公开给员工的产品资料，不支持指定空间或筛选条件")
         return
     if registry.visible(db, user).get("product", {}).get("planned", True):
+        record_event(user.username, "product", "denied", "permission")
         raise HTTPException(403,"未开放产品知识助手")
     if body.space_id != "*" and not db.get(Space,body.space_id):
         raise HTTPException(404,"知识空间不存在")
@@ -178,6 +217,7 @@ async def _product_events(body, uid, bind, state, standard_only):
 
 def _respond_product(request, body, user, db, *, standard_only):
     _check_product_access(body, user, db, standard_only)
+    check_request(user.username, "product", body.question)
     if "text/event-stream" not in request.headers.get("accept", ""):
         return _product_answer(body, user, db, standard_only)
     events = _product_events(body, user.id, db.get_bind(), request.state, standard_only)

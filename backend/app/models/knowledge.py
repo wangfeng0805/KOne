@@ -272,3 +272,35 @@ class FeaturePrdComment(Base):
     content: Mapped[str] = mapped_column(Text, default="")
     image_ids: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class KnowledgeGrant(Base):
+    """Project labels are scoped to a library. An empty project is general material."""
+    __tablename__ = "knowledge_project_grants"
+    library_id: Mapped[int] = mapped_column(ForeignKey("libraries.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    project: Mapped[str] = mapped_column(String(128), primary_key=True)
+    access: Mapped[str] = mapped_column(String(16))
+    confidential: Mapped[bool] = mapped_column(Boolean, default=False)
+    revision: Mapped[int] = mapped_column(default=1)
+    __mapper_args__ = {"version_id_col": revision}
+
+
+class KnowledgePolicy(Base):
+    """Cloud consent, learning disclosure and approved answers apply to one reviewed revision."""
+    __tablename__ = "knowledge_document_policies"
+    source_id: Mapped[int] = mapped_column(ForeignKey("enterprise_sources.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int]
+    level: Mapped[str] = mapped_column(String(16))
+    allow_cloud: Mapped[bool] = mapped_column(Boolean)
+    allow_original: Mapped[bool] = mapped_column(Boolean)
+    summary: Mapped[str] = mapped_column(String(400), default="")
+    expected: Mapped[int] = mapped_column(default=1)
+    __mapper_args__ = {"version_id_col": expected}
+
+
+class ArchivePolicyBinding(Base):
+    """Keep an archive's restrictions when taking it out of the searchable corpus."""
+    __tablename__ = "knowledge_archive_policies"
+    archive_id: Mapped[int] = mapped_column(ForeignKey("archive_documents.id", ondelete="CASCADE"), primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("enterprise_sources.id", ondelete="CASCADE"), primary_key=True)

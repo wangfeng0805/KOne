@@ -70,7 +70,7 @@ def _previous(db: Session, current: DesignGraph) -> DesignGraph | None:
                                              node_id=current.node_id).filter(
         DesignGraph.id < current.id, DesignGraph.version != current.version)
     if current.archive_id is not None:
-        query = query.filter(DesignGraph.archive_id.isnot(None))
+        query = query.join(ArchiveDocument, ArchiveDocument.id == DesignGraph.archive_id)
     elif current.image_id is not None:
         query = query.join(FeaturePrdImage, DesignGraph.image_id == FeaturePrdImage.id).filter(
             DesignGraph.feature_id == current.feature_id, FeaturePrdImage.attached.is_(True))
@@ -171,11 +171,13 @@ def publish_feature(db: Session, feat: FeatureSpec, source: EnterpriseSource, *,
     db.flush()
 
 
-def _shared(db: Session, library_id: int, row: DesignGraph, product: str, project: str, version: str):
+def _shared(db: Session, library_id: int, row: DesignGraph, product: str, project: str, version: str, user):
     """Read only currently released graphs; check active authorization on every report."""
     from .prd_publication import released_feature
 
+    from .knowledge_acl import source_filter
     scope = enterprise._scope(library_id, project, product, version, True)
+    scope.append(source_filter(user))
     archives = (db.query(DesignGraph, ArchiveDocument.module_name, EnterpriseSource.module,
                      EnterpriseSource.id, EnterpriseSource.revision)
             .join(ArchiveDocument, DesignGraph.archive_id == ArchiveDocument.id)
@@ -310,7 +312,7 @@ def _suggest(current: DesignGraph, default_module: str, shared: list, changed: s
 
 def report(db: Session, library_id: int, *, archive_id: int | None = None, image_id: str | None = None,
            attachment_id: int | None = None, product: str = "", project: str = "", version: str = "",
-           include_shared: bool = True, for_job: bool = False) -> dict:
+           include_shared: bool = True, for_job: bool = False, user=None) -> dict:
     current = _get(db, library_id, archive_id, image_id, attachment_id)
     if not current:
         return dict(summary="", version="", previous_version="", changes=[], frames=[], edges=[],
@@ -326,7 +328,8 @@ def report(db: Session, library_id: int, *, archive_id: int | None = None, image
         if for_job:
             local = None  # jobs use their own scope, even if a dimension is empty
         records = _shared(db, library_id, current, product or (local.product if local else ""),
-                          project or (local.project if local else ""), version or getattr(local, "version", ""))
+                          project or (local.project if local else ""), version or getattr(local, "version", ""),
+                          user if for_job else db.info.get("knowledge_actor"))
         if len(records) > _MAX_SHARED:
             warnings.append(f"仅检查优先匹配的 {_MAX_SHARED} 份共享设计，关联可能不完整。")
         for row, name, published, sid, revision in records[:_MAX_SHARED]:

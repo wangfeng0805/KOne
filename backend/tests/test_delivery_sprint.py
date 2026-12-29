@@ -66,7 +66,7 @@ def test_release_only_applies_to_assigned_sprints_and_locks_their_versions(clien
     p.call('iteration_version', p.it, version_id=foreign['id'], status=404)
     p.call('iteration_version', p.it, version_id=p.v)
     other = p.call('iteration_create', **dict(SPRINT, title='独立迭代'))
-    p.call('version_release', p.v, note='发布退款')
+    p.approve_release('发布退款')
     p.call('iteration_version', p.it, version_id=0, status=422)
     p.call('iteration_version', other['id'], version_id=p.v, status=422)
     p.call('iteration_promise', p.it, promised='2027-04-22', status=422)

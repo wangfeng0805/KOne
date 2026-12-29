@@ -10,18 +10,20 @@ _INTERNAL = re.compile(r"(?:reasoning|thinking|chain[_ -]?of[_ -]?thought)(?:[_ 
 _FIELD = (
     r"(?:[a-z0-9]+[_-]){0,4}(?:api[ _-]?key|app[ _-]?key|access[ _-]?key(?:[ _-]?id)?|"
     r"(?:client|app|access|api|jwt|signing|webhook|secret|tenant)[ _-]?(?:secret|key|id)|"
+    r"(?:application[ \t]*\(client\)|directory[ \t]*\(tenant\))[ \t]*id|"
     r"access[ _-]?key[ _-]?secret|(?:access|auth|refresh|id|session|bearer|api)[ _-]?token|token|secret|password|passwd|pwd|"
     r"private[ _-]?key|session[ _-]?id|signature|sig|auth|authorization|cookie|headers?|"
     r"b64_json|base64|image(?:[ _-]?(?:url|data))?|file[ _-]?data|"
-    r"手机号?|电话(?:号码)?|身份证号?|授权码|密码|口令|密钥|秘钥|凭据|令牌|验证码|"
-    r"phone|mobile|passport|id[ _-]?card)"
+    r"手机号?|电话(?:号码)?|身份证号?|授权码|密码|口令|密钥|秘钥|凭据|凭证|令牌|验证码|"
+    r"phone|mobile|passport|id[ _-]?card|bank[ _-]?card|银行卡号?|信用卡号?|"
+    r"database[ _-]?url|connection[ _-]?string|数据库连接(?:串|地址)?)"
 )
 _SENSITIVE = re.compile(_FIELD, re.I)
 # Unstructured messages include URL parameters, HTTP headers and embedded JSON snippets.
 _HEADER = re.compile(r"(?i)(?:authorization|(?:set-)?cookie|x-api-key)\s*[:=]([^\r\n]+)")
 _PAIR = re.compile(
     r"(?i)(?<![a-z0-9])((?:" + _FIELD + "|" + _INTERNAL.pattern + r"""|key)[\\'"]*"""
-    r"(?:\s*(?:[:：=]|是(?!否)|为|\||\bis\b)\s*|\s+(?=[a-z0-9_-]{6})))"
+    r"(?:\s*(?:[:：=＝|｜]|是(?!否)|为|\bis\b)\s*|[ \t]+(?=[a-z0-9_-]{6})))"
     r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,，;；&|]+)"""
 )
 _PRIVATE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\Z)", re.S)
@@ -36,16 +38,37 @@ _TOKEN = re.compile(
 _PERSONAL = re.compile(
     r"(?i)[a-z0-9_.+%-]{1,128}[ \t]*[@＠][ \t]*[a-z0-9.-]+\.[a-z]{2,}|"
     r"(?<!\d)(?:\d{17}[\dx]|(?:(?:\+|00)?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}|"
-    r"(?:\+|00)852[ -]?\d{4}[ -]?\d{4})(?!\d)"
+    r"(?:\+|00)852[ -]?\d{4}[ -]?\d{4}|(?:\d[ -]?){15,18}\d)(?!\d)|"
+    r"(?<![a-z0-9])[a-z]{1,2}\d{6}\([0-9a]\)"
+)
+# Some credential tables put the value on the line after the expiry date.
+_SECRET_ROW = re.compile(
+    r"(?im)((?:client[ _-]?secret|客户端密钥)[^\n]{0,200}\n[ \t|]*(?:value|值)[ \t]*[|｜:：=＝][ \t]*)([^\n|｜]+)"
 )
 
 
-class _Snapshot:
+class _DuplicateField(ValueError):
+    pass
+
+
+def _distinct(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise _DuplicateField()
+    return data
+
+
+class Redactor:
     """Handle JSON-wrapped strings and repeated credentials within one event."""
 
     def __init__(self):
         self.secrets = set()
         self.parents = set()
+
+    def mask_echoes(self, value):
+        if not self.secrets:
+            return value
+        return _echoes(value, sorted(self.secrets, key=len, reverse=True))
 
     def _mask(self, value):
         # Also suppress a bare copy echoed in an assistant answer or provider error.
@@ -84,7 +107,10 @@ class _Snapshot:
         text = text.replace("\x00", "").encode("utf-8", "replace").decode()
         if text.lstrip().startswith(("{", "[")):
             try:
-                data = json.loads(text)
+                data = json.loads(text, object_pairs_hook=_distinct)
+            except _DuplicateField:
+                # Do not silently turn an ambiguous model response into valid tool arguments.
+                return _MASK
             except (ValueError, RecursionError):
                 pass
             else:
@@ -94,6 +120,7 @@ class _Snapshot:
         text = _PRIVATE.sub(_MASK, text)
         text = _URL_USER.sub(r"\1" + _MASK + "@", text)
         text = _URL_QUERY.sub(r"\1" + _MASK, text)
+        text = _SECRET_ROW.sub(lambda m: m[1] + self._mask(m[2]), text)
         text = _HEADER.sub(lambda m: self._mask(m[1]), text)
         text = _PAIR.sub(lambda m: m[1] + self._mask(m[2]), text)
         text = _TOKEN.sub(_MASK, text)
@@ -149,11 +176,8 @@ def sanitize(value, *, limit=262144):
     """Make a redacted JSON snapshot, applying the byte budget only after masking."""
     if limit < _size(_CUT):
         return None
-    snapshot = _Snapshot()
-    safe = snapshot.clean(value)
-    if snapshot.secrets:
-        safe = _echoes(safe, sorted(snapshot.secrets, key=len, reverse=True))
-    return _clip(safe, limit)
+    snapshot = Redactor()
+    return _clip(snapshot.mask_echoes(snapshot.clean(value)), limit)
 
 
 def _get(obj, key, default=None):

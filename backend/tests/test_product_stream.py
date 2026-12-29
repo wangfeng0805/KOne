@@ -13,8 +13,9 @@ from app.ai_platform.model_mode import current_mode
 from app.db import SessionLocal
 from app.main import app
 from app.models import User, WorkEvent
-from app.services import enterprise, external_docs, llm, user_memory
 from app.services.auth import create_token
+from app.services import business_rules, enterprise, external_docs, llm, user_memory
+from test_home_shelf import account
 from test_core import client
 from test_enterprise import FEISHU, offline, sync
 
@@ -38,7 +39,11 @@ def source(client, monkeypatch):
     monkeypatch.setattr(llm, "chat_client", lambda: None)
     monkeypatch.setattr(external_docs, "fetch_feishu", lambda url: {
         "title": "示例转赠时限", "text": "示例转赠时限为 3 天 " + url[-1]})
-    return sync(client, [FEISHU + "S"], allow_product=True, product="会员卡").json()["items"][0]
+    doc = sync(client, [FEISHU + "S"], allow_product=True, product="会员卡").json()["items"][0]
+    assert client.put("/api/enterprise/access/document", json=dict(
+        library_id=1, source_id=doc["id"], revision=doc["revision"], expected=0, level="public",
+        allow_cloud=False, allow_original=True, summary="")).is_success
+    return doc
 
 
 def test_stream_sends_milestones_before_completion_and_receipt_only_once(client, source, monkeypatch):
@@ -137,7 +142,6 @@ def test_standard_learning_is_read_only_and_separate_from_product(client, source
         db.commit()
         auth = {"Authorization": "Bearer " + create_token(u)}
     assert client.post(LEARN, json=QUESTION, headers=auth).status_code == 403
-    from test_home_shelf import account
     auth, _ = account(client, "product_learner", "DEV")
     with TestClient(app) as guest:
         assert guest.post(LEARN, json=QUESTION, headers=STREAM).status_code == 401
@@ -148,11 +152,13 @@ def test_standard_learning_is_read_only_and_separate_from_product(client, source
     sync(client, [FEISHU + "P"], allow_product=True, product="会员卡", project="private")
     sync(client, [FEISHU + "X"], allow_product=False, product="会员卡")
     sync(client, [FEISHU + "U"], allow_product=True)
+    sync(client, [FEISHU + "I"], allow_product=True, product="会员卡")
     product_result = client.post(ASK, json=QUESTION).json()
     assert "private" in {s["project"] for s in product_result["sources"]}
 
     def forbidden(*a, **kw):
         pytest.fail("The public learning path cannot access rules or personal memories")
+    monkeypatch.setattr(business_rules, "evidence", forbidden)
     monkeypatch.setattr(user_memory, "recall_for_prompt", forbidden)
     monkeypatch.setattr(user_memory, "record_from_turn_async", forbidden)
     monkeypatch.setattr(llm, "chat_client", lambda: object())

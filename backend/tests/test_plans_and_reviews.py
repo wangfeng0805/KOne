@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from test_core import client
+from test_core import add_tester, client
 from app.db import SessionLocal
 from app.models import (
     CaseFreshnessCheck,
@@ -84,7 +84,7 @@ def test_independent_plan_execution_and_multidimensional_stats(client):
 
     with SessionLocal() as db:
         peer = User(username="qa_reviewer2", display_name="测试同事乙", password_hash=hash_password("pass1234"), role="member")
-        db.add(peer)
+        add_tester(db, peer)
         db.commit()
         db.refresh(peer)
         peer_headers = {"Authorization": f"Bearer {create_token(peer)}"}
@@ -177,7 +177,7 @@ def test_online_case_review_comments_and_revision_lifecycle(client):
     cid = _create_case(client, "渠道分销优惠券叠加限制验证")
     with SessionLocal() as db:
         reviewer = User(username="qa_reviewer2", display_name="评审专家王工", password_hash=hash_password("pass1234"), role="member")
-        db.add(reviewer)
+        add_tester(db, reviewer)
         db.commit()
         db.refresh(reviewer)
         rev_headers = {"Authorization": f"Bearer {create_token(reviewer)}"}

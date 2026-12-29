@@ -5,6 +5,7 @@ import pytest
 from docx import Document
 from PIL import Image
 
+from test_core import add_tester
 from app.ai_platform.records import Profile
 from app.db import SessionLocal
 from app.models import EnterprisePassage, User
@@ -157,13 +158,13 @@ def test_archive_reading_access_follows_original_document(client, calls):
     assert client.post(BATCH, json=dict(ids=[a["doc_id"], 99999999])).status_code == 404
     with SessionLocal() as db:
         member = User(username="feat_member", role="member", password_hash="unused")
-        db.add(member)
+        add_tester(db, member)
         db.commit()
         headers = {"Authorization": "Bearer " + create_token(member)}
         assert client.get(target, headers=headers).status_code == 200
         assert client.get(BATCH + "/" + a["reading"]["batch"], headers=headers).status_code == 404
         assert client.post(f"{ARCHIVE}/{a['doc_id']}/promote", json=PUBLISH, headers=headers).status_code == 403
-        db.add(Profile(user_id=member.id, jobs=["PM"]))
+        db.merge(Profile(user_id=member.id, jobs=["PM"]))
         db.commit()
     assert client.get(target, headers=headers).status_code == 403
     assert client.get(other["url"], headers=headers).status_code == 403

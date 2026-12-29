@@ -428,14 +428,14 @@ const UsagePanel = {
 };
 
 window.PlatformPanel = {
-  components: { RuntimeLogs:window.RuntimeLogs, ExecutionTrace: window.ExecutionTrace, UsagePanel, RequirementPool: window.RequirementPool, SchedulerPanel, ModelSettings: window.ModelSettings },
-  props: ['api','user','embedded','learning','requirements','cases','libraryId','jobBusy'], emits:['logs','view-case','home','resume'],
-  setup(props) {
+  components: { AiSecurity:window.AiSecurity, TeamInsights:window.TeamInsights, RuntimeLogs:window.RuntimeLogs, ExecutionTrace: window.ExecutionTrace, UsagePanel, RequirementPool: window.RequirementPool, SchedulerPanel, ModelSettings: window.ModelSettings },
+  props: ['api','user','embedded','learning','requirements','cases','libraryId','jobBusy','section'], emits:['update:section','open-job','open-team','logs','view-case','home','resume','knowledge-access'],
+  setup(props, {emit}) {
     const {ref, reactive, computed, onMounted, nextTick} = Vue;
     const base='/api/platform', cfg=ref(null), tab=ref('metrics');
     const spaces=ref(''), question=ref(''), turns=ref([]), busy=ref(false), history=ref(null);
     const staff=ref(null), stats=ref(null), error=ref(''), query=ref(''), links=ref(null);
-    const fields={project:'项目',product:'产品',version:'版本',domain:'业务领域',knowledge_type:'知识类型'};
+    const fields={product:'产品',module:'模块',project:'项目',version:'版本',environment:'环境',domain:'业务领域',knowledge_type:'知识类型'};
     const form=reactive({username:'',display_name:'',password:'',jobs:[]});
     const saving=ref(false);
     async function createUser(){
@@ -452,23 +452,26 @@ window.PlatformPanel = {
       const menus={};
       if(props.user.role==='admin'){
         menus['组织与权限']={users:'用户管理',staff:'角色管理',newUser:'新建用户',permissions:'权限管理'};
+        menus['AI 安全治理']={security:'安全事件'};
         menus['Agent 管理']={agents:'Agent 列表',scheduler:'数字员工调度',toggle:'Agent 启停',model:'模型配置',prompt:'Prompt 管理',tools:'工具授权'};
       }
-      menus['AI 使用分析']={metrics:'调用统计',...(props.user.role==='admin'?{traces:'AI 执行追踪'}:{}),tokens:'Token 消耗',cost:'成本统计',feedback:'用户反馈',rate:'采纳率'};
+      menus['AI 使用分析']={efficiency:'AI 效能评估',metrics:'调用统计',...(props.user.role==='admin'?{traces:'AI 执行追踪'}:{}),tokens:'Token 消耗',cost:'成本统计',feedback:'用户反馈',rate:'采纳率'};
       if(props.user.role==='admin') menus['集成管理']={yuque:'语雀',feishu:'飞书',zentao:'禅道',git:'Git',ci:'CI/CD'};
       if(props.user.agents.kasiqa || props.user.role==='admin') menus['系统管理']={...(props.user.agents.kasiqa?{logs:'操作日志'}:{}),...(props.user.role==='admin'?{runtime:'系统运行日志',settings:'系统配置',backup:'数据备份'}:{})};
       return menus;
     });
     const titles=computed(()=>Object.assign({},...Object.values(groups.value)));
-    const planned={permissions:'细分角色权限与授权范围',toggle:'按环境启用或停用助手',prompt:'管理提示词的版本和发布',tools:'控制助手可用的业务工具',yuque:'统一管理语雀连接。当前文档导入位于企业知识中心。',feishu:'统一管理飞书连接。当前文档导入位于企业知识中心。',zentao:'统一管理禅道连接。当前 Bug 导入位于小卡助手。',git:'关联代码仓库与提交',ci:'关联流水线和发布记录',settings:'统一维护运行参数',backup:'配置备份和恢复策略'};
+    const planned={toggle:'按环境启用或停用助手',prompt:'管理提示词的版本和发布',tools:'控制助手可用的业务工具',yuque:'统一管理语雀连接。当前文档导入位于企业知识中心。',feishu:'统一管理飞书连接。当前文档导入位于企业知识中心。',zentao:'统一管理禅道连接。当前 Bug 导入位于小卡助手。',git:'关联代码仓库与提交',ci:'关联流水线和发布记录',settings:'统一维护运行参数',backup:'配置备份和恢复策略'};
     const accepted=computed(()=>(stats.value?.feedback.accepted||0)+(stats.value?.feedback.edited||0));
     const decided=computed(()=>accepted.value+(stats.value?.feedback.rejected||0));
     const filters=reactive({});
-    const advanced=ref(false), reqTab=ref('pool'), reqInput=ref(null);
+    const story=Vue.inject('storyDesk',null);
+    const advanced=ref(false), reqInput=ref(null);
+    const reqTab=computed({get:()=>props.section||'pool',set:value=>emit('update:section',value)});
     const selectedFilters=computed(()=>Object.keys(fields).filter(k=>filters[k]));
     const options=computed(()=>{
       const active=(cfg.value?.spaces || []).filter(s=>spaces.value==='*'||s.id===spaces.value);
-      return Object.fromEntries(Object.keys(fields).map(k=>[k,[...new Set(active.flatMap(s=>s.options[k]))].sort()]));
+      return Object.fromEntries(Object.keys(fields).map(k=>[k,[...new Set(active.flatMap(s=>s.options[k] || []))].sort()]));
     });
     async function lookup(code=''){
       reqTab.value='links';
@@ -505,7 +508,11 @@ window.PlatformPanel = {
           stats.value=null;
           stats.value=await props.api(base+'/metrics');
         }
-        if(['staff','newUser','users'].includes(name)) staff.value=await props.api(base+'/jobs');
+        if(['staff','newUser','users','permissions'].includes(name)){
+          staff.value=null;
+          const result=await props.api(base+'/jobs');
+          if(tab.value===name)staff.value=result;
+        }
       } catch(e){error.value=e.message;}
     }
     async function save(u){
@@ -513,6 +520,18 @@ window.PlatformPanel = {
         await props.api(base+'/jobs',{method:'PUT',json:{user_id:u.id,jobs:u.jobs}});
         ElementPlus.ElMessage.success('角色已更新，成员刷新工作台后可见');
       } catch(e){error.value=e.message;}
+    }
+    async function saveTransfer(u){
+      if(u.saving)return;
+      u.saving=true;
+      error.value='';
+      try{
+        u.transfer=await props.api(base+'/transfer',{method:'PUT',json:{user_id:u.id,...u.transfer}});
+        ElementPlus.ElMessage.success('权限已保存，成员刷新页面后可见');
+      }catch(e){
+        if(tab.value==='permissions')await change('permissions');
+        error.value=e.message;
+      }finally{u.saving=false;}
     }
     const searching=ref(false), searched=ref('');
     const matches=ref(null), cursor=ref(1);
@@ -561,13 +580,13 @@ window.PlatformPanel = {
       }finally{if(ticket===id)busy.value=false;}
     }
     return {groups,titles,planned,accepted,decided,cfg,ids,matches,cursor,more,searching,searched,tab,spaces,question,turns,busy,history,staff,stats,error,query,links,
-      fields,form,saving,createUser,filters,advanced,options,selectedFilters,
-      reqTab,reqInput,lookup,reset,show,change,save,find,ask};
+      fields,form,saving,createUser,saveTransfer,filters,advanced,options,selectedFilters,
+      story,reqTab,reqInput,lookup,reset,show,change,save,find,ask};
   },
   template:`
     <section v-if="embedded" class="antank-panel ap-product">
           <div class="ap-toolbar">
-            <small v-if="learning">员工学习 · 已授权的标准产品知识</small>
+            <small v-if="learning">员工学习 · 已公开的标准产品知识</small>
             <el-select v-else-if="cfg?.spaces.length>1" v-model="spaces" aria-label="知识空间" title="切换知识空间将开启新对话" @change="reset(true)">
               <el-option value="*" label="全部知识空间"/>
               <el-option v-for="s in cfg.spaces" :key="s.id" :value="s.id" :label="s.name"/>
@@ -589,7 +608,7 @@ window.PlatformPanel = {
                 <el-option v-for="v in options[k]" :key="v" :value="v" :label="v"/>
               </el-select>
             </div>
-            <small>留空不限。选择项目、产品或版本后，同时检索适用的通用资料。更改范围将开启新对话。</small>
+            <small>请选定一个知识空间和产品以匹配已上线规则。未选项目、模块、版本或环境时只匹配对应维度通用的规则。指定环境时仅查已上线规则，普通文档不含环境信息。更改范围将开启新对话。</small>
           </div>
           <div v-if="!turns.length" class="ap-welcome">
             <strong>想了解哪条产品规则？</strong>
@@ -599,7 +618,7 @@ window.PlatformPanel = {
             <article v-for="(t,i) in turns" :key="i">
               <strong>{{t.q}}</strong>
               <product-answer :turn="t" :api="api"></product-answer>
-              <small v-if="t.mode==='empty' && learning">仅搜索已授权的标准产品资料，可联系产品负责人核对授权范围。</small>
+              <small v-if="t.mode==='empty' && learning">仅搜索已向员工公开的标准资料，可联系产品负责人核对公开范围。</small>
               <small v-if="t.mode==='empty' && user.role==='admin'">可在「企业知识中心 → 管理语雀与飞书文档」检查产品助手授权。</small>
             </article>
           </section>
@@ -615,11 +634,18 @@ window.PlatformPanel = {
           <button aria-label="返回工作台" class="ks-back" @click="$emit('home')">返回工作台</button>
           <strong>需求中心</strong>
           <button :class="{current:reqTab==='pool'}" @click="reqTab='pool'">需求池</button>
-          <small>规划中</small><button v-for="t in ['产品与技术设计','缺陷跟踪','发布与验收']" disabled>{{t}}</button>
+          <template v-if="story?.enabled">
+            <small>需求与交付</small>
+            <button v-for="(label,key) in {overview:'需求全景',changes:'变更与评审',criteria:'验收依据',checks:'协同复核'}" :key="key" @click="story.show(null,key)">{{label}}</button>
+          </template>
+          <small>决策与度量</small>
+          <button v-for="(label,key) in {cockpit:'研发决策驾驶舱',efficiency:'AI 效能评估'}" :key="key" :class="{current:reqTab===key}" @click="reqTab=key">{{label}}</button>
         </nav>
       </split-pane>
       <main class="ka-page antank-panel">
-      <requirement-pool v-if="user.agents.kasiqa || user.agents.project || user.agents.product" :user="user" :api="api" :library-id="libraryId" :busy="jobBusy"
+      <team-insights v-if="['cockpit','efficiency'].includes(reqTab)" :key="reqTab" :mode="reqTab" :api="api" :user="user" :busy="jobBusy"
+        @open-team="$emit('open-team',$event)" @open-job="$emit('open-job',$event)"/>
+      <requirement-pool v-else-if="user.agents.kasiqa || user.agents.project || user.agents.product" :user="user" :api="api" :library-id="libraryId" :busy="jobBusy"
         @view-case="$emit('view-case',$event)" @resume="$emit('resume',$event)"/>
       <div v-else><h1>需求池</h1><p>当前角色无权查看需求池。</p>      </div></main>
     </section>
@@ -636,9 +662,11 @@ window.PlatformPanel = {
       </split-pane>
       <main class="ka-page antank-panel" :key="tab"><div>
         <p>平台管理　/　{{titles[tab]}}</p>
-        <scheduler-panel v-if="user.role==='admin' && tab==='scheduler'" :api="api" :agents="user.agents"/>
+        <team-insights v-if="tab==='efficiency'" mode="efficiency" :api="api" :user="user"/>
+        <scheduler-panel v-else-if="user.role==='admin' && tab==='scheduler'" :api="api" :agents="user.agents"/>
         <model-settings v-else-if="user.role==='admin' && tab==='model'" :api="api"/>
         <runtime-logs v-else-if="user.role==='admin' && tab==='runtime'" :api="api"/>
+        <ai-security v-else-if="user.role==='admin' && tab==='security'" :api="api" @open-permissions="show('permissions')" @open-knowledge="$emit('knowledge-access')"/>
         <execution-trace v-else-if="user.role==='admin' && tab==='traces'" :api="api"/>
         <h1 v-else>{{titles[tab]}}</h1>
         <slot v-if="user.role==='admin' && tab==='model'" name="model"></slot>
@@ -651,7 +679,23 @@ window.PlatformPanel = {
         </template>
         <template v-else-if="tab==='users'">
           <p><el-button type="primary" @click="show('newUser')">创建账号</el-button></p>
-          <article v-for="u in staff?.users" :key="u.id"><b>{{u.name}} · {{u.username}}</b>　{{u.role==='admin'?'管理员':u.jobs.map(k=>staff.labels[k]).join('、')}}</article>
+          <article v-for="u in staff?.users" :key="u.id"><b>{{u.name}} · {{u.username}}</b>　{{u.role==='admin'?'管理员':u.jobs.map(k=>staff.labels[k]).join('、')||'未分配角色'}}</article>
+        </template>
+        <template v-else-if="tab==='permissions' && user.role==='admin'">
+          <p>测试成员默认不能下载原件或导出用例。请按工作需要单独授权。移除测试角色将撤销这两项权限。</p>
+          <p>「下载原件」允许查看用例附件和归档原图、将归档复制为 PRD 及查看副本配图。「导出用例」包括标准 Excel、搜索结果及客户模板预览与导出。授权不会扩大资料的可见范围。</p>
+          <div class="kw-staff" v-for="u in staff?.users" :key="u.id">
+            <div><strong>{{u.name}}</strong><br><small>{{u.username}}</small></div>
+            <span v-if="u.role==='admin'">管理员 · 已有两项权限</span>
+            <span v-else-if="!u.jobs.includes('QA')">请先在「角色管理」分配测试角色</span>
+            <template v-else>
+              <div>
+                <el-checkbox v-model="u.transfer.download" :disabled="u.saving">下载原件</el-checkbox>
+                <el-checkbox v-model="u.transfer.export" :disabled="u.saving">导出用例</el-checkbox>
+              </div>
+              <el-button @click="saveTransfer(u)" :loading="u.saving">保存权限</el-button>
+            </template>
+          </div>
         </template>
         <usage-panel v-else-if="['metrics','tokens','cost'].includes(tab)" :key="user.role" :api="api" :tab="tab" :admin="user.role==='admin'"/>
         <template v-else-if="['feedback','rate'].includes(tab) && stats">
@@ -660,12 +704,12 @@ window.PlatformPanel = {
           <p>直接采纳 {{stats.feedback.accepted||0}}　修改采纳 {{stats.feedback.edited||0}}　丢弃 {{stats.feedback.rejected||0}}</p>
         </template>
         <template v-if="user.role==='admin' && tab==='staff'">
-          <p>一个账号可以拥有多个角色。管理员可查看全部 Agent。更改后，请成员刷新页面。</p>
+          <p>一个账号可以拥有多个角色。管理员可查看全部 Agent。未分配角色的成员没有测试权限。移除测试角色会撤销下载与导出授权。更改后，请成员刷新页面。</p>
           <div class="kw-staff" v-for="u in staff?.users" :key="u.id">
             <div><strong>{{u.name}}</strong><br><small>{{u.username}}</small></div>
             <span v-if="u.role==='admin'">管理员 · 全部 Agent</span>
             <template v-else>
-              <el-select v-model="u.jobs" multiple :aria-label="u.username+'的角色'">
+              <el-select v-model="u.jobs" multiple placeholder="未分配角色" :aria-label="u.username+'的角色'">
                 <el-option v-for="k in staff.options" :key="k" :value="k" :label="staff.labels[k]"/>
               </el-select>
               <el-button @click="save(u)" :disabled="!u.jobs.length">保存</el-button>

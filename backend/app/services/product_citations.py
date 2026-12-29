@@ -5,23 +5,26 @@ import re
 from fastapi import HTTPException
 from sqlalchemy.orm import undefer
 
-from ..ai_platform.registry import visible
+from ..ai_platform.registry import roles, visible
 from ..models import ArchiveDocument, EnterprisePassage, EnterpriseSource, User
-from . import archive_knowledge, enterprise, object_storage
+from . import archive_knowledge, enterprise, knowledge_acl, object_storage
 
 
 def _authorized(db, user, pid, learn):
-    if learn and not enterprise.can_learn(db, user):
+    if learn and user.role != "admin" and not roles(db, user):
         raise HTTPException(403, "需要授权岗位才能访问标准产品知识")
     agents = visible(db, user)
     if not learn and agents.get("product", {}).get("planned", True):
         raise HTTPException(403, "未开放产品知识助手")
     scope = enterprise._scope(None, "", "", "", True, space_id="*", standard_only=learn)
     row = (db.query(EnterpriseSource, EnterprisePassage.location).join(EnterprisePassage)
-           .filter(EnterprisePassage.id == pid, *scope).populate_existing().first())
+           .filter(EnterprisePassage.id == pid, *scope, knowledge_acl.source_filter(user, learn=learn))
+           .populate_existing().first())
     if not row or not pid.startswith(f"ek:{row[0].id}:{row[0].revision}:"):
         raise HTTPException(404, "该引用已变更或不在授权范围内，请重新提问")
-    return row[0], row[1], "kasiqa" in agents and not learn
+    from .auth import transfer_flags, TransferGrant
+    can_download = transfer_flags(user, roles(db, user), db.get(TransferGrant, user.id))["download"]
+    return row[0], row[1], can_download and not learn
 
 
 def _archive(db, source):
@@ -69,6 +72,14 @@ def _read_oss(key, title, url, body, approved):
 
 
 def read(db, user, pid, learn):
+    from ..ai_platform.data_safety import redact
+    result = _read(db, user, pid, learn)
+    for key in ("title", "location", "body_text"):
+        result[key] = redact(result[key])
+    return result
+
+
+def _read(db, user, pid, learn):
     source, location, can_view_assets = _authorized(db, user, pid, learn)
     result = dict(title=source.title, revision=source.revision, location=location, storage="本地知识快照")
     doc, approved = _archive(db, source)

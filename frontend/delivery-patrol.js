@@ -7,6 +7,8 @@ window.DeliveryPatrol = {
     const {inspect,decide,preview,link}=inject('deliveryPatrol')
     const openFlow=inject('openRiskCollaboration',null)
     const plan=ref(null)
+    const desk=inject('storyDesk',null)
+    const evidence=id=>desk.show({project_id:props.d.project.id,id,kind:'stories'},'criteria')
     const flowLabel={active:'协作中',completed:'协作已完成',stopped:'协作已停止'}
     async function checkFlow(item){
       const project=props.d.project.id
@@ -59,7 +61,7 @@ window.DeliveryPatrol = {
       const ok=await decide({key:item.key,token:item.token,choice:defer?'明天提醒':choice.value,note:defer?'':note.value.trim()})
       if(ok)editor.value=null
     }
-    return {team,plan,flowLabel,checkFlow,linkFlow,showFlow,openFlow,versions,selected,selectVersion,current,findings,pending,review,notices,rows,name,time,tone,inspect,editor,choice,note,edit,record}
+    return {team,plan,desk,evidence,flowLabel,checkFlow,linkFlow,showFlow,openFlow,versions,selected,selectVersion,current,findings,pending,review,notices,rows,name,time,tone,inspect,editor,choice,note,edit,record}
   },
   template:`
   <div v-if="!team" class="rd-panel rd-empty">暂无巡检结果，请刷新后重试。</div>
@@ -93,6 +95,9 @@ window.DeliveryPatrol = {
         <div><dt>任务已完成</dt><dd>{{current.done}} / {{current.tasks}}</dd></div>
         <div><dt>未关闭迭代 Bug</dt><dd>{{current.bugs}}</dd></div>
       </dl>
+      <p v-if="current.evidence"><strong>验收依据 {{current.evidence.verified}} / {{current.evidence.total}}</strong>
+        （含人工核验 {{current.evidence.manual}}） · 缺失 {{current.evidence.missing}} · 失效 {{current.evidence.stale}}
+        <small>仅计算测试执行人已登记且仍有效的依据。</small></p>
       <div v-if="!current.issues.length" class="rdi-safe">当前检查项全部通过，请发版人确认实际发布窗口。</div>
       <article v-for="issue in current.issues" :key="issue.code" class="rdi-check">
         <span class="rd-tag" :class="issue.bad?'bad':'warn'">{{issue.bad?'受阻':'关注'}}</span>
@@ -100,7 +105,7 @@ window.DeliveryPatrol = {
           <strong>{{issue.title}}</strong> <small>· {{issue.ids.length}} 项</small>
           <p>{{issue.advice}}</p>
           <div class="rd-bar">
-            <button v-for="id in issue.ids" :key="id" class="rd-link" @click="open(id)">#{{id}} {{rows.get(id)?.title}}</button>
+            <button v-for="id in issue.ids" :key="id" class="rd-link" @click="desk?.enabled&&issue.code.startsWith('evidence_')?evidence(id):open(id)">#{{id}} {{rows.get(id)?.title}}</button>
           </div>
         </div>
       </article>

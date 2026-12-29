@@ -4,7 +4,7 @@ from io import BytesIO
 from uuid import uuid4
 
 from PIL import Image
-from test_core import client
+from test_core import add_tester, client
 
 from app.db import SessionLocal
 from app.models import User
@@ -13,10 +13,10 @@ from app.services.auth import create_token
 BASE = "/api/support"
 
 
-def member(name="小李"):
+def member(name="小李", *, download=False):
     with SessionLocal() as db:
         user = User(username="support_" + uuid4().hex, display_name=name, password_hash="unused")
-        db.add(user)
+        add_tester(db, user, download=download)
         db.commit()
         return {"Authorization": "Bearer " + create_token(user)}
 

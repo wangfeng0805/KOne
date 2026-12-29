@@ -241,8 +241,10 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await page.getByText('全部已授权产品知识',{exact:true}).waitFor();
       assert.equal(await page.locator('.ap-product .el-select:visible').count(),0);
       await button('高级筛选').click();
-      assert.equal(await page.locator('.ap-scopes .el-select:visible').count(),5);
-      await page.locator('.ap-scopes .el-select').last().click();
+      const scopes=page.locator('.ap-scopes');
+      const filters=await scopes.getByRole('combobox').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('aria-label')));
+      assert.deepEqual(filters,['产品','模块','项目','版本','环境','业务领域','知识类型']);
+      await scopes.locator('.el-select').filter({has:page.getByRole('combobox',{name:'知识类型'})}).click();
       await page.getByRole('option',{name:'PRD'}).click();
       await button('清空筛选').click();
       await button('收起筛选').click();

@@ -13,7 +13,7 @@ from app.db import SessionLocal
 from app.models import GenerationJob, Operation, User
 from app.services.auth import create_token
 from app.services.zentao import ZentaoClient, ZentaoError
-from test_core import client
+from test_core import add_tester, client
 from test_delegate import URL, assign, detail, queue, report
 from test_jobs import turn
 
@@ -26,7 +26,7 @@ def isolated_account(client):
     # Keep synthetic queue and pending rows out of other suites' work reports.
     with SessionLocal() as db:
         user = User(username=ACTOR, password_hash="unused")
-        db.add(user)
+        add_tester(db, user)
         db.commit()
         client.headers["Authorization"] = "Bearer " + create_token(user)
 
@@ -175,7 +175,7 @@ def test_role_account_scope_and_required_precondition(client):
     jid = pending()
     with SessionLocal() as db:
         other = User(username="job_worker_other", password_hash="unused")
-        db.add(other)
+        add_tester(db, other)
         db.flush()
         headers = {"Authorization": "Bearer " + create_token(other)}
         foreign = Worker(actor=other.username, role="kasiqa", number=1, name="其他人")
@@ -185,7 +185,7 @@ def test_role_account_scope_and_required_precondition(client):
         assert change(client, jid, foreign.id, headers=headers).status_code == 404
         for wid in (foreign.id, wrong_role.id, uuid4().hex):
             assert change(client, jid, wid).status_code == 404
-        db.add(Profile(user_id=other.id, jobs=["PM"]))
+        db.merge(Profile(user_id=other.id, jobs=["PM"]))
         db.commit()
         assert change(client, jid, foreign.id, headers=headers).status_code == 403
     for employee in (None, "product"):

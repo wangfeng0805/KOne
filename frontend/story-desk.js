@@ -4,8 +4,9 @@ window.StoryDesk = (() => {
   const tabs={overview:'交付进度',changes:'变更与评审',criteria:'验收依据',checks:'协同复核'}
   const labels={requests:'用户需求',tasks:'任务',bugs:'迭代 Bug',iterations:'迭代',versions:'版本'}
   const views={project:'项目',development:'研发',product:'产品',kasiqa:'测试',devops:'发版'}
+  const selection=()=>({ordinals:[],execution_id:null,reference:'',result:''})
   const blank=()=>({visible:false,busy:false,writing:false,error:'',notice:'',list:null,target:null,fromInbox:false,
-    project:0,q:'',offset:0,tab:'overview',role:'',info:null,impact:null,ai:null,pending:null,keys:[],note:'',replies:{}})
+    binding:selection(),project:0,q:'',offset:0,tab:'overview',role:'',info:null,impact:null,ai:null,pending:null,keys:[],note:'',replies:{}})
   const url=item=>[item.project_id,item.story_id||item.id].join('/')
   const read={cache:'no-store',quiet:true}
   function useStoryDesk({user,api,libraryId,openItem,collab,onFocus}){
@@ -29,7 +30,7 @@ window.StoryDesk = (() => {
       if(s.writing||s.pending)return
       const n=++sequence
       Object.assign(s,{target:item,info:null,impact:null,ai:null,busy:true,notice:'',error:'',pending:null,
-        list:null,keys:[],note:'',replies:{}})
+        list:null,keys:[],note:'',replies:{},binding:selection()})
       select(tab)
       try{
         if(item){
@@ -78,6 +79,13 @@ window.StoryDesk = (() => {
         if(!result)return
         Object.assign(body,{id:entry.id,key:slot.key,result})
         message='提交后将记录你的复核结论。正式评审、验收和发布仍在原业务页办理。'
+      }else if(action==='evidence'){
+        const {ordinals,execution_id,reference,result}=s.binding
+        if(!s.impact.can_bind||!ordinals.length||execution_id===null)return
+        Object.assign(body,{revision:s.impact.evidence_revision,ordinals:[...ordinals],execution_id,
+          reference:execution_id?'':reference.trim(),result:result.trim()})
+        const label=execution_id?'执行 #'+execution_id:'人工核验 '+reference
+        message='确认 '+label+' 覆盖第 '+ordinals.join('、')+' 项标准？本次登记替代所选标准的原依据，保留历史记录。'
       }else if(action==='review'){
         message='将当前需求和授权 PRD 的文字摘录交给平台配置的模型，按当前模式可能发送至云端并消耗 Token。结果仅供本次核对。'
       }else return
@@ -94,6 +102,13 @@ window.StoryDesk = (() => {
         if(n!==sequence)return
         if(action==='review'){
           s.ai=out;s.notice='AI 建议仅供核对，不改变评审结论。'
+        }else if(action==='evidence'){
+          s.impact=out;s.binding=selection()
+          s.notice='已登记验收依据。产品验收和发版仍需分别确认。'
+          try{
+            const updated=await api('/api/home/stories/'+url(s.target),read)
+            if(n===sequence)s.info=updated
+          }catch{if(n===sequence)s.error='请刷新查看最新交付进度。'}
         }else{
           s.impact=out
           if(action==='request'){s.keys=[];s.note=''}
@@ -116,8 +131,9 @@ window.StoryDesk = (() => {
   }
 
   const Center={
-    props:['ctrl'],
-    setup({ctrl}){
+    props:['ctrl','statusLabels','jobBusy'],
+    emits:['open-job'],
+    setup({ctrl},{emit}){
       const s=ctrl.s
       const info=computed(()=>s.info)
       const data=computed(()=>s.impact)
@@ -125,7 +141,12 @@ window.StoryDesk = (() => {
       const enrolled=key=>data.value.history.some(row=>!row.stale&&row.items.some(i=>i.key===key&&i.status==='待复核'))
       const stamp=value=>String(value||'').replace('T',' ').slice(0,16)
       return {s,info,data,snapshot,tabs,labels,enrolled,stamp,
-        confirmations:{reply:'确认提交',request:'确认发起',review:'确认调用'},
+        openJob({job_id,worker_id}){
+          if(s.writing||s.pending)return
+          ctrl.close()
+          emit('open-job',{job_id,worker_id})
+        },
+        confirmations:{evidence:'确认登记',reply:'确认提交',request:'确认发起',review:'确认调用'},
         toggle(){s.fromInbox=!s.fromInbox;ctrl.search()},
         selectTarget(row){ctrl.load(row,s.fromInbox?'checks':s.tab)}}
     },
@@ -247,13 +268,62 @@ window.StoryDesk = (() => {
               </div>
             </section>
             <section v-else-if="s.tab==='criteria'">
-              <p class="sp-tip">逐条核对实际结果。整体计划通过不能证明每条标准已满足，正式验收请前往研发需求。</p>
-              <article v-for="(c,i) in data.criteria" :key="i" class="sp-box">
-                <span class="sp-tag">{{c.status}}</span><b>{{c.text}}</b>
-                <p v-for="e in c.evidence">{{e}}</p>
+              <div v-if="data.coverage" class="sp-tip">
+                <b>有效依据 {{data.coverage.verified}} / {{data.coverage.total}}</b>（含人工核验 {{data.coverage.manual}} 项）
+                · 缺失 {{data.coverage.missing}} · 失效 {{data.coverage.stale}}
+                <small>{{data.round_id?'评审第 '+data.round_id+' 轮':'本地需求'}} · 文字匹配只提供线索。计划整体通过也需逐条核对。</small>
+                <small v-if="data.can_bind">勾选同一次核验覆盖的标准，在下方登记。请勿填写密钥和个人信息。</small>
+                <small v-else>由持有测试和评审资料权限的测试执行人从测试中到发布前登记。</small>
+              </div>
+              <article v-if="snapshot.analysis_job" class="sp-box">
+                <div class="sp-flex">
+                  <b>本轮小卡任务</b>
+                  <span class="sp-tag">{{statusLabels?.[snapshot.analysis_job.status]||'待核对'}}</span>
+                  <span>{{snapshot.analysis_job.point_count}} 个测试点 · {{snapshot.analysis_job.draft_count}} 条草稿</span>
+                  <button :disabled="s.writing||!!s.pending||jobBusy" @click="openJob(snapshot.analysis_job)">打开小卡任务</button>
+                </div>
+                <details v-if="snapshot.analysis_job.accepted.length">
+                  <summary>可追溯的采纳记录（{{snapshot.analysis_job.accepted.length}}）</summary>
+                  <p v-for="link in snapshot.analysis_job.accepted" :key="link.case_id">
+                    {{link.point_ids.join('、')}} → 用例 #{{link.case_id}}
+                    <small v-if="link.revision!==1">已修订，请重新核对测试点</small>
+                  </p>
+                </details>
               </article>
+              <article v-for="(c,i) in data.criteria" :key="i" class="sp-box">
+                <label class="sp-flex">
+                  <input v-if="data.can_bind" type="checkbox" v-model="s.binding.ordinals" :value="c.ordinal">
+                  <span class="sp-tag">{{({verified:'有效',stale:'已失效',missing:'缺少依据'})[c.state]||c.status}}</span>
+                  <b>{{i+1}}. {{c.text}}</b>
+                </label>
+                <p v-if="c.state==='stale'" class="sp-old">核对评审范围、用例修订和最新执行，再重新登记。</p>
+                <div v-if="c.proof">
+                  <p v-if="c.proof.case_id">测试任务 #{{c.proof.task_id}} → 计划 #{{c.proof.plan_id}} → 用例 #{{c.proof.case_id}} r{{c.proof.case_revision}} → 执行 #{{c.proof.execution_id}}
+                    {{c.proof.title}} {{c.proof.executed_by}} {{stamp(c.proof.executed_at)}}</p>
+                  <p v-else>测试任务 #{{c.proof.task_id}} → 人工核验 · {{c.proof.reference}}</p>
+                  <p v-if="c.proof.point_ids?.length">原测试点 · {{c.proof.point_ids.join('、')}}</p>
+                  <p v-if="c.proof.result">{{c.proof.result}}</p>
+                  <small>依据 #{{c.proof.id}} · 成员 #{{c.proof.actor_id}} · {{stamp(c.proof.recorded_at)}}</small>
+                </div>
+                <details v-if="c.evidence.length"><summary>{{c.status}} · 查看匹配线索</summary><p v-for="e in c.evidence">{{e}}</p></details>
+              </article>
+              <form v-if="data.can_bind&&data.criteria.length" class="sp-box" @submit.prevent="ctrl.prepare('evidence')">
+                <div class="sp-flex">
+                  <b>已选 {{s.binding.ordinals.length}} 项</b>
+                  <select v-model="s.binding.execution_id" aria-label="核验方式" required>
+                    <option disabled :value="null">选择通过的执行记录或人工核验</option>
+                    <option :value="0">人工核验</option>
+                    <option v-for="run in data.executions" :key="run.execution_id" :value="run.execution_id">计划 #{{data.plan_id}} · 用例 #{{run.case_id}} r{{run.case_revision}} · {{run.title}} · 执行 #{{run.execution_id}} {{stamp(run.executed_at)}} {{run.executed_by}}</option>
+                  </select>
+                  <input v-if="s.binding.execution_id===0" v-model.trim="s.binding.reference" maxlength="200" required aria-label="人工记录编号" placeholder="人工记录编号或脱敏链接">
+                </div>
+                <small v-if="!data.executions.length">暂无可用执行。可先跟踪或绑定计划，按当前修订和计划环境执行通过后再刷新。</small>
+                <textarea v-model.trim="s.binding.result" rows="2" maxlength="500" :required="s.binding.execution_id===0" aria-label="实际验证结果" placeholder="填写实际验证结果。人工核验时必填，至少 5 字"></textarea>
+                <button class="sp-primary" type="submit" :disabled="!s.binding.ordinals.length||s.binding.ordinals.length>200||s.binding.execution_id===null||(s.binding.execution_id===0&&(!s.binding.reference||s.binding.result.length<5))">登记验收依据</button>
+                <small v-if="s.binding.ordinals.length>200">每次最多登记 200 项。</small>
+              </form>
               <p v-if="!data.criteria.length" class="sp-empty">{{data.restricted?'本轮资料受限。':'未找到可核对的验收标准。'}}</p>
-              <p v-if="snapshot.analysis_job_ids?.length">关联分析任务 · {{snapshot.analysis_job_ids.join('、')}}</p>
+              <p v-if="!snapshot.analysis_job&&snapshot.analysis_job_ids?.length">关联分析任务 · {{snapshot.analysis_job_ids.join('、')}}</p>
               <button @click="ctrl.select('checks')">查看协同复核 →</button>
             </section>
             <section v-else>

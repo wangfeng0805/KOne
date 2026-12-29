@@ -11,7 +11,8 @@ from fastapi import HTTPException
 import numpy as np
 from sqlalchemy.orm import Session
 
-from ..ai_platform import gateway
+from ..ai_platform import data_safety, gateway
+from ..ai_platform.model_mode import current_mode, use_mode
 from ..config import settings
 from ..db import SessionLocal
 from ..models import UserMemory, UserMemoryPreference
@@ -37,7 +38,7 @@ def _embed_one(text: str, *, is_query: bool = False) -> np.ndarray | None:
         if vecs is not None and len(vecs) == 1:
             return np.asarray(vecs[0], dtype=np.float32)
     except Exception as exc:  # noqa: BLE001
-        log.debug("user_memory embed skipped: %s", exc)
+        log.debug("user_memory embed skipped: %s", type(exc).__name__)
     return None
 
 
@@ -379,7 +380,7 @@ def _extract_memory_item(question: str, answer: str, product: str = "") -> dict 
                     prod = str(parsed.get("product") or product or "").strip()[:128]
                     return {"category": cat, "product": prod, "content": content[:200]}
         except Exception as exc:  # noqa: BLE001
-            log.debug("memory LLM extraction skipped: %s", exc)
+            log.debug("memory LLM extraction skipped: %s", type(exc).__name__)
             return None
     return None
 
@@ -404,16 +405,21 @@ def record_from_turn(user_id: int, question: str, answer: str, *, product: str =
                 source_query=(question or "").strip()[:200],
             )
     except Exception as exc:  # noqa: BLE001
-        log.debug("record_from_turn failed: %s", exc)
+        log.debug("record_from_turn failed: %s", type(exc).__name__)
         return None
 
 
 def record_from_turn_async(user_id: int, question: str, answer: str, *, product: str = "") -> None:
     if not user_id or not question or not answer:
         return
-    Thread(
-        target=record_from_turn,
-        args=(user_id, question, answer),
-        kwargs={"product": product},
-        daemon=True,
-    ).start()
+    # Do not transfer restricted knowledge into memory or a new background context.
+    if data_safety.restricted() or data_safety.references((question, answer, product)):
+        return
+    mode = current_mode()
+    question, answer, product = data_safety.redact_batch([question, answer, product])
+
+    def record():
+        with use_mode(mode):
+            record_from_turn(user_id, question, answer, product=product)
+
+    Thread(target=record, daemon=True).start()

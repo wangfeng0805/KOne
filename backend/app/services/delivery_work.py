@@ -70,10 +70,14 @@ def action(c):
         ids = {i['id'] for i in its}
         stories = [s for s in c.all('stories') if s['iteration_id'] in ids]
         verify_release(c, stories)
+        from .delivery_evidence import release
+        evidence = release(c, v, stories)
         note = c.text('note')
         c.update(v,status='已发布',branch='release/'+v['title'],done_at=c.now,
-                 assignee=c.uid,done_by=c.uid,release_note=note)
+                 assignee=c.uid,done_by=c.uid,release_note=note,**evidence)
         c.event(v,'登记版本发布',note)
+        if evidence['exception_reason']:
+            c.event(v,'验收依据例外发布',evidence['exception_reason'])
         for s in stories:
             c.update(s,status='已发布',done_at=c.now,assignee=0)
             c.event(s,'随版本发布',v['branch'])

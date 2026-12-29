@@ -196,15 +196,19 @@ def test_only_published_prd_graphs_are_shared_even_when_the_caption_does_not_cha
         design_graph.store_attachment(db, att.id, 1, figma._graph(frame, {}, "Abc123", "8:9", "111"))
         db.commit()
 
-        def suggestions():
+        actor = db.query(User).filter_by(role="admin").first()
+        assert actor is not None
+
+        def suggestions(user=actor):
             db.expire_all()
             return str(design_graph.report(db, 1, attachment_id=att.id, product="订单管理",
-                                           for_job=True)["candidates"])
+                                           for_job=True, user=user)["candidates"])
 
         try:
             insert("111", "已核对的明细")
             assert suggestions() == "[]"
             source = publish()
+            assert suggestions(None) == "[]"
             assert "已核对的明细" in suggestions()
             new = insert("222", "变更后的退款页面")
             assert not new["promoted_source"]["content_current"]

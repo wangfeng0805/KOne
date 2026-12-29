@@ -201,10 +201,13 @@ def test_manual_create_and_ai_multi_version_compare(client, monkeypatch):
             choices=[NS(message=NS(content="2026 版将免手续费窗口从 24h 调整为 48h [文档1][文档2]。"))],
             usage=NS(prompt_tokens=120, completion_tokens=40),
         )
-    monkeypatch.setattr(llm, "chat_client", lambda: NS(chat=NS(completions=NS(create=fake_create))))
+    # Archived documents are restricted to local inference even with a cloud key.
+    monkeypatch.setattr(llm.settings, "LOCAL_CHAT_MODEL", "test-local")
+    monkeypatch.setattr(llm.ollama, "complete", fake_create)
+    monkeypatch.setattr(llm, "cloud_client", lambda *a: pytest.fail("Archive leaked to a cloud client"))
 
     # Send in reverse order — backend must sort oldest → newest and inject deprecation note!
-    res = client.post(ARCHIVE + "/analyze", json={
+    res = client.post(ARCHIVE + "/analyze", headers={"X-AI-Mode": "local"}, json={
         "doc_ids": [id2, id1],
         "mode": "compare",
         "question": "免手续费窗口怎么变了？",

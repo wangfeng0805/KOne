@@ -7,14 +7,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import User
+from ..services.ai_safety import check_request
+from ..services.knowledge_acl import require_project, require_relabel
+from ..models import FeatureSpec, User
 from ..services.archive_knowledge import product_options
 from ..services import (
     feature_extractor as fe, feature_prd, feature_specs as fs, object_storage, prd_templates, prd_precheck,
 )
 from ..ai_platform.registry import roles
 from ..models.knowledge import PrdFile
-from ..services.auth import current_user, require_admin, require_qa
+from ..services.auth import check_transfer, current_user, require_admin, require_qa
 from .enterprise import Label
 
 router = APIRouter(prefix="/api/enterprise/features", tags=["功能点 PRD 澄清工作区"])
@@ -132,6 +134,7 @@ def listing(
 
 @router.post("", status_code=201)
 def create(body: FeatureCreate, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    require_project(db, user, body.library_id, body.project)
     return fs.create_feature(db, actor=user.username, **body.model_dump())
 
 
@@ -212,8 +215,12 @@ def files(library_id: int = Query(1, ge=1), product: str = "", module_name: str 
 @router.post("/files", status_code=201)
 def create_file(body: FileCreate, db: Session = Depends(get_db), user: User = Depends(file_user)):
     restricted = author_only(db, user)
+    require_project(db, user, body.library_id, body.project)
     if restricted and (body.library_id != 1 or body.archive_id is not None):
         raise HTTPException(403, "产品角色仅可在默认资料库中新建独立 PRD")
+    if body.archive_id is not None:
+        # The editable PRD imports archive images at their original resolution.
+        check_transfer(db, user, "download")
     modules = product_options(db, body.library_id)["product_modules"].get(body.product)
     if modules is None or (body.module_name and body.module_name not in modules):
         raise HTTPException(422, "请从系统目录选择产品及对应模块")
@@ -231,6 +238,7 @@ def detail(feature_id: int, library_id: int = Query(1, ge=1), db: Session = Depe
 @router.put("/{feature_id}")
 def update(feature_id: int, body: FeatureUpdate, db: Session = Depends(get_db), user: User = Depends(document_user)):
     restricted = author_only(db, user)
+    require_relabel(db, user, FeatureSpec, body.library_id, feature_id, body.project)
     if restricted and (body.status is not None or body.module_id is not None):
         raise HTTPException(403, "产品角色不能更改核验状态或用例库关联")
     return fs.update_feature(db, feature_id=feature_id, actor=user.username, author_only=restricted, **body.model_dump())
@@ -263,6 +271,7 @@ def unbind(
 
 @router.post("/{feature_id}/synthesize")
 def synthesize(feature_id: int, body: SynthesizeReq, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    check_request(user.username, "prd", body.instruction)
     return fs.synthesize_prd(db, feature_id=feature_id, actor=user.username, **body.model_dump())
 
 
@@ -292,6 +301,9 @@ def upload_image(feature_id: int, file: UploadFile, library_id: int = Query(1, g
 def get_image(feature_id: int, image_id: str, library_id: int = Query(1, ge=1),
               db: Session = Depends(get_db), user: User = Depends(document_user)):
     image = feature_prd.read_image(db, library_id, feature_id, user.username, image_id)
+    prd = db.get(PrdFile, feature_id)
+    if prd and prd.archive_id is not None:
+        check_transfer(db, user, "download")
     return Response(object_storage.read(image), media_type=image.media_type, headers={
         "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'",
@@ -368,4 +380,5 @@ class PrdAskReq(BaseModel):
 @router.post("/{feature_id}/ask")
 def ask_prd_ai(feature_id: int, body: PrdAskReq, library_id: int = Query(1, ge=1),
                db: Session = Depends(get_db), user: User = Depends(document_user)):
+    check_request(user.username, "prd", body.question)
     return feature_prd.ask_ai(db, library_id, feature_id, user, **body.model_dump())

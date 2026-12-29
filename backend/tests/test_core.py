@@ -21,6 +21,16 @@ def client():
         yield c
 
 
+def add_tester(db, user, *, download=False):
+    """Explicit test fixture. Production users without profiles have no QA rights."""
+    from app.models import Profile, TransferGrant
+    db.add(user)
+    db.flush()
+    db.add(Profile(user_id=user.id, jobs=["QA"]))
+    if download:
+        db.add(TransferGrant(user_id=user.id, download=True))
+
+
 def _xlsx(rows):
     wb = Workbook()
     ws = wb.active
@@ -148,11 +158,12 @@ def _call(cid, name, args):
 
 
 class FakeLLM:
-    """按脚本依次返回：检索 → 提交草稿 → final_answer。"""
+    """检索和已确认的生成分别在两个受限阶段执行。"""
 
     def __init__(self):
         self.turns = [
             [_call("c1", "search_cases", {"query": "次卡 核销"})],
+            [_call("first", "final_answer", {"answer": "已检索。", "card_intent":"none"})],
             [_call("c2", "propose_cases", {"basis": "参考 #1", "cases": [
                 {"title": "次卡转赠-转赠后原持有人核销", "module_path": "会员卡/次卡", "priority": 1,
                  "steps": [{"step": "A 转赠次卡给 B", "expected": "转赠成功"},
@@ -176,12 +187,15 @@ def agent_events(message, session_id, library_id=1, **payload):
 
 def test_agent_generates_drafts_and_accept(client, monkeypatch):
     from app.agent import loop
-    monkeypatch.setattr(loop, "chat_client", lambda: FakeLLM())
+    fake = FakeLLM()
+    monkeypatch.setattr(loop, "chat_client", lambda: fake)
     lib_id = client.get("/api/libraries").json()[0]["id"]
     from test_jobs import story_fixture
-    events = agent_events("次卡支持转赠，生成用例", "gift", lib_id)
+    events = agent_events("查询次卡核销用例", "gift-query", lib_id)
+    assert any(e.get("label") == "检索历史用例" for e in events)
+    events = agent_events("次卡支持转赠，生成用例", "gift", lib_id, card_action={"type":"confirm_generation"})
     labels = [e["label"] for e in events if e["type"] == "step"]
-    assert "检索历史用例" in labels and "批量生成用例草稿" in labels
+    assert "批量生成用例草稿" in labels
     assert "".join(e["text"] for e in events if e["type"] == "token") == "已生成 1 条用例草稿。"
     cards = [e["card"] for e in events if e["type"] == "card"]
     assert cards[0]["type"] == "case_drafts" and cards[0]["items"][0]["title"].startswith("次卡转赠")
@@ -228,12 +242,14 @@ def test_prd_upload_decision_card_and_batch_generation(client, monkeypatch):
 
         def _create(self, **kw):
             sys_msg = kw["messages"][0]["content"]
-            assert "次卡续卡PRD.docx" in sys_msg and "提前续卡天数" in sys_msg
+            assert "次卡续卡PRD.docx" not in sys_msg
+            docs = json.loads(kw["messages"][1]["content"])["documents"]
+            assert "次卡续卡PRD.docx" in docs and "提前续卡天数" in docs
             calls = self.turns.pop(0)
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=calls))])
 
     monkeypatch.setattr(loop, "chat_client", lambda: Phase1LLM())
-    evs1 = agent_events("", "prd-s1", attachment_ids=[up["id"]])
+    evs1 = agent_events("", "prd-s1", attachment_ids=[up["id"]], card_action={"type":"analyze"})
     dcards = [e["card"] for e in evs1 if e["type"] == "card"]
     assert dcards and dcards[0]["type"] == "decision_card"
     assert dcards[0]["meta"]["prd_doc"] == "次卡续卡PRD.docx"
@@ -390,12 +406,14 @@ def test_zentao_story_tasks_and_references(client, monkeypatch):
 
         def _create(self, **kw):
             sys_msg = kw["messages"][0]["content"]
-            assert "批量上传 9 张图片" in sys_msg and "40013" in sys_msg and "单张不超过 10MB" in sys_msg
+            assert "批量上传 9 张图片" not in sys_msg
+            docs = json.loads(kw["messages"][1]["content"])["documents"]
+            assert "批量上传 9 张图片" in docs and "40013" in docs and "单张不超过 10MB" in docs
             calls = self.turns.pop(0)
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=calls))])
 
     monkeypatch.setattr(loop, "chat_client", lambda: LLM())
-    evs = agent_events("直接生成", "zt-1", attachment_ids=all_ids)
+    evs = agent_events("直接生成", "zt-1", attachment_ids=all_ids, card_action={"type":"confirm_generation"})
     cards = {e["card"]["type"]: e["card"] for e in evs if e["type"] == "card"}
     refs = cards["references"]["items"]
     assert [x["source_type"] for x in refs] == ["zentao_story", "zentao_task", "yuque", "feishu"]

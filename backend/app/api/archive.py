@@ -9,9 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import User
+from ..services.ai_safety import check_request
+from ..models import ArchiveDocument, User
 from ..services import archive_knowledge as ak, yuque_agent
-from ..services.auth import require_admin, require_qa
+from ..services.auth import check_transfer, require_admin, require_qa
+from ..services.knowledge_acl import require_project, require_relabel
 from ..services.object_response import private_file_response
 from .enterprise import Label
 
@@ -110,10 +112,11 @@ def asset(
     ref: str = Query(min_length=1, max_length=512),
     library_id: int = Query(1, ge=1),
     db: Session = Depends(get_db),
-    _: User = Depends(require_qa),
+    user: User = Depends(require_qa),
 ):
     asset = ak.resolve_asset(db, library_id, doc_id, ref)
-    headers = {"Cache-Control": "private, max-age=3600"}
+    check_transfer(db, user, "download")
+    headers = {"Cache-Control": "private, no-store"}
     if asset.path is not None:
         return FileResponse(asset.path, headers=headers)
     with asset.open() as stream:
@@ -144,11 +147,13 @@ def detail(doc_id: int, library_id: int = Query(1, ge=1), db: Session = Depends(
 
 @router.post("", status_code=201)
 def create(body: ArchiveCreate, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    require_project(db, user, body.library_id, body.project)
     return ak.create_archive_doc(db, actor=user.username, **body.model_dump())
 
 
 @router.patch("/{doc_id}/status")
 def set_status(doc_id: int, body: ArchiveStatusUpdate, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    require_relabel(db, user, ArchiveDocument, body.library_id, doc_id, body.project)
     return ak.update_status(db, doc_id=doc_id, actor=user.username, **body.model_dump())
 
 
@@ -180,6 +185,7 @@ class ArchiveImportLinks(BaseModel):
 
 @router.post("/import-links", dependencies=[Depends(yuque_agent.select_reader)])
 def import_links(body: ArchiveImportLinks, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    require_project(db, user, body.library_id, body.project)
     return ak.import_archive_from_links(
         db,
         actor=user.username,
@@ -194,12 +200,13 @@ def upload_file(
     library_id: int = Form(1, ge=1),
     product: str = Form(""),
     module_names_json: str = Form("[]"),
-    project: str = Form(""),
+    project: str = Form("", max_length=128),
     doc_type: str = Form("PRD"),
     auto_promote: bool = Form(True),
     db: Session = Depends(get_db),
     user: User = Depends(require_qa),
 ):
+    require_project(db, user, library_id, project)
     data = file.file.read(ak.max_upload_bytes()+1)
     try:
         parsed_mods = json.loads(module_names_json) if module_names_json else []
@@ -224,4 +231,5 @@ def upload_file(
 
 @router.post("/analyze")
 def analyze(body: ArchiveAnalyze, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    check_request(user.username, "archive", body.question)
     return ak.analyze_archive_docs(db, actor=user.username, **body.model_dump())

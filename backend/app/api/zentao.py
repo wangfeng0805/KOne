@@ -12,6 +12,7 @@ from ..ai_platform import dispatch, interrupts, tracing
 from ..config import settings
 from ..services.audit import record
 from ..db import get_db
+from ..services.ai_safety import check_request
 from ..models import Attachment, GenerationJob, Library, Operation, User
 from ..schemas import DesignSources
 from ..services import jobs, matrix_batches, yuque_browser, yuque_agent, review_files
@@ -161,6 +162,7 @@ def _submit_personal(db: Session, job: GenerationJob, *, priority: int = 1) -> d
 
 
 def _queue_story(body: StoryReq, db: Session, user: User) -> dict:
+    check_request(user.username, "delegate", body.note)
     if len(body.url) > 2048 or "\x00" in body.url or "\x00" in body.note:
         raise HTTPException(422, "请核对需求地址长度和任务说明中的无效字符")
     info = story_info(body.url)

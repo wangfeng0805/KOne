@@ -7,7 +7,7 @@ import threading
 
 from sqlalchemy.orm import Session, undefer_group
 
-from ..ai_platform import gateway
+from ..ai_platform import data_safety, gateway
 from ..ai_platform.model_mode import current_mode, use_mode
 from ..config import settings
 from ..db import SessionLocal
@@ -132,7 +132,7 @@ def create_case(db: Session, data: dict, user: str, source: str = "manual",
     if case_id is not None:
         kwargs["id"] = case_id
     case = TestCase(**kwargs, source=source, owner=user, zentao_id=zentao_id, reviewer=reviewer)
-    if current_mode() == "local":
+    if not data_safety.cloud_enabled():
         case.embed_hash = _LOCAL_PENDING
     db.add(case)
     db.flush()
@@ -171,7 +171,7 @@ def update_case(db: Session, case: TestCase, data: dict, user: str, note: str = 
             setattr(case, k, data[k])
             changed = True
     if changed:
-        if current_mode() == "local":
+        if not data_safety.cloud_enabled():
             case.embed_hash = _LOCAL_PENDING
         elif case.embed_hash == _LOCAL_PENDING:
             case.embed_hash = ""
@@ -190,9 +190,11 @@ def update_case(db: Session, case: TestCase, data: dict, user: str, note: str = 
 def _background_embeddings(case_ids: list[int]) -> None:
     mode = current_mode()
     actor = gateway.current_actor()
+    network = data_safety.cloud_enabled()
 
     def run():
-        with use_mode(mode), (gateway.track(actor) if actor else nullcontext()):
+        with use_mode(mode), (nullcontext() if network else data_safety.local_only()), \
+                (gateway.track(actor) if actor else nullcontext()):
             embed_cases(case_ids)
 
     threading.Thread(target=run, daemon=True).start()
@@ -214,7 +216,7 @@ def sync_index(db: Session, case_ids: list[int], embed_async: bool = True) -> No
         vec = index.upsert(case, path, sync_qdrant=False)
         if vec is not None:
             batch_vecs.append((case.id, vec))
-        elif current_mode() == "local":
+        elif not data_safety.cloud_enabled():
             case.embed_hash = _LOCAL_PENDING
     field_search.refresh(db, documents)
     db.commit()
@@ -229,7 +231,7 @@ def sync_index(db: Session, case_ids: list[int], embed_async: bool = True) -> No
 
 
 def embed_cases(case_ids: list[int]) -> int:
-    local = current_mode() == "local"
+    local = not data_safety.cloud_enabled()
     if local and settings.QDRANT_URL.strip():
         return 0  # 避免将本地计算的向量留给下次启动时的外部索引
     db = SessionLocal()

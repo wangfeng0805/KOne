@@ -12,7 +12,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from ..db import Base, engine
 from ..models import TestPlan
-from . import delivery as rd, delivery_followup as followup
+from . import delivery as rd, delivery_followup as followup, delivery_evidence
 from .audit import record
 from .delivery_products import OPEN_PROJECT_STATES
 from .delivery_risk import assess
@@ -89,7 +89,7 @@ def _findings(project, data, versions, today, counts):
     for v in versions:
         blockers = [x for x in v["issues"] if x["bad"]]
         failed = [bound[sid] for x in blockers if x["code"] == "plan_failed" for sid in x["ids"]]
-        invalid = bool(failed)
+        invalid = bool(failed) or any(x["code"] == "evidence_stale" for x in blockers)
         if not blockers or (v["days"] > 3 and not invalid):
             continue
         if v["days"] <= 3:
@@ -98,7 +98,7 @@ def _findings(project, data, versions, today, counts):
         add("versions", v, "release", f"发布安排 · {v['title']}", f"目标 {v['date']} · {summary}",
             "核对原计划，安排复测后再决定发布窗口。" if invalid else "核对阻断项，决定是否调整范围或暂缓发布。",
             [v["date"], v["days"] <= 3, v["days"] < 0, [(x["code"], x["ids"]) for x in blockers],
-             [(pid, counts.get(pid)) for pid in failed]])
+             [(pid, counts.get(pid)) for pid in failed], v.get("evidence_token")])
 
     end = project.get("plan_end")
     if project.get("project_status") in OPEN_PROJECT_STATES and end and end < today:
@@ -136,7 +136,7 @@ def _read(db, projects, current=None, lock=False):
         return {}, {}, {}
     data, pids = defaultdict(lambda: defaultdict(list)), set()
     if current is not None:
-        data[ids[0]] = current
+        data[ids[0]] = dict(current)
     else:
         rows = db.query(rd.Entry.project_id, rd.Entry.kind, rd.Entry.id, rd.Entry.fields).filter(
             rd.Entry.project_id.in_(ids), rd.Entry.kind.in_(KINDS)).order_by(rd.Entry.id)
@@ -145,6 +145,7 @@ def _read(db, projects, current=None, lock=False):
     for group in data.values():
         for kind, key in (("stories", "plan_id"), ("tasks", "tracking_plan_id")):
             pids.update(r[key] for r in group.get(kind, []) if r.get(key))
+    delivery_evidence.annotate(db, data)
     states = db.query(PatrolState).filter(PatrolState.project_id.in_(ids)).order_by(PatrolState.project_id)
     if lock:
         states = states.with_for_update()

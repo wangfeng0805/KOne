@@ -37,6 +37,9 @@ def test_readonly_product(client, monkeypatch):
     assert result["mode"] == "extract" and "实付" in result["sources"][0]["text"]
     follow = {**data, "conversation":result["conversation"],"question":"具体呢"}
     assert client.post(ask,json=follow).status_code == 404
+    assert client.put("/api/enterprise/access/document", json=dict(
+        library_id=1, source_id=doc["id"], revision=doc["revision"], expected=0,
+        level="internal", allow_cloud=True, allow_original=True, summary="")).is_success
     def generate(**kw):
         assert "退票手续费" in str(kw["messages"]) and "tools" not in kw
         return NS(choices=[NS(message=NS(content="按实付计算 [1]"))],

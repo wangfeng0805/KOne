@@ -9,7 +9,7 @@ import numpy as np
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from ..ai_platform.model_mode import current_mode
+from ..ai_platform import data_safety
 from ..models import Attachment, DocumentChunk, KnowledgeDocument, TestCase
 from . import cases, doc_parser, llm, object_storage
 from .object_response import temporary_path
@@ -48,7 +48,7 @@ def _index_document(db, att, image, info):
     if doc and doc.fingerprint == fingerprint:
         return doc
     # 本地临时降级不覆盖其他模式下已建立的附件向量。
-    temporary = current_mode() == "local" and not info.get("enabled")
+    temporary = not data_safety.cloud_enabled() and not info.get("enabled")
     if doc is None or temporary:
         doc = KnowledgeDocument(attachment_id=att.id)
         if not temporary:

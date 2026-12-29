@@ -16,7 +16,10 @@ const ui = path.resolve(__dirname,'../../frontend');
         {id:'q1',question:'短信回归是否需要测试？',options:['默认包含','只测邮件']},
         {id:'q2',question:'需要验证哪些接收方？',multi:true,options:['员工','客户']},
         {id:'q3',question:'发送失败后如何处理？',options:['记录失败日志并给出明确的错误信息，不影响主业务流程，支持重试','仅记录日志']},
-      ]};
+        {id:'q4',question:'需要验证哪些接收方？',multi:true,options:['员工','客户']},
+        {id:'q5',question:'需要验证哪些接收方？',multi:true,options:['员工','供应商']},
+        {id:'q6',question:'需要验证哪些接收方？',multi:true,options:['员工','客户']},
+      ],pending_ids:['q2','q4','q5','q6'],_answers:{q2:['员工']}};
     const job={title:'邮件对接',status:'decision',id:'one',messages:[{role:'bot',cards:[card]}]};
     await page.route('**/*',route=>{
       const req=route.request(), {pathname} = new URL(req.url());
@@ -47,7 +50,18 @@ const ui = path.resolve(__dirname,'../../frontend');
     await toggle(question(0));
     assert.equal(await question(0).locator('input:checked').inputValue(),'只测邮件');
     await toggle(question(0));
+    await toggle(question(5));
     await question(1).getByText('客户').click();
+    await question(1).getByText('同步到 1 个相同问题').click();
+    assert.equal(await checked(question(3)),2);
+    assert.equal(await checked(question(4)),0);
+    await question(3).getByText('员工').click();
+    assert.equal(await checked(question(1)),2);
+    assert.equal(await question(1).getByText(/同步到/).count(),0);
+    await question(4).getByText('供应商').click();
+    await toggle(question(5));
+    assert.equal(await checked(question(5)),0);
+    await toggle(question(5));
     await toggle(question(1));
     await toggle(question(1));
     assert.equal(await checked(question(1)),2);
@@ -77,8 +91,8 @@ const ui = path.resolve(__dirname,'../../frontend');
     await panel.getByText('已确认',{exact:true}).waitFor();
     assert.deepEqual(posts[0].selected_scopes,['邮件发送']);
     assert.deepEqual(posts[0].ignored_scopes,['环境切换','已有配置回归']);
-    assert.deepEqual(posts[0].ignored_question_ids,['q1']);
-    assert.deepEqual(posts[0].answers.map(a=>a.answer),['员工、客户',card.questions[2].options[0]]);
+    assert.deepEqual(posts[0].ignored_question_ids,['q1','q6']);
+    assert.deepEqual(posts[0].answers.map(a=>a.answer),['员工、客户',card.questions[2].options[0],'客户','供应商']);
     assert.equal(await panel.locator('.dc-ignore').count(),0);
     assert.deepEqual(errors,[]);
     console.log('Decision exclusions passed');

@@ -1,10 +1,9 @@
 """A single, explicitly confirmed comparison. No business document lookup or live policy edits."""
 from fastapi import HTTPException
 
-from ..config import settings
 from ..services import llm
-from . import gateway, model_settings
-from .model_mode import current_mode
+from ..services.ai_safety import check_request
+from . import data_safety, gateway, model_settings
 from .trace_privacy import sanitize
 
 # Rewritten fixtures, not copies of customer records. The labels and their synonyms
@@ -41,11 +40,11 @@ def samples():
             for key, (title, text, checks) in _SAMPLES.items()]
 
 
-def _validate(body):
+def _validate(body, actor):
     invalid = HTTPException(422, "请确认评测模型和脱敏样本")
     if not isinstance(body, dict) or body.get("confirmed") is not True or type(body.get("revision")) is not int:
         raise invalid
-    if current_mode() == "local" or not settings.AI_ALLOW_CLOUD_DATA:
+    if not data_safety.cloud_enabled():
         raise HTTPException(403, "当前模式或服务器策略禁止云端评测")
     state = model_settings.snapshot()
     if state.revision != body["revision"]:
@@ -62,6 +61,7 @@ def _validate(body):
         text, checks = body["text"].strip(), {}
         if not text or len(text) > 4000 or "\x00" in text:
             raise HTTPException(422, "自定义评测文字须为 1 至 4000 字")
+        check_request(actor, "gateway", text)
         if sanitize(text) != text:
             raise HTTPException(422, "样本可能含有敏感信息，请先脱敏再评测")
     else:
@@ -69,8 +69,8 @@ def _validate(body):
     return model, text, checks
 
 
-def evaluate(body):
-    model, text, checks = _validate(body)
+def evaluate(body, *, actor):
+    model, text, checks = _validate(body, actor)
     # The request's existing collector records usage even on errors. Do not open a
     # job trace, attach history, expose tools, or persist these prompts and answers.
     try:

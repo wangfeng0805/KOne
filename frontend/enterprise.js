@@ -198,8 +198,64 @@ window.EnterpriseKnowledge = {
         q.value = props.query.slice(0,2000); lookup();
       }
     });
-    onMounted(reload);
-    return {grant, extended, labels, outcomes, names, directory, scope, fieldOptions, onScopeChange, q, hits, ran, busy, error, showFilters, activeScopeCount, open, tab, folder, history,
+    const access = reactive({open:false, tab:'grant', saving:false, users:[], grants:[], policies:[], projects:[],
+      uid:null, project:'', sourceId:null, grant:{}, policy:{}});
+    const source = computed(() => directory.items.find(d => d.id === access.sourceId));
+    const currentGrants = computed(() => access.grants.filter(g => g.user_id === access.uid && g.access !== 'none'));
+    const canCloud = computed(() => source.value?.allow_ai && ['public','internal'].includes(access.policy.level));
+    const accessLabels = {none:'未授权',answer:'仅问答',read:'可读原文'};
+    function setGrant() {
+      const g = access.grants.find(g => g.user_id === access.uid && g.project === access.project);
+      access.grant = {access:g?.access || 'none', confidential:Boolean(g?.confidential), revision:g?.revision || 0};
+    }
+    function setPolicy() {
+      const d = source.value;
+      const p = d && access.policies.find(p => p.source_id === d.id);
+      const stale = Boolean(p && p.revision !== d.revision);
+      access.policy = {expected:p?.expected || 0, stale, level:stale && p.level==='public' ? 'internal' : (p?.level || 'internal'),
+        summary:stale ? '' : (p?.summary || ''), allow_original:p?.allow_original ?? true,
+        allow_cloud:!stale && Boolean(p?.allow_cloud && d?.allow_ai)};
+    }
+    let accessTicket = 0;
+    async function showAccess() {
+      const lib = props.libraryId, request = ++accessTicket;
+      try {
+        const [data] = await Promise.all([props.api(base + '/access?library_id=' + lib), reload()]);
+        if (lib !== props.libraryId || request !== accessTicket || !directory.can_manage) return;
+        if (!access.open) Object.assign(access, {uid:null, project:'', sourceId:null, tab:'grant'});
+        Object.assign(access, data, {open:true});
+        setGrant();
+        setPolicy();
+      } catch (e) { ElMessage.error(e.message); }
+    }
+    async function saveAccess() {
+      if (access.saving) return;
+      const doc = access.tab === 'document', lib = props.libraryId, p = access.policy;
+      if (doc ? !source.value : (!access.uid || !access.project.trim())) return;
+      const payload = doc ? {source_id:source.value.id, revision:source.value.revision, expected:p.expected,
+        level:p.level, allow_cloud:Boolean(canCloud.value && p.allow_cloud), allow_original:p.allow_original, summary:p.summary}
+        : {user_id:access.uid, project:access.project.trim(), ...access.grant};
+      access.saving = true;
+      try {
+        await props.api(base + '/access/' + access.tab, {method:'PUT', json:{library_id:lib, ...payload}});
+        if (lib !== props.libraryId) return;
+        ElMessage.success('已保存知识访问策略');
+        invalidate();
+        if (access.open) await showAccess();
+      } catch(e) { ElMessage.error(e.message); }
+      finally { access.saving = false; }
+    }
+    watch(() => props.libraryId, () => { access.open = false; accessTicket++; });
+    onMounted(() => {
+      window.addEventListener?.('kone:knowledge-access', showAccess);
+      reload();
+    });
+    Vue.onBeforeUnmount?.(() => {
+      accessTicket++;
+      window.removeEventListener?.('kone:knowledge-access', showAccess);
+    });
+    return {access, source, canCloud, currentGrants, accessLabels, showAccess, saveAccess, setGrant, setPolicy,
+      grant, extended, labels, outcomes, names, directory, scope, fieldOptions, onScopeChange, q, hits, ran, busy, error, showFilters, activeScopeCount, open, tab, folder, history,
       selected, form, syncing, progress, results, regrant, folders, rows, visibleRows, rowLimit, eligible, isLocalSnapshotUrl, canOnlineSync, links, canSearch, time,
       describe, reload, lookup, prepare, inspect, revoke, runSync, manage};
   },
@@ -214,6 +270,7 @@ window.EnterpriseKnowledge = {
         <el-button size="small" plain @click="showFilters = !showFilters">
           {{ showFilters ? '收起范围' : (activeScopeCount ? '适用范围 (' + activeScopeCount + ')' : '适用范围') }}
         </el-button>
+        <el-button v-if="directory.can_manage" size="small" plain @click="showAccess">知识访问策略</el-button>
         <el-button v-if="directory.can_manage" size="small" type="primary" plain @click="manage">
           {{ syncing ? progress : '管理语雀与飞书文档' }}
         </el-button>
@@ -303,7 +360,7 @@ window.EnterpriseKnowledge = {
                 <el-checkbox v-model="form.team_confirmed">确认全部正文可在团队共享库使用，适用范围已核对</el-checkbox>
                 <el-checkbox v-model="form.allow_ai">允许小卡引用并向配置的模型提交相关片段</el-checkbox>
                 <el-checkbox v-if="extended" v-model="form.allow_product" :disabled="!form.allow_ai">同时允许产品知识助手引用并提交模型</el-checkbox>
-                <p class="ek-muted">项目用于筛选，团队成员可自行选择项目。请勿导入受限资料。</p>
+                <p class="ek-muted">项目专属资料需在「知识访问策略」中授权。文档默认内部可见，默认仅在本地处理。</p>
               </div>
               <el-button type="primary" :disabled="!links.length || !form.folder.trim() || !form.team_confirmed || syncing"
                 native-type="submit">{{ regrant ? '重新授权并同步' : '同步 ' + links.length + ' 份文档' }}</el-button>
@@ -327,6 +384,79 @@ window.EnterpriseKnowledge = {
           </template>
         </div>
       </el-drawer>
+      <el-dialog v-model="access.open" title="知识访问策略" width="min(580px, 95vw)" append-to-body
+        destroy-on-close :close-on-click-modal="false">
+        <el-tabs v-model="access.tab">
+          <el-tab-pane label="项目授权" name="grant">
+            <el-form label-position="top" :disabled="access.saving" @submit.prevent>
+              <el-form-item label="账号">
+                <el-select filterable v-model="access.uid" @change="access.project='';setGrant()" placeholder="选择成员账号">
+                  <el-option v-for="u in access.users" :key="u.id" :value="u.id"
+                    :label="u.name ? u.name+' · '+u.username : u.username"/>
+                </el-select>
+              </el-form-item>
+              <el-form-item label="当前资料库的项目">
+                <el-select v-model="access.project" filterable allow-create default-first-option @change="setGrant"
+                  placeholder="选择项目，或输入项目全名后回车">
+                  <el-option v-for="name in access.projects" :key="name" :value="name" :label="name"/>
+                </el-select>
+              </el-form-item>
+              <el-form-item label="访问范围">
+                <el-radio-group v-model="access.grant.access">
+                  <el-radio v-for="(label,key) in accessLabels" :key="key" :value="key">{{label}}</el-radio>
+                </el-radio-group>
+              </el-form-item>
+              <el-checkbox v-model="access.grant.confidential" :disabled="access.grant.access==='none'">可访问机密文档</el-checkbox>
+              <p class="ek-muted">岗位和项目授权需同时满足。仅问答时产品助手只使用已核准摘要，不提供原文。原件下载需单独授权。</p>
+              <div v-if="currentGrants.length">
+                <strong>已授权项目</strong>
+                <div v-for="g in currentGrants" :key="g.project" class="ek-line">
+                  <el-button link type="primary" @click="access.project=g.project;setGrant()">{{g.project}}</el-button>
+                  <span>{{ accessLabels[g.access] }}{{g.confidential ? ' · 含机密' : ''}}</span>
+                </div>
+              </div>
+            </el-form>
+          </el-tab-pane>
+          <el-tab-pane label="文档密级" name="document">
+            <el-form label-position="top" :disabled="access.saving" @submit.prevent>
+              <el-form-item label="AI 知识库文档">
+                <el-select filterable v-model="access.sourceId" @change="setPolicy" placeholder="按文档名、编号或项目搜索">
+                  <el-option v-for="d in directory.items" :key="d.id" :value="d.id"
+                    :label="'#'+d.id+' '+(d.title || d.url)+' · '+(d.project || '通用')+' · R'+d.revision"/>
+                </el-select>
+              </el-form-item>
+              <template v-if="source">
+                <el-alert v-if="access.policy.stale" type="warning" :closable="false"
+                  title="文档已换版，请重新核准摘要和云端授权。"/>
+                <el-form-item label="密级">
+                  <el-radio-group v-model="access.policy.level" @change="access.policy.allow_cloud=false">
+                    <el-radio value="public" :disabled="!!source.project">公开</el-radio>
+                    <el-radio value="internal">内部</el-radio>
+                    <el-radio value="confidential">机密</el-radio>
+                    <el-radio value="restricted">严格受限</el-radio>
+                  </el-radio-group>
+                </el-form-item>
+                <p class="ek-muted" v-if="access.policy.level==='public'">公开资料仍遵循岗位和 AI 授权。</p>
+                <p class="ek-muted" v-else-if="access.policy.level==='confidential'">仅项目中获机密授权的成员可用。无项目时仅管理员可用。只在本地处理。</p>
+                <p class="ek-muted" v-else-if="access.policy.level==='restricted'">只允许管理员人工查阅，禁止模型使用。</p>
+                <template v-if="access.policy.level!=='restricted'">
+                  <el-checkbox v-model="access.policy.allow_original">允许已获原文权限的成员查看原文</el-checkbox>
+                  <el-checkbox v-model="access.policy.allow_cloud" :disabled="!canCloud">允许云端模型处理当前版本</el-checkbox>
+                  <el-form-item label="核准问答摘要">
+                    <el-input v-model="access.policy.summary" type="textarea" :rows="3" maxlength="400" show-word-limit
+                      placeholder="仅填写可向问答用户披露的内容。未填写时不提供摘要。"/>
+                  </el-form-item>
+                </template>
+              </template>
+            </el-form>
+          </el-tab-pane>
+        </el-tabs>
+        <template #footer>
+          <el-button @click="access.open=false">关闭</el-button>
+          <el-button type="primary" :loading="access.saving" @click="saveAccess"
+            :disabled="access.tab==='document' ? !source : !access.uid || !access.project.trim()">保存策略</el-button>
+        </template>
+      </el-dialog>
     </section>
   `,
 };

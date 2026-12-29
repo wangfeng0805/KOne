@@ -26,6 +26,14 @@ class Profile(Base):
     jobs: Mapped[list] = mapped_column(JSON)
 
 
+class TransferGrant(Base):
+    """A role alone never grants raw file or bulk case access to a member."""
+    __tablename__ = "ai_transfer_grants"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    download: Mapped[bool] = mapped_column(default=False)
+    export: Mapped[bool] = mapped_column(default=False)
+
+
 class WorkEvent(Base):
     """Completed work, without question text, evidence or case contents."""
     __tablename__ = "ai_work_events"
@@ -248,3 +256,13 @@ class HomeItem(Base):
     title: Mapped[str] = mapped_column(String(100))
     text: Mapped[str] = mapped_column(String(12000))
     updated: Mapped[datetime] = mapped_column(DateTime, default=_utc_now, onupdate=_utc_now)
+
+
+class EvaluationSummary(Base):
+    """Anonymized aggregate only. No uploaded samples, prompts or original issues."""
+    __tablename__ = 'ai_evaluation_summaries'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    name: Mapped[str] = mapped_column(String(80))
+    summary: Mapped[dict] = mapped_column(JSON)

@@ -96,7 +96,14 @@ def unique_keys(pairs: list[tuple]) -> dict:
 
 def read(path: Path, schema: TypeAdapter) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_keys)
+        return parse(path.read_text(encoding="utf-8-sig"),schema)
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("无法读取 UTF-8 JSON 文件") from exc
+
+
+def parse(text: str, schema: TypeAdapter) -> dict:
+    try:
+        data = json.loads(text.lstrip("\ufeff"),object_pairs_hook=unique_keys)
         return schema.validate_python(data)
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError("无法读取 UTF-8 JSON 文件") from exc
@@ -114,7 +121,10 @@ def ratio(count: int, total: int) -> dict:
 
 
 def score(labels: Labels, path: Path) -> dict:
-    snapshots = read(path, TypeAdapter(dict[Key, Snapshot]))
+    return compare(labels,read(path, TypeAdapter(dict[Key, Snapshot])))
+
+
+def compare(labels: Labels, snapshots: dict) -> dict:
     if snapshots.keys() != labels.keys():
         raise ValueError("样本编号必须与标注集完全一致")
     issues = []

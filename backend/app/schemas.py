@@ -230,7 +230,7 @@ from .ai_platform.registry import validate_jobs
 
 
 class UserIn(BaseModel):
-    jobs: Annotated[list[str], AfterValidator(validate_jobs)] = Field(default_factory=lambda: ["QA"])
+    jobs: Annotated[list[str], AfterValidator(validate_jobs)]
     username: str = Field(min_length=2, max_length=64)
     display_name: str = Field(default="",max_length=128)
     password: str = Field(min_length=6,max_length=256)

@@ -15,7 +15,7 @@ import jieba
 import numpy as np
 from rank_bm25 import BM25Okapi
 
-from ..ai_platform.model_mode import current_mode
+from ..ai_platform import data_safety
 from ..config import settings
 from . import scope
 
@@ -104,7 +104,7 @@ class SearchIndex:
 
     # ---------- Qdrant 连接管理 ----------
     def _client(self):
-        if settings.QDRANT_URL.strip() and current_mode() == "local":
+        if settings.QDRANT_URL.strip() and not data_safety.cloud_enabled():
             return None
         target = settings.QDRANT_URL.strip() or f"path:{Path(settings.DATA_DIR) / 'qdrant'}"
         if self._qdrant is not None and self._qdrant_key == target:

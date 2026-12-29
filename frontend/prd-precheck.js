@@ -71,7 +71,7 @@ window.PrdPrecheck = {
       <slot/>
       <p v-if="restricted">预检需要平台产品、测试或管理员权限。可跳过预检并人工核对。</p>
       <template v-else>
-        <p>点击预检将按当前模型模式（{{ modeName }}）发送{{ delivery ? '需求、验收标准及 PRD 正文' : '正文' }}的脱敏文字节选和有权引用的现行规则。{{ mode==='local' ? '仅使用本地模型。' : '可能发送到云端并产生费用。' }}</p>
+        <p>当前模型模式为{{ modeName }}。预检使用{{ delivery ? '需求、验收标准及 PRD 正文' : '正文' }}的脱敏文字节选和有权引用的现行规则，只在本机分析，不会发送到云端模型。模型不可用时，仅按规则检查。</p>
         <p v-if="!report && !skipped">检查规则冲突、需求漏项和异常边界。不会发送图片、读取外链、修改正文或自动送审。</p>
       </template>
       <p v-if="delivery && !request && !disabled">请填写 PRD 正文或链接，或添加评审版本。</p>

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from . import chat, zentao
 from ..ai_platform import dispatch, interrupts, workforce, tracing
 from ..db import get_db, SessionLocal
+from ..services.ai_safety import check_request
 from ..models import GenerationJob, Library, User
 from ..schemas import ChatRequest
 from ..services import delegation, jobs, matrix_batches, review_files, yuque_agent
@@ -51,6 +52,7 @@ def _submit(job, db, priority):
 
 @router.post("", status_code=202)
 def assign(body: Assignment, user: User = Depends(require_qa), db: Session = Depends(get_db)):
+    check_request(user.username, "delegate", body.note)
     info = zentao.story_info(body.url)
     if not db.get(Library, body.library_id):
         raise HTTPException(404, "用例库不存在")
@@ -92,6 +94,7 @@ def _retry(db, user, job_id):
             or jobs.card_of(job, "zentao_story")):
         raise HTTPException(409, "仅可重试尚未读取成功的委派任务")
     job.status = "reading"
+    job.state["human_before_drafts"] = True
     job.state["delegation"].pop("reason", None)
     jobs.append(job, "已提交重新读取需求的请求。")
     record(db, user.username, "重试委派读取", job.id)

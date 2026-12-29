@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 def corpus(tmp_path, monkeypatch):
     from app.api import knowledge
     from app.db import Base, get_db
-    from app.models import Attachment
+    from app.models import Attachment, Profile, User
     from app.services import llm
     from app.services.auth import current_user
 
@@ -29,6 +29,10 @@ def corpus(tmp_path, monkeypatch):
         app.dependency_overrides[get_db] = lambda: session
         with TestClient(app) as client:
             assert client.post("/api/knowledge/search", data={"q": "x"}).status_code == 401
+            session.add(User(id=1, username="alice", role="member", password_hash="unused"))
+            session.flush()
+            session.add(Profile(user_id=1, jobs=["QA"]))
+            session.commit()
             app.dependency_overrides[current_user] = lambda: SimpleNamespace(username="alice",id=1,role="member")
             monkeypatch.setattr(llm, "embed_info", lambda: {"enabled": False})
             monkeypatch.setattr(llm, "embed", lambda *a, **kw: None)

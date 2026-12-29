@@ -2,6 +2,8 @@
 from collections import defaultdict
 from datetime import date
 
+from . import delivery_evidence as proof
+
 
 def _late(row: dict, today: str) -> bool:
     return row["status"] != "已完成" and bool(row.get("end")) and row["end"] < today
@@ -58,6 +60,11 @@ def _version(version, iterations, stories, tasks, bugs, plans, today):
     issue("plan_failed", True, "stories", (s for s in stories if failed(s.get("plan_id"))),
           "关联计划未通过校验", "请测试人员核对原计划是否有效，确保至少一条有效用例且全部通过。")
 
+    issue("evidence_missing", True, "stories", (s for s in stories if s.get("_evidence", {}).get("missing")),
+          "缺少验收依据", "请测试执行人在需求全景 → 验收依据登记执行记录或人工核验。例外发布须单独说明。")
+    issue("evidence_stale", True, "stories", (s for s in stories if s.get("_evidence", {}).get("stale")),
+          "验收依据失效", "核对最新评审、测试范围和执行修订，复测后更新依据。例外发布须单独说明。")
+
     # Provisional tracking and calendar warnings never introduce new release gates.
     issue("tracking_failed", False, "tasks", (t for t in unfinished if failed(t.get("tracking_plan_id"))),
           "跟踪计划未通过校验", "请测试执行人在测试总览核对跟踪计划与复测结果。")
@@ -71,7 +78,10 @@ def _version(version, iterations, stories, tasks, bugs, plans, today):
         issue("due_soon", False, "versions", [version], "临近目标发布日期", "请发版人核对发布窗口和回归清单。")
 
     level = "受阻" if any(i["bad"] for i in issues) else "关注" if issues else "就绪"
-    return dict(id=version["id"], title=version["title"], date=version["date"], days=days, level=level,
+    extra = {}
+    if not stories or all("_stamp" in s for s in stories):
+        extra.update(evidence=proof.aggregate(stories), evidence_token=proof.token(version["id"], stories))
+    return dict(**extra, id=version["id"], title=version["title"], date=version["date"], days=days, level=level,
                 stories=len(stories), accepted=len(stories) - len(pending), iterations=len(iterations),
                 tasks=len(tasks), done=len(tasks) - len(unfinished), bugs=len(bugs), issues=issues)
 
@@ -105,4 +115,4 @@ def assess(project: dict, data: dict[str, list[dict]], plans: dict[int, dict], t
         defects = [b for s in scope for b in open_bugs[s["id"]]]
         versions.append(_version(version, its, scope, work, defects, plans, today))
     versions.sort(key=lambda v: (v["date"], v["id"]))
-    return dict(metrics=metrics, versions=versions)
+    return dict(metrics=metrics, versions=versions, evidence=proof.aggregate(stories))

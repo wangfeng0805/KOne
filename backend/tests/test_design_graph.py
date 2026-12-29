@@ -57,7 +57,11 @@ def db():
     event.listen(engine, "connect", lambda con, _: con.execute("PRAGMA foreign_keys=ON"))
     Base.metadata.create_all(engine)
     with Session(engine, autoflush=False) as session:
-        session.add_all([Library(name="A"), Library(name="B")])
+        from app.models import User
+        from app.services.knowledge_acl import protect_session
+        reviewer = User(username="design_reviewer", role="admin", password_hash="!")
+        session.add_all([Library(name="A"), Library(name="B"), reviewer])
+        protect_session(session, reviewer)
         session.flush()
         yield session
     engine.dispose()

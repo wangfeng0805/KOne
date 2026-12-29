@@ -214,6 +214,7 @@ def test_attachment_preview_and_download_access(client, request):
         db.add_all(users)
         db.flush()
         ids = [u.id for u in users]
+        db.add(Profile(user_id=users[0].id, jobs=["QA"]))
         db.add(Profile(user_id=users[1].id, jobs=["PM"]))
         qa, pm = [{"Authorization": "Bearer " + create_token(user)} for user in users]
         db.commit()
@@ -236,6 +237,7 @@ def test_attachment_preview_and_download_access(client, request):
     assert preview.json()["preview"] == "example"
     assert "no-store" in preview.headers.get("cache-control", "")
     assert client.get(path, headers=pm).status_code == 403
+    assert client.put("/api/platform/transfer", json={"user_id": ids[0], "download": True, "export": False}).is_success
     normal = client.get(path + "/file", headers=qa)
     assert normal.content == b"example" and normal.headers["content-disposition"].startswith("inline;")
     download = client.get(path + "/file?download=true", headers=qa)

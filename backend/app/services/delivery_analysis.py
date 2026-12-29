@@ -23,7 +23,7 @@ def _label(doc):
     return f"PRD《{doc['name']}》修订 {doc['revision_id']}"
 
 
-def initialize(job, review):
+def initialize(job, review, *, automatic=False):
     """Set the confirmed scope on the server. Never accept material or answers from the POST."""
     ref = {k: review[k] for k in ('project_id', 'story_id', 'round_id')}
     docs = review['documents']
@@ -41,10 +41,11 @@ def initialize(job, review):
     job.state.update(delivery_review=ref, confirmed=action, stage='confirm_generation',
                      message=message, library_id=review['library_id'], module_id=None, project='',
                      design_sources=[], delegation=dict(employee='kasiqa', worker_id=None, priority=1,
-                     delivery=True, sources=[], include_tasks=False, note=''))
-    return (f"已委派小卡分析{title}。本轮产品及技术评审均已通过。\n"
+                     delivery=True, auto_dispatch=automatic, sources=[], include_tasks=False, note=''))
+    trigger = "已按团队设置自动委派" if automatic else "已委派"
+    return (f"{trigger}小卡分析{title}。本轮产品及技术评审均已通过。\n"
             f"分析依据：需求与验收标准、{'、'.join(labels)}、技术设计和 {design_count} 张 Figma 快照。"
-            "仅使用本轮评审资料，矩阵生成后请核对。")
+            "仅使用本轮评审资料，依据明确时自动生成草稿并自检。疑点请在待办核对，用例须人工采纳才入库。")
 
 
 def sources(db, job):

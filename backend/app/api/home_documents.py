@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from ..ai_platform import registry
 from ..db import get_db
+from ..services.ai_safety import check_request
 from ..models import Library, User
 from ..services import home_documents as documents
 from ..services import external_docs, jobs, object_storage
@@ -27,6 +28,7 @@ def analyze(response: Response, file: UploadFile = File(...),
         raise HTTPException(403, "当前账号未开放产品或测试对话能力。")
     actor = user.username
     db.commit()
+    check_request(user.username, "document", question)
     confirmed = documents.confirmations(answers)
     name, lines, warnings = documents.extract(file)
     result = documents.analyze(name, lines, kind, question.strip(), confirmed, warnings, "kasiqa" in enabled)

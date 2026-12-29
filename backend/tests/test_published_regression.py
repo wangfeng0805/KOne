@@ -30,7 +30,9 @@ def test_release_scopes_frozen_prototype_and_rejects_old_picks(engine, project, 
         anchor = archive(db, fetch(frame("1:9", "入口", "1:4"), key="privatefile", version="A")).id
 
     def shared(db):
-        return dg.report(db, 1, archive_id=anchor, product="商品系统", version="v1", for_job=True)["candidates"]
+        from app.services.knowledge_acl import reader
+        return dg.report(db, 1, archive_id=anchor, product="商品系统", version="v1", for_job=True,
+                         user=reader(db, "qa"))["candidates"]
 
     submit(post, story, ref())
     newer = edit(engine, "~~~mermaid\nflowchart TD\nA[新下单] --> B[新支付]\n~~~")

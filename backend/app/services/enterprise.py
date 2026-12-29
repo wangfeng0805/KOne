@@ -18,19 +18,16 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..ai_platform.registry import JOBS
 from ..domain.product_catalog import (
     PRODUCT_FULL_LABEL, STANDARD_PRODUCTS, exact_product_aliases, search_terms_for_product,
 )
 from ..models import (
     ArchiveDocument,
+    FeatureSpec,
     EnterpriseChange as Change,
     EnterprisePassage as Passage,
     EnterpriseSource as Source,
-    FeatureSpec,
-    Profile,
     Space,
-    User,
 )
 from . import document_flow, external_docs as ext, llm, yuque_agent
 from .audit import record
@@ -140,7 +137,9 @@ def _model() -> str:
 
 def _embed(texts: list[str], query: bool = False) -> np.ndarray | None:
     try:
-        return llm.embed(texts, is_query=query)
+        from ..ai_platform.data_safety import local_only
+        with local_only():
+            return llm.embed(texts, is_query=query)
     except Exception as exc:
         log.warning("Enterprise embedding unavailable (%s)", type(exc).__name__)
         return None
@@ -455,22 +454,6 @@ def _passages(db: Session, ids: list[str], scope: list | tuple) -> list[dict]:
     return [by_id[i] for i in ids if i in by_id]
 
 
-def can_learn(db: Session, user: User | None) -> bool:
-    """学习入口要求真实的在用岗位，不能把旧账号默认的 QA 身份当作授权。"""
-    if user is None:
-        return False
-    if user.role == "admin":
-        return True
-    profile = db.get(Profile, user.id, populate_existing=True)
-    return bool(profile and isinstance(profile.jobs, list) and any(job in JOBS for job in profile.jobs))
-
-
-def _known_user(db: Session, username: str, *, standard_only=False) -> bool:
-    if standard_only:
-        return bool(username) and can_learn(db, db.query(User).filter_by(username=username).populate_existing().first())
-    return bool(username and db.query(User.id).filter_by(username=username).first())
-
-
 def resolve(
     db: Session,
     username: str,
@@ -484,11 +467,14 @@ def resolve(
     space_id: str = "", domain: str = "", knowledge_type: str = "", standard_only: bool = False,
 ) -> list[dict]:
     """Recheck current team/AI grants and exact revision before sending selected evidence."""
-    if not ids or not _known_user(db, username, standard_only=standard_only):
+    from . import knowledge_acl as acl
+    user = acl.reader(db, username, product=bool(space_id), learn=standard_only)
+    if not ids or not user:
         return []
     keys = list(dict.fromkeys(i for i in ids if isinstance(i, str) and len(i) <= 80))
     scope = _scope(library_id, project, product, version, True, module=module, space_id=space_id,
                    domain=domain, knowledge_type=knowledge_type, standard_only=standard_only)
+    scope.append(acl.source_filter(user, learn=standard_only))
     items = [item for i in range(0, len(keys), 200) for item in _passages(db, keys[i : i + 200], scope)]
     if space_id or standard_only:
         for item in items:
@@ -518,11 +504,14 @@ def retrieve(
 ) -> list[dict]:
     """Retrieve from an authorized product corpus. Model consumers default to AI-approved only."""
     query = (query or "").strip()[:2000]
-    if not query or limit < 1 or not _known_user(db, username, standard_only=standard_only):
+    from . import knowledge_acl as acl
+    user = acl.reader(db, username, product=bool(space_id), learn=standard_only)
+    if not query or limit < 1 or not user:
         return []
     limit = min(50, limit)
     scope = _scope(library_id, project, product, version, for_model, module=module, space_id=space_id,
                    domain=domain, knowledge_type=knowledge_type, standard_only=standard_only)
+    scope.append(acl.source_filter(user, for_model=for_model, learn=standard_only))
     return ranked_passages(db, scope, query, limit)
 
 

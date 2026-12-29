@@ -4,7 +4,8 @@ from app.ai_platform.registry import role_context
 
 def test_role_context_uses_server_assignments():
     class DB:
-        def get(self, model, key):
+        def get(self, model, key, *, populate_existing=False):
+            assert populate_existing
             return SimpleNamespace(jobs=['PM'])
     context = role_context(DB(), SimpleNamespace(id=1, role='member'))
     assert '产品 Agent' in context

@@ -17,6 +17,7 @@
 
   const FileActions = {
     props: ['file', 'token'],
+    inject: ['canDownloadOriginal'],
     data: () => ({manual: '', saving: false}),
     methods: {
       async copyLink() {
@@ -24,7 +25,7 @@
         try {
           await navigator.clipboard.writeText(link);
           this.manual = '';
-          ElementPlus.ElMessage.success('链接已复制，接收者需登录并具有测试权限');
+          ElementPlus.ElMessage.success('链接已复制，接收者需登录并有测试权限，查看原件还需下载授权');
         } catch {
           this.manual = link;
           await Vue.nextTick();
@@ -55,9 +56,10 @@
     },
     template: `
       <el-button link type="primary" size="small" @click="copyLink">复制链接</el-button>
-      <el-button link type="primary" size="small" :loading="saving" @click="download">下载</el-button>
+      <el-button v-if="canDownloadOriginal" link type="primary" size="small" :loading="saving" @click="download">下载</el-button>
+      <span v-else class="muted">原件未授权</span>
       <label v-if="manual" class="step-copy-link">
-        浏览器限制了自动复制，请手动复制下方链接。接收者需登录并具有测试权限。
+        浏览器限制了自动复制，请手动复制下方链接。接收者需登录并有测试权限，查看原件还需下载授权。
         <input ref="link" readonly :value="manual" @click="$event.target.select()" aria-label="手动复制附件链接" />
       </label>`,
   };
@@ -66,14 +68,16 @@
     props: ['file', 'token', 'showCopy'],
     setup(props) {
       const url = Vue.ref(''), failed = Vue.ref(false);
-      Vue.watch(() => [props.file.id, props.token], async ([id, token], _, cleanup) => {
+      const canDownload = Vue.inject('canDownloadOriginal', Vue.ref(false));
+      Vue.watch(() => [props.file.id, props.token, canDownload.value], async ([id, token, granted], _, cleanup) => {
+        url.value = '';
+        if (!granted) return;
         const controller = new AbortController();
         let src;
         cleanup(() => {
           controller.abort();
           if (src) URL.revokeObjectURL(src);
         });
-        url.value = '';
         failed.value = false;
         try {
           const response = await request(id, token, '/file', controller.signal);
@@ -115,12 +119,13 @@
       <span v-if="failed" class="muted">图片加载失败</span>
       <el-image v-else-if="url" :src="url" :alt="file.filename" :title="'预览 '+file.filename"
                 :preview-src-list="[url]" preview-teleported fit="cover" @error="failed=true"/>
-      <el-button v-if="showCopy && !failed" link type="primary" size="small"
+      <el-button v-if="showCopy && url && !failed" link type="primary" size="small"
                  :disabled="!url" @click="copyImage">复制图片</el-button>`,
   };
 
   window.CaseFileViewer = {
     props: ['token'],
+    inject: ['canDownloadOriginal'],
     components: {FileActions, CaseFileImage: window.CaseFileImage},
     data: () => ({visible:false, file:null, pdf:'', error:'', pending:null}),
     mounted() {
@@ -159,7 +164,7 @@
           const file = await (await request(id, this.token, '', signal)).json();
           if (signal.aborted) return;
           this.file = file;
-          if ((file.mime === 'application/pdf' || /\.pdf$/i.test(file.filename)) && navigator.pdfViewerEnabled !== false) {
+          if (this.canDownloadOriginal && (file.mime === 'application/pdf' || /\.pdf$/i.test(file.filename)) && navigator.pdfViewerEnabled !== false) {
             const res = await request(id, this.token, '/file', signal);
             const blob = await res.blob();
             const signature = await blob.slice(0,5).text();
@@ -181,13 +186,14 @@
         <div v-if="pending" class="muted">正在加载附件…</div>
         <div v-else-if="error" role="alert">{{ error }}</div>
         <template v-else-if="file">
+          <div v-if="!canDownloadOriginal" class="muted">仅显示可用的文字摘录。查看原文件或图片，请联系管理员授权「下载原件」。</div>
           <iframe v-if="pdf" :src="pdf" :title="file.filename" referrerpolicy="no-referrer"></iframe>
           <case-file-image v-else-if="isImage(file)" :file="file" :token="token" :show-copy="true" />
           <template v-else-if="file.preview">
-            <div class="muted">文字摘录 · 最多 4000 字，完整内容和排版请下载原文件查看。</div>
+            <div v-if="canDownloadOriginal" class="muted">文字摘录 · 最多 4000 字，完整内容和排版请下载原文件查看。</div>
             <pre>{{ file.preview }}</pre>
           </template>
-          <div v-else>此附件无法在线预览，请下载原文件查看。</div>
+          <div v-else-if="canDownloadOriginal">此附件无法在线预览，请下载原文件查看。</div>
         </template>
         <template #footer>
           <file-actions v-if="file" :key="file.id" :file="file" :token="token"/>

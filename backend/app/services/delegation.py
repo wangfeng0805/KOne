@@ -1,4 +1,4 @@
-"""Automatic steps for a manually assigned test design. No case acceptance here."""
+"""Automatic steps for a delegated test design. No case acceptance here."""
 from fastapi import HTTPException
 
 from ..domain.cards import card_of
@@ -42,13 +42,11 @@ def next_action(db, job, card, *, verify_access=None):
     points = card["items"]
     if not points:
         return None, "尚无可用测试点，请核对测试范围。"
-    if job.state.get("delivery_review"):
-        if any(part["status"] != "已分析" for part in card.get("parts", [])):
-            return None, "已生成覆盖矩阵，部分资料未提取到测试点，请对照本轮评审原文和设计快照核对。"
-        return None, "已生成测试点与覆盖矩阵，请核对本轮评审依据和测试范围，确认后再生成用例草稿。"
     resolution.points(db, job, card, check_access=verify_access)
     if any(part["status"] != "已分析" for part in card.get("parts", [])):
         return None, "部分资料无法提取测试点，请核对测试范围。"
+    if job.state.get("delivery_review") and any(" · 片段 " in p.get("source", "") for p in points):
+        return None, "部分测试点仅由本地规则提取，请核对本轮评审资料和范围，确认后再生成用例草稿。"
     if card["pending_ids"]:
         return None, f"请核对剩余 {len(card['pending_ids'])} 个测试点的规则依据和用例处理方式。"
     return dict(type="confirm_coverage", items=points, revision=card["revision"]), ""

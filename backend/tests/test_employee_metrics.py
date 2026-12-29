@@ -11,7 +11,7 @@ from app.ai_platform.workforce import Assignment
 from app.db import SessionLocal
 from app.models import GenerationJob, Operation, User
 from app.services.auth import create_token
-from test_core import client
+from test_core import add_tester, client
 from test_delegate import assign, queue, report
 
 
@@ -39,7 +39,7 @@ def test_employee_report_groups_jobs_events_and_queues(client, monkeypatch):
     actor = "employee_report"
     with SessionLocal() as db:
         user = User(username=actor, password_hash="unused")
-        db.add(user)
+        add_tester(db, user)
         db.commit()
         headers = {"Authorization": "Bearer " + create_token(user)}
 

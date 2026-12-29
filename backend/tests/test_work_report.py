@@ -1,6 +1,6 @@
 """Reports are private to the signed-in account, even for administrators."""
 from datetime import timedelta
-from test_core import client
+from test_core import add_tester, client
 from app.db import SessionLocal
 from app.models import GenerationJob, Operation, User
 from app.services.auth import create_token
@@ -98,7 +98,7 @@ def test_pending_intake_retry_and_reuse(client, monkeypatch):
     monkeypatch.setattr(wr, 'now', lambda: clock)
     with SessionLocal() as db:
         u = User(username='report_qa',password_hash='unused')
-        db.add(u)
+        add_tester(db, u)
         db.flush()
         headers = {'Authorization':'Bearer '+create_token(u)}
         for status in ('tasks','failed','completed','generating'):
@@ -138,7 +138,7 @@ def test_delegated_work_is_isolated_and_actionable(client, monkeypatch):
     yesterday = current - timedelta(hours=2)
     with SessionLocal() as db:
         user = User(username='delegating_qa', password_hash='unused')
-        db.add(user)
+        add_tester(db, user)
         db.flush()
         headers = {'Authorization': 'Bearer ' + create_token(user)}
 
@@ -192,7 +192,7 @@ def test_delegated_work_is_isolated_and_actionable(client, monkeypatch):
     assert not tasks['qa-needs-retry']['retry_read']
 
     with SessionLocal() as db:
-        db.add(Profile(user_id=user.id, jobs=['PM']))
+        db.merge(Profile(user_id=user.id, jobs=['PM']))
         db.commit()
     visible = client.get(URL, headers=headers).json()
     assert 'kasiqa' not in visible and 'delegated' not in visible

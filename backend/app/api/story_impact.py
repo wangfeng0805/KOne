@@ -34,6 +34,13 @@ class Request(Revision):
     note: Note
 
 
+class Binding(Revision):
+    ordinals: list[Id] = Field(min_length=1, max_length=200)
+    execution_id: int = Field(ge=0, lt=2**31)
+    reference: str = Field(default='', max_length=200)
+    result: str = Field(default='', max_length=500)
+
+
 class Reply(Revision):
     id: Id
     key: Key
@@ -55,7 +62,7 @@ def review(project_id: Id, story_id: Id, body: Revision, db: Database, user: Act
     return impact.model_review(db, user, project_id, story_id, body.revision)
 
 
-def _write(db: Session, user: User, project_id: int, story_id: int, body: Request | Reply) -> dict:
+def _write(db: Session, user: User, project_id: int, story_id: int, body: Request | Reply | Binding) -> dict:
     try:
         result = impact.inspect(db, user, project_id, story_id, command=body.model_dump())
         db.commit()
@@ -63,6 +70,11 @@ def _write(db: Session, user: User, project_id: int, story_id: int, body: Reques
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(409, '复核记录已更新，请刷新后核对') from exc
+
+
+@router.post("/{project_id}/{story_id}/evidence")
+def bind(project_id: Id, story_id: Id, body: Binding, db: Database, user: Actor) -> dict:
+    return _write(db, user, project_id, story_id, body)
 
 
 @router.post("/{project_id}/{story_id}/request")

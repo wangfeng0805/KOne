@@ -26,7 +26,7 @@ def test_revision_and_audit(client, monkeypatch):
 
 def test_log_scope_and_sensitive_values(client):
     account = dict(username='auditscope', password='fixture-only-secret')
-    assert client.post('/api/users', json=account).is_success
+    assert client.post('/api/users', json=dict(account, jobs=['QA'])).is_success
     logs = client.get('/api/operations',params={'q':account['username']})
     assert logs.json()['total'] == 1 and account['password'] not in logs.text
     token = client.post('/api/auth/login', json=account).json()['token']
@@ -55,7 +55,7 @@ def test_batch_undo(client, monkeypatch):
     client.post('/api/cases/batch',json=dict(ids=[ids[-1]],priority=2))
     assert undo(op).status_code == 409
     assert [r['priority'] for r in read()] == [3,3,2]
-    assert client.post('/api/users',json=dict(username='otherbatch',password='otherfixture')).is_success
+    assert client.post('/api/users',json=dict(username='otherbatch',password='otherfixture',jobs=['QA'])).is_success
     token = client.post('/api/auth/login',json=dict(username='otherbatch',password='otherfixture')).json()['token']
     assert client.post(f'/api/operations/{op}/undo',headers={'Authorization':'Bearer '+token}).status_code == 404
 

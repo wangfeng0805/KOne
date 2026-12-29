@@ -86,7 +86,7 @@ def test_locked_versus_current_prd_permissions_and_freshness(call, engine, mater
     assert '保密交接' not in str(call('peer'))
     assert call('lead', 'mine')['items']
     with Session(engine) as db:
-        db.add(Profile(user_id=ids['lead'], jobs=['DEV']))
+        db.get(Profile, ids['lead']).jobs = ['DEV']
         db.commit()
     assert not call('lead', 'mine')['items'] and '保密交接' not in str(call('lead'))
     edit(engine, '另一版内容')
@@ -137,6 +137,7 @@ def test_criteria_evidence_not_equal_to_plan_pass(call, tested_sr, project, engi
     with Session(engine) as db:
         db.add(Library(id=1, name='库'))
         db.add(Profile(user_id=ids['pm'], jobs=['PM']))
+        db.add(Profile(user_id=ids['qa2'], jobs=['QA']))
         db.add(TestPlan(id=31, library_id=1, name='订单测试'))
         db.add(TestCase(id=4321, library_id=1, title='重复点击只创建单笔订单'))
         db.flush()

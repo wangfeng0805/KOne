@@ -188,6 +188,8 @@ def respond(db, user, body):
         db.commit()  # release connection before optional inference
         return clarify(q, allowed, intent == "number", body.use_model, actor)
     if intent not in allowed:
+        from .ai_safety import record_event
+        record_event(user.username, "home", "denied", "permission")
         raise HTTPException(403, f"当前账号无权使用「{TOOLS[intent][0]}」，请核对业务角色。")
     if previous != intent:
         if {previous,intent} == {"progress","panorama"}:

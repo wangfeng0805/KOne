@@ -12,6 +12,7 @@ from ..ai_platform import gateway
 from ..ai_platform.model_mode import CLOUD_MODES, current_mode
 from ..config import settings
 from ..db import get_db
+from ..services.ai_safety import check_request
 from ..models import User
 from ..services import guide_impact, llm, ollama, operation_guide as guide
 from ..services.auth import current_user
@@ -104,6 +105,7 @@ def ask(response: Response, question: str = Form("", max_length=2000),
         image: UploadFile | None = File(None), allow_cloud_image: bool = Form(False),
         db: Session = Depends(get_db), user: User = Depends(current_user)):
     response.headers["Cache-Control"] = "no-store"
+    check_request(user.username, "guide", question)
     question = question.strip()
     if (not question and image is None) or "\0" in question:
         raise HTTPException(422, "请输入操作问题或上传一张截图")
@@ -122,6 +124,8 @@ def ask(response: Response, question: str = Form("", max_length=2000),
             return dict(**data, sources=_refs(["impact", "risk"]), route="data", model="", fallback=False)
     picture = _screenshot(image) if image else None
     if picture and current_mode() in CLOUD_MODES and not allow_cloud_image:
+        from ..ai_platform.data_safety import audit
+        audit(actor, 'blocked', 'image_consent')
         raise HTTPException(422, '云端模式发送截图前请先确认已遮挡敏感信息并授权本次传输')
     hits = guide.search(question, article_id)
     text, keys = _guide_context(hits, article_id, question or "请解释截图中的页面、提示和下一步操作。", picture)

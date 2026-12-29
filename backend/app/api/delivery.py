@@ -7,11 +7,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
+from ..ai_platform import dispatch
 from ..db import get_db
 from ..models import User
 from ..services.auth import current_user
 from ..services import delivery as rd, delivery_patrol as patrol
-from ..services import delivery_review, collaboration, delivery_followup, prd_precheck
+from ..services import delivery_review, review_dispatch, collaboration, delivery_followup, prd_precheck
 from ..services.audit import record
 from ..services.delivery_products import case_module, create_product, portfolio
 
@@ -108,7 +109,7 @@ def workspace(project_id: int=0, db:Session=Depends(get_db), user:User=Depends(c
                 tracking.append(raw)
         delivery_review.show_materials(db, user, p, data['stories'])
     report = patrol.inspect(db, [p], user.id, current=dict(data, tasks=tracking)) if p else patrol.inspect(db, projects, user.id)
-    return dict(data, me=user.id,admin=admin,users=users,project=p,role_options=rd.ROLES,
+    return dict(data, qa_automation=review_dispatch.settings(db, p, user), me=user.id,admin=admin,users=users,project=p,role_options=rd.ROLES,
                 product_groups=rd.product_groups(db,user) if manager else {},
                 projects=portfolio(db, projects, user), patrol=report,
                 plans=rd.plans(db) if qa and p else [],can_qa=qa)
@@ -159,7 +160,13 @@ def command(body:dict,db:Session=Depends(get_db),user:User=Depends(current_user)
             patrol.refresh_decided(db, project)
         if c.op != 'comment':
             collaboration.sync_project(db, project)
+        queued = False
+        if c.op == 'story_tech' and body.get('passed') is True and result.get('review_round_id'):
+            db.flush()
+            queued = review_dispatch.on_approved(db, project, result)
         db.commit()
+        if queued:
+            dispatch.pump()
         return dict(record=result,revision=revision,project_id=project_id)
     except (StaleDataError,IntegrityError) as exc:
         db.rollback()

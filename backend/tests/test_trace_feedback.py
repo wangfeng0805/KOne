@@ -1,7 +1,7 @@
 """A ticket links to the sender's exact analysis, even for repeated Story reads."""
 from uuid import uuid4
 
-from test_core import client
+from test_core import add_tester, client
 from test_support import BASE, picture
 
 from app.db import SessionLocal
@@ -13,7 +13,7 @@ from app.services.jobs import story_job
 def author_with_jobs():
     with SessionLocal() as db:
         user = User(username="trace_" + uuid4().hex, password_hash="unused")
-        db.add(user)
+        add_tester(db, user)
         rows = [story_job(db, user.username, {
             "story": {"id": 4482, "title": "模拟通知"},
             "tasks": [], "sources": [], "attachment_ids": [],

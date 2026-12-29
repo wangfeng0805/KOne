@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from test_core import client
+from test_core import add_tester, client
 from test_delegate import assign, detail, queue, report
 from test_jobs import turn, story_fixture
 from app.api import chat
@@ -54,7 +54,7 @@ def test_review_is_private_until_finished_and_cannot_accept(client, queue, monke
     assert client.post("/api/drafts/accept", json=body).status_code == 409
     with SessionLocal() as db:
         user = User(username=uuid4().hex, password_hash="unused")
-        db.add(user)
+        add_tester(db, user)
         db.commit()
         headers = {"Authorization": "Bearer " + create_token(user)}
     assert client.post(url, json={}, headers=headers).status_code == 404

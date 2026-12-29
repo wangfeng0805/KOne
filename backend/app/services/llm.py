@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import numpy as np
 from openai import OpenAI
 
-from ..ai_platform import gateway, model_settings
+from ..ai_platform import data_safety, gateway, model_settings
 from ..ai_platform.model_mode import current_mode
 from ..config import settings
 from . import ollama
@@ -79,13 +79,9 @@ def vision_client():
     return _client(visual=True)
 
 
-def _cloud_enabled():
-    return current_mode() != "local" and settings.AI_ALLOW_CLOUD_DATA
-
-
 @contextmanager
 def cloud_client(provider, state):
-    if not _cloud_enabled() or provider not in {"openai", "vision", model_settings.chat_provider()}:
+    if not data_safety.cloud_enabled() or provider not in {"openai", "vision", model_settings.chat_provider()}:
         raise RuntimeError("当前模式不允许使用此模型")
     cid = model_settings.credential_for(provider)
     secret = state.secret(cid)
@@ -102,7 +98,7 @@ def cloud_client(provider, state):
 
 
 def _embed_client():
-    if not _cloud_enabled():
+    if not data_safety.cloud_enabled():
         return None
     secret = model_settings.snapshot().secret("embed")
     if not secret:
@@ -112,7 +108,7 @@ def _embed_client():
 
 def _get_local_embedder(*, offline_only=False):
     global _local_st, _local_failed
-    offline_only = offline_only or not _cloud_enabled()
+    offline_only = offline_only or not data_safety.cloud_enabled()
     if _local_failed:
         return None
     if _local_st is not None:
@@ -130,7 +126,7 @@ def _get_local_embedder(*, offline_only=False):
                 _local_st = SentenceTransformer(settings.LOCAL_EMBED_MODEL)
             log.info("Loaded local embedding model: %s", settings.LOCAL_EMBED_MODEL)
         except Exception as e:  # noqa: BLE001
-            log.warning("local embedding unavailable (%s): %s", settings.LOCAL_EMBED_MODEL, e)
+            log.warning("local embedding unavailable (%s)", type(e).__name__)
             _local_failed = True
             return None
     return _local_st
@@ -142,6 +138,8 @@ def local_embedder(*, offline_only: bool = False):
 
 def active_embed_provider() -> str:
     provider = model_settings.embedding_provider(model_settings.snapshot(), current_mode())
+    if provider == "openai" and not data_safety.cloud_enabled():
+        return "off"
     if provider == "local" and _get_local_embedder() is None:
         return "off"
     return provider
@@ -165,6 +163,9 @@ def embed(texts: list[str], is_query: bool = False) -> np.ndarray | None:
     prov = active_embed_provider()
     if prov == "off":
         return None
+    filtered = data_safety.redact_batch(texts)
+    if filtered != texts:
+        data_safety.audit(gateway.current_actor(), "redacted", "input_redacted")
     if prov == "local":
         model = _get_local_embedder()
         if model is None:
@@ -172,20 +173,24 @@ def embed(texts: list[str], is_query: bool = False) -> np.ndarray | None:
         name = settings.LOCAL_EMBED_MODEL.lower()
         prefix = ("为这个句子生成表示以用于检索相关文章："
                   if is_query and "bge" in name and "m3" not in name else "")
-        inputs = [prefix + (t[:2000] or " ") for t in texts]
+        inputs = [prefix + (t[:2000] or " ") for t in filtered]
         with gateway.meter("local",settings.LOCAL_EMBED_MODEL,"platform.embedding","embedding.v1"):
             vecs = model.encode(inputs, batch_size=32, normalize_embeddings=True, show_progress_bar=False)
         return np.asarray(vecs, dtype=np.float32)
 
+    refs = data_safety.references(texts, gateway.current_evidence())
+    if not data_safety.permitted(refs, gateway.current_actor()):
+        data_safety.audit(gateway.current_actor(), "blocked", "cloud_denied")
+        return None
     client = _embed_client()
     if client is None:
         return None
     out = []
     try:
         for i in range(0, len(texts), 64):
-            batch = [t[:6000] or " " for t in texts[i:i + 64]]
-            # Stop an ongoing index rebuild if an administrator revokes cloud access.
-            if not _cloud_enabled():
+            batch = [t[:6000] or " " for t in filtered[i:i + 64]]
+            if not data_safety.permitted(refs, gateway.current_actor()):
+                data_safety.audit(gateway.current_actor(), "blocked", "cloud_denied")
                 return None
             with gateway.meter("cloud",settings.EMBED_MODEL,"platform.embedding","embedding.v1") as result:
                 resp = client.embeddings.create(model=settings.EMBED_MODEL, input=batch)

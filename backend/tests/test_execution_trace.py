@@ -12,7 +12,7 @@ from app.api import zentao
 from app.db import SessionLocal
 from app.models import GenerationJob, User
 from app.services.auth import create_token
-from test_core import client
+from test_core import add_tester, client
 from test_jobs import story_fixture, turn
 
 BASE = "/api/platform/traces"
@@ -21,7 +21,7 @@ BASE = "/api/platform/traces"
 def _member():
     with SessionLocal() as db:
         user = User(username="qa_" + uuid4().hex, password_hash="unused")
-        db.add(user)
+        add_tester(db, user)
         db.commit()
         return {"Authorization": "Bearer " + create_token(user)}
 

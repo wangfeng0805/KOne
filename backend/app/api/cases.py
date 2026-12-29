@@ -24,7 +24,7 @@ from ..services.object_response import private_file_response, temporary_path
 from ..services import case_reviews as review_svc, case_steps, test_plans as plan_svc
 from ..services import cases as case_svc
 from ..services import client_excel, doc_parser, importer, scope, zentao
-from ..services.auth import require_qa
+from ..services.auth import current_user, check_transfer, require_qa
 from ..services.llm import embed_info, embedding_enabled
 from ..services.modules import ensure_path, module_paths, split_hierarchy, subtree_ids
 from ..services.search_index import index
@@ -114,7 +114,8 @@ def _export_rows(library_id: int | None = None, module_id: int | None = None,
                  source: str | None = None, version: str | None = None, requirement_ids: str | None = None,
                  project: str = "", customer: str = "", tags: list[str] = Query(default=[], max_length=64),
                  activity: CaseActivityFilters = Depends(),
-                 db: Session = Depends(get_db), _: User = Depends(require_qa)):
+                 db: Session = Depends(get_db), user: User = Depends(current_user)):
+    check_transfer(db, user, "export")
     lib_id = _default_lib_id(db, library_id)
     query = _query(db, lib_id, module_id, status, priority, case_type, stage, source,
                    version, requirement_ids, None)
@@ -142,7 +143,8 @@ def export_customer_cases(layout: client_excel.Layout, preview: bool = False,
 
 @router.post("/search/export")
 def export_search(body: client_excel.SearchExport, preview: bool = False,
-                  db: Session = Depends(get_db), _: User = Depends(require_qa)):
+                  db: Session = Depends(get_db), user: User = Depends(current_user)):
+    check_transfer(db, user, "export")
     if body.mode == "fuzzy":
         raise HTTPException(400, "语义搜索按结果编号导出")
     filters = body.filters.model_dump()
@@ -159,7 +161,7 @@ def _excel_response(db, rows, layout=None, preview=False):
     data = client_excel.render(db, rows, layout, False) if layout else importer.export_xlsx(db, rows)
     name = quote(f"用例导出_{datetime.now():%Y%m%d%H%M}.xlsx")
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{name}"})
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{name}", "Cache-Control": "private, no-store"})
 
 
 def _bind_attachments(db: Session, case: TestCase, att_ids: list[int], owner: str, clone: bool = False,
@@ -516,6 +518,7 @@ _INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bm
 @router.get("/attachments/{att_id}/file")
 def download(att_id: int, download: bool = False, db: Session = Depends(get_db), user: User = Depends(require_qa)):
     att = _read_attachment(db, att_id, user)
+    check_transfer(db, user, "download")
     # Upload MIME is client-supplied. Never serve active formats like HTML or SVG inline.
     mime = att.mime.partition(";")[0].strip().lower()
     inline = mime in _INLINE_TYPES

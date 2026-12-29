@@ -235,7 +235,7 @@ def _apply(db, job, row, item, proposal, sources, card):
     if ids:
         if key not in item["rules"]:
             return False
-        current = matrix.evidence(db, job, ids, strict=False)
+        current = matrix.evidence(db, job, ids, strict=False, points=[row])
         if any(k not in current or current[k]["text"] != sources["rule:" + k]["text"] for k in ids):
             return False
     elif not key.startswith("doc:"):
@@ -274,11 +274,17 @@ def _apply(db, job, row, item, proposal, sources, card):
 def points(db, job, card, *, check_access=None):
     rows = card["items"]
     docs = _documents(db, job)
+    if job.state.get("delivery_review"):
+        # An OCR example must never decide another rule or be auto-confirmed itself.
+        docs = {key: d for key, d in docs.items() if not d["title"].startswith("Figma《")}
     sentences = list(_sentences(docs))
     addresses = image_addresses({k:(d["title"], d["text"]) for k,d in docs.items()})
     card.update(pending_ids=[], auto_decisions=[])
     review = []
     for row in rows:
+        if job.state.get("delivery_review") and row.get("source", "").startswith("Figma《"):
+            card["pending_ids"].append(row["id"])
+            continue
         # A generated scope summary or fallback can repeat a misread address
         # without citing the image line. It must never advance automatically.
         text = " ".join(str(row.get(k) or "") for k in ("point","source","operation","expected")).lower()

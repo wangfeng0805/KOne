@@ -163,11 +163,12 @@ def _vectors(texts):
     if not texts or (settings.EMBED_PROVIDER or "auto").lower() not in ("local", "auto"):
         return None
     from . import llm
+    from ..ai_platform.data_safety import redact_batch
     try:
         model = llm.local_embedder(offline_only=True)
         if model is None:
             return None
-        vectors = model.encode([s[:2000] for s in texts], batch_size=32,
+        vectors = model.encode([s[:2000] for s in redact_batch(texts)], batch_size=32,
                                normalize_embeddings=True, show_progress_bar=False)
         return np.asarray(vectors, dtype=np.float32)
     except Exception as exc:  # no retry via remote providers

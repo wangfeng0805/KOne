@@ -52,7 +52,7 @@ def test_archive_proxy_ocr_and_prd_copy_keep_original_identity_and_permissions(c
     response = client.get(asset)
     assert response.content == raw
     assert response.headers["content-type"] == "image/png"
-    assert response.headers["cache-control"] == "private, max-age=3600"
+    assert response.headers["cache-control"] == "private, no-store"
     assert client.get(asset, headers={"Range": "bytes=1-4"}).content == raw[1:5]
     assert client.get(path + "/asset", params={"ref": "flow chart.png"}).content == raw
     seen = []
@@ -153,3 +153,42 @@ def test_repaired_export_url_is_private_and_never_serves_arbitrary_binary(client
     assert client.get(url, params={"ref": ref}, headers={"Authorization": ""}).status_code in (401, 403)
     assert client.get(url, params={"ref": ref.replace("123456.bin", "111111.bin")}).status_code == 403
     assert client.get(url, params={"ref": "../" + ref}).status_code == 403
+
+
+def test_archive_image_requires_both_project_access_and_download_grant(client, bucket, tmp_path):
+    from test_home_shelf import account
+
+    headers, uid = account(client, "private_archive_qa", "QA")
+    image = tmp_path / "flow.png"
+    image.write_bytes(_png())
+    md = tmp_path / "sample.md"
+    md.write_text("![流程](flow.png)")
+    with SessionLocal() as db:
+        doc = ArchiveDocument(library_id=1, source_key="test:acl", title="流程", project="样例项目",
+                              local_path=str(md), body_text=md.read_text(), imported_at=datetime.now(timezone.utc))
+        db.add(doc)
+        db.flush()
+        object_storage.sync_archive(db, doc)
+        db.commit()
+        url = f"{ARCHIVE}/{doc.id}/asset?ref=flow.png"
+    image.unlink()
+    bucket.reads.clear()
+    transfer = {"user_id": uid, "download": True, "export": False}
+    project = {"library_id": 1, "project": "样例项目", "user_id": uid, "access": "read", "revision": 0}
+    assert client.put("/api/platform/transfer", json=transfer).is_success
+    assert client.get(url, headers=headers).status_code == 404
+    assert client.put("/api/platform/transfer", json=dict(transfer, download=False)).is_success
+    assert client.put("/api/enterprise/access/grant", json=project).is_success
+    assert client.get(url, headers=headers).status_code == 403
+    assert not bucket.reads
+    copy = {"archive_id": doc.id, "product": "会员卡", "name": "流程"}
+    assert client.post(FEAT + "/files", json=copy, headers=headers).status_code == 403
+    linked = client.post(FEAT + "/files", json=copy).json()["current_prd"].split("](")[1][:-1]
+    assert client.get(linked, headers=headers).status_code == 403
+    assert client.put("/api/platform/transfer", json=transfer).is_success
+    assert client.get(url, headers=headers).content == _png()
+    old_link = url + "&token=" + headers["Authorization"].removeprefix("Bearer ")
+    assert client.get(old_link, headers={"Authorization": ""}).status_code == 401
+    assert client.get(linked, headers=headers).content == _png()
+    assert client.put("/api/enterprise/access/grant", json=dict(project, access="none", revision=1)).is_success
+    assert client.get(url, headers=headers).status_code == 404

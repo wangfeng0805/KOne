@@ -6,9 +6,9 @@ from ..ai_platform import registry
 from ..ai_platform.records import Profile
 from sqlalchemy.exc import IntegrityError
 from ..db import get_db
-from ..models import User
+from ..models import TransferGrant, User
 from ..schemas import LoginIn, UserIn
-from ..services.auth import create_token, current_user, hash_password, require_admin, verify_password
+from ..services.auth import create_token, current_user, hash_password, require_admin, transfer_flags, verify_password
 
 router = APIRouter(prefix="/api", tags=["auth"])
 
@@ -19,6 +19,7 @@ def _user_out(u: User, db=None) -> dict:
         from ..ai_platform.model_settings import snapshot
         from ..services.workspace_assistant import available, choices
         info.update(default_ai_mode=snapshot().mode, jobs=registry.roles(db,u), agents=registry.visible(db,u))
+        info["transfer"] = transfer_flags(u, info["jobs"], db.get(TransferGrant, u.id))
         info["workspace_actions"] = choices(available(u, info["jobs"], info["agents"]))
     return info
 

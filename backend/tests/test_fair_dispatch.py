@@ -8,7 +8,7 @@ from app.ai_platform import dispatch, scheduling
 from app.db import SessionLocal
 from app.models import GenerationJob, User
 from app.services.auth import create_token
-from test_core import client
+from test_core import add_tester, client
 from test_delegate import URL, assign, queue
 
 ADMIN = "/api/platform/scheduler"
@@ -17,7 +17,7 @@ ADMIN = "/api/platform/scheduler"
 def account():
     with SessionLocal() as db:
         user = User(username="fair_" + uuid4().hex[:12], password_hash="unused")
-        db.add(user)
+        add_tester(db, user)
         db.commit()
         return {"Authorization": "Bearer " + create_token(user)}
 

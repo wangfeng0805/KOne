@@ -312,6 +312,8 @@ def prepare(db, owner, body, *, automatic=False):
                 for ref in point["references"]:
                     ref["revision"] = linked.get(ref["id"],ref["revision"])
         card.update(items=points, _submitted=True)
+    if delegation and not automatic:
+        state["human_before_drafts"] = True
     state["stage"] = kind
     job.status = JobStatus.GENERATING if kind == "confirm_coverage" else JobStatus.ANALYSIS
     label = {"analyze": state["message"], "confirm_generation": "确认需求，分析测试点",
@@ -360,6 +362,8 @@ def chat_cards(db, job, action, message, emit):
     sid = uuid4().hex
     if state.get("delegation"):
         action = dict(action, _database=matrix.source_allowed(job, "database"))
+        if state.get("delivery_review"):
+            action["_review_only"] = True
     guidance = design_assist.guidance(state.get("design_references"))
     if guidance:
         message += "\n\n" + guidance
@@ -447,6 +451,12 @@ def _review(db, job, emit, points, drafts):
                      f"检查 {result['checked']} 条，修正 {result['fixed']} 条，提示 {len(result['issues'])} 项。"
                      + ("模型自检未完成，请人工复核。" if result["status"] == "unavailable" else ""),
                      warning=result["status"] in ("attention","unavailable"))
+    from ..ai_platform.work_report import record_work
+    # Human gates before the first draft are distinct from mandatory final review.
+    manual = job.state.get("human_before_drafts", False)
+    record_work(db,job.owner,job=job,delegated=True,checked=result["checked"],fixed=result["fixed"],
+                issues=len(result["issues"]),unchecked=int(not result.get("model_available", False)),
+                autonomous=int(not manual),assisted=int(manual))
     result["acknowledged"] = False
     if result["status"] == "attention":
         job.state["delegation"]["reason"] = f"自检发现 {len(result['groups'])} 组问题，共 {len(result['issues'])} 条提示，请核对后审核草稿。"
@@ -678,6 +688,18 @@ def execute(db, job, emit):
                 action, reason = delegated_work.next_action(db, job, cards[0], verify_access=delegated_work.check_access)
                 progress["detail"] = "可继续下一阶段。" if action else "需要人工核对，请查看下方提示。"
             delegated_work.check_access(db, job)
+            from ..ai_platform.work_report import record_work
+            suffix = 'questions' if status == "decision" else 'points'
+            card = cards[0]
+            pending = set(card.get("pending_ids", []))
+            # Include clear, selected points which needed no model adjudication. A card
+            # that stopped before resolution has no pending_ids and supplies no sample.
+            resolved = len(card.get("auto_decisions", []))
+            if status == "coverage" and "pending_ids" in card:
+                resolved = sum(1 for row in card["items"] if row.get("selected")
+                               and not row.get("exclusion") and row["id"] not in pending)
+            record_work(db, job.owner, job=job, delegated=True, **{
+                'auto_' + suffix:resolved, 'pending_' + suffix:len(pending)})
             if reason:
                 assigned["reason"] = reason
                 text = reason

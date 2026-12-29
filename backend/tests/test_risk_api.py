@@ -10,7 +10,7 @@ from app.db import SessionLocal
 from app.models import GenerationJob, Operation, User
 from app.services import jobs
 from app.services.auth import create_token
-from test_core import client
+from test_core import add_tester, client
 from test_flows_api import staged
 from test_refinement_api import apply, evaluator
 
@@ -68,11 +68,11 @@ def test_owner_qa_and_revision_required(client, draft):
         assert client.post(url, json=data).status_code == 422
     with SessionLocal() as db:
         other = User(username="risk-viewer", password_hash="unused")
-        db.add(other)
+        add_tester(db, other)
         db.commit()
         auth = {"Authorization": f"Bearer {create_token(other)}"}
         assert client.post(url, headers=auth, json={"revision": 6}).status_code == 404
-        db.add(Profile(user_id=other.id, jobs=["PM"]))
+        db.merge(Profile(user_id=other.id, jobs=["PM"]))
         db.commit()
         assert client.post(url, headers=auth, json={"revision": 6}).status_code == 403
 

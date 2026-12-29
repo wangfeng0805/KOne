@@ -169,6 +169,10 @@ def normalize_archive_products(db: Session, library_id: int = 1, actor: str = "a
         if new_proj and PRODUCT_CATEGORY.get(new_proj) == "标准产品":
             new_proj = ""
 
+        # Never change the security boundary of an explicitly scoped project via label inference.
+        if doc.project:
+            new_proj = doc.project
+
         # Infer official modules for this product (supports multi-module docs; preserves manual valid list if already reviewed)
         valid_mods = OFFICIAL_PRODUCT_MODULES.get(new_prod, ())
         cur_mods = [m.strip() for m in (doc.module_names or []) if isinstance(m, str) and m.strip() in valid_mods]

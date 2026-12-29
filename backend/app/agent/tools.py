@@ -4,7 +4,8 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.orm import Session
 
-from ..models import CASE_TYPES, STAGES, TestCase
+from ..models import CASE_TYPES, STAGES, TestCase, User, Profile
+from ..services.ai_safety import record_event
 from ..services import advice, cases as case_svc, zentao
 from ..services.modules import module_paths, split_hierarchy
 
@@ -22,6 +23,7 @@ class TurnContext:
     project: str = ""
     decision_card: dict | None = None                        # 本轮弹出的交互式决策卡片
     database: bool = True                                   # 本次任务是否允许使用历史用例
+    stage: str = "question"
 
 
 def _tool(name: str, desc: str, props: dict, required: list[str]) -> dict:
@@ -263,17 +265,42 @@ IMPLS = {
 }
 
 
+_READ = frozenset(("list_modules", "get_case", "search_cases"))
+_STAGES = {
+    "question": _READ,
+    "analyze": _READ | {"ask_user_decision"},
+    "confirm_generation": frozenset(("get_case", "propose_cases")),
+}
+
+
+def allowed_tools(ctx):
+    names = _STAGES.get(ctx.stage, frozenset())
+    return names if ctx.database else names - {"get_case", "search_cases"}
+
+
+def current_qa(ctx):
+    # Query columns, not an ORM object cached when the long-running turn started.
+    row = (ctx.db.query(User.role, Profile.jobs).outerjoin(Profile, Profile.user_id == User.id)
+           .filter(User.username == ctx.user).first())
+    return bool(row and (row.role == "admin" or "QA" in (row.jobs or [])))
+
+
 def dispatch(ctx: TurnContext, name: str, raw_args: str) -> dict:
+    if name not in allowed_tools(ctx) or not current_qa(ctx):
+        record_event(ctx.user, "tool", "denied", "permission")
+        return {"error": "当前账号或任务阶段未授权该工具"}
     try:
         args = json.loads(raw_args or "{}")
-    except json.JSONDecodeError:
+    except (TypeError, ValueError, RecursionError):
         return {"error": "参数不是合法 JSON"}
+    if not isinstance(args, dict):
+        return {"error": "请使用工具约定的参数"}
     fn = IMPLS.get(name)
     if not fn:
         return {"error": f"未知工具 {name}"}
     try:
         return fn(ctx, **args)
-    except TypeError as e:
-        return {"error": f"参数错误：{e}"}
-    except Exception as e:  # noqa: BLE001
-        return {"error": f"工具执行失败：{e}"}
+    except (TypeError, ValueError):
+        return {"error": "请核对工具参数"}
+    except Exception:  # Never return database or filesystem exceptions to the model.
+        return {"error": "工具执行失败，请核对任务和权限"}

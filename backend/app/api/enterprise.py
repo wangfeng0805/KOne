@@ -1,6 +1,6 @@
 """Team product corpus. Links are approved by administrators, never crawled from personal tabs."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
@@ -11,7 +11,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from ..db import get_db
 from ..domain.product_catalog import OFFICIAL_PRODUCT_CATALOG, canonical_product
 from ..models import ArchiveDocument, Library, Module, User
-from ..services import enterprise as ek, yuque_agent
+from ..services import audit, enterprise as ek, knowledge_acl as acl, yuque_agent
 from ..services.archive_knowledge import RETIRED_PRD_REASON
 from ..services.auth import require_qa, require_admin
 from ..services.external_docs import classify_link
@@ -112,7 +112,7 @@ def sources(library_id: int = 1, db: Session = Depends(get_db), user: User = Dep
     admin = user.role == "admin"
     query = db.query(ek.Source).filter_by(library_id=library_id)
     if not admin:
-        query = query.filter_by(status="active")
+        query = query.filter_by(status="active").filter(acl.source_filter(user, for_model=False))
     labels = {field: set() for field in ("product", "module", "version", "project", "domain", "knowledge_type")}
     items, active = [], 0
     catalog: dict[str, set[str]] = {}
@@ -279,3 +279,89 @@ def product_grant(source_id: int, body: ProductGrant, db: Session = Depends(get_
         db.rollback()
         raise HTTPException(409, "授权已变化，请刷新目录") from None
     return _summary(doc)
+
+
+class ProjectAccess(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    library_id: int = Field(ge=1)
+    user_id: int = Field(ge=1)
+    project: Label
+    access: Literal["none", "answer", "read"]
+    confidential: bool = False
+    revision: int = Field(ge=0)
+
+
+class DocumentAccess(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    library_id: int = Field(ge=1)
+    source_id: int = Field(ge=1)
+    revision: int = Field(ge=0)
+    expected: int = Field(ge=0)
+    level: Literal["public", "internal", "confidential", "restricted"]
+    allow_cloud: bool
+    allow_original: bool
+    summary: str = Field("", max_length=400)
+
+
+def _save_access(db, user, row, target, description):
+    from ..services.ai_safety import record_event
+    record_event(user.username, "knowledge", "updated", "permission", db=db)
+    audit.record(db, user.username, "知识访问策略", target, description)
+    db.add(row)
+    try:
+        db.commit()
+    except (StaleDataError, IntegrityError):
+        db.rollback()
+        raise HTTPException(409, "策略已变化，请重新载入") from None
+
+
+@router.get("/access")
+def access(library_id: int = 1, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    grants = db.query(acl.Grant).filter_by(library_id=library_id)
+    policies = db.query(acl.Policy).join(ek.Source).filter(ek.Source.library_id == library_id)
+    users = db.query(User).filter(User.role != "admin").order_by(User.username)
+    projects = {p for model in (acl.Grant, acl.BusinessRule, ArchiveDocument, acl.FeatureSpec, ek.Source)
+                for p, in db.query(model.project).filter_by(library_id=library_id).distinct() if p}
+    return dict(projects=sorted(projects), grants=[ProjectAccess.model_validate(g, from_attributes=True) for g in grants],
+                users=[dict(id=u.id, username=u.username, name=u.display_name) for u in users],
+                policies=[dict(library_id=library_id, **{k:getattr(p, k) for k in DocumentAccess.model_fields
+                                                         if k != "library_id"}) for p in policies])
+
+
+@router.put("/access/grant")
+def project_access(body: ProjectAccess, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    target = db.get(User, body.user_id)
+    if not target or target.role == "admin" or not db.get(Library, body.library_id):
+        raise HTTPException(404, "账号或资料库不存在")
+    if not body.project:
+        raise HTTPException(422, "授权项目不能为空")
+    keys = body.model_dump(include={"user_id", "library_id", "project"})
+    row = db.query(acl.Grant).filter_by(**keys).first()
+    if (row.revision if row else 0) != body.revision:
+        raise HTTPException(409, "授权已变化，请重新载入")
+    row = row or acl.Grant(**keys)
+    row.access = body.access
+    row.confidential = body.access != "none" and body.confidential
+    _save_access(db, user, row, f"library:{body.library_id}/user:{body.user_id}",
+                 f"{body.project} {row.access} confidential={row.confidential}")
+    return dict(revision=row.revision)
+
+
+@router.put("/access/document")
+def document_access(body: DocumentAccess, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    source = _source(db, body.library_id, body.source_id)
+    row = db.get(acl.Policy, source.id)
+    if source.revision != body.revision or body.expected != (row.expected if row else 0):
+        raise HTTPException(409, "文档版本或策略已变化，请重新载入")
+    if body.level == "public" and source.project:
+        raise HTTPException(422, "项目专属资料不能设为公开")
+    if body.allow_cloud and (body.level not in ("public", "internal") or not source.allow_ai):
+        raise HTTPException(422, "仅允许已授权 AI 使用的公开或内部资料发送到云端")
+    row = row or acl.Policy(source_id=source.id)
+    for key, value in body.model_dump(exclude={"expected", "library_id", "source_id"}).items():
+        setattr(row, key, value)
+    acl.pin_archive_policy(db, source.id)
+    source.lock_version += 1
+    _save_access(db, user, row, f"source:{source.id}/rev:{source.revision}",
+                 f"{row.level} original={row.allow_original} cloud={row.allow_cloud}")
+    return dict(expected=row.expected)
