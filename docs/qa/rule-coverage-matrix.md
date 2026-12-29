@@ -68,7 +68,7 @@
 
 | PRD 规则 | 后端自动化（`backend/tests/`） | 浏览器自动化（`backend/tests/`） | L2 回归用例 | 真实联调 / 覆盖缺口 |
 |---|---|---|---|---|
-| `R-MAT-01` 禅道需求读取与任务去重 | `test_workspace_assistant.py`, `test_jobs.py`, `test_doc_links.py`, `test_zentao_inline.py`, `test_operation_guide.py`, `test_personal_story.py` | `ai-home-source.cjs`, `workspace-assistant.cjs`, `zentao-input.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-15`, `KONE-REG-212` | 首页后台读取失败重试和资料确认，真实内网禅道权限及内嵌图另验 |
+| `R-MAT-01` 禅道号识别、旧页恢复、需求读取与任务去重 | `test_workspace_assistant.py`, `test_jobs.py`, `test_doc_links.py`, `test_zentao_inline.py`, `test_operation_guide.py`, `test_personal_story.py` | `ai-home-source.cjs`, `workspace-assistant.cjs`, `zentao-input.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-15`, `KONE-REG-212` | 首页后台读取失败重试和资料确认，真实内网禅道权限及内嵌图另验 |
 | `R-MAT-02` Chrome 语雀助手 1.5.1 | `test_yuque_agent.py` | `yuque-approval.cjs`, `yuque-extension.cjs`, `lan-reader.cjs` | `KONE-REG-16` | 同事真实 Chrome 私有语雀文档与跨机局域网连通验收 |
 | `R-MAT-03` 语雀手动上传与显式跳过 | `test_file_review.py` | `yuque-roundtrip.cjs`, `file-review.cjs` | `KONE-REG-17` | 真实大附件（如 40+ MB PDF）解析与超时验收 |
 | `R-MAT-04` 决策确认卡与忽略范围 | `test_decision_exclusions.py`, `test_jobs.py` | `decision-exclusions.cjs` | `KONE-REG-18` | 真实模型对近义忽略词的遵循度需人工抽查 |

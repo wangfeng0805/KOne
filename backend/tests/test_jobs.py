@@ -225,6 +225,22 @@ def test_case_work_items_do_not_populate_documents(client):
         assert case.prd_doc == story and case.design_doc == task
 
 
+def test_legacy_story_command_is_not_sent_to_chat(client, monkeypatch):
+    from app.api import chat
+    from app.db import SessionLocal
+    from app.models import GenerationJob
+    monkeypatch.setattr(chat.dispatch, "reserve_question", lambda *a: pytest.fail("ordinary chat started"))
+    with SessionLocal() as db:
+        before = db.query(GenerationJob).count()
+    response = client.post("/api/chat/stream", json={
+        "message": "用例编写 禅道号4482", "card_action": {"type": "question"}})
+    assert response.status_code == 422
+    assert "已识别禅道研发需求 #4482" in response.json()["detail"]
+    assert "读取内容" in response.json()["detail"]
+    with SessionLocal() as db:
+        assert db.query(GenerationJob).count() == before
+
+
 def test_only_tracker_can_start_analysis(client):
     from app.db import SessionLocal
     from app.models import GenerationJob

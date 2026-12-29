@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from ..ai_platform import gateway, registry
 from . import case_reviews, feature_specs, llm, story_desk
+from .zentao import story_command_id
 
 # key: (quick prompt, role label, continuation prompts)
 TOOLS = {
@@ -209,6 +210,13 @@ def respond(db, user, body):
         data = prd(db, user, q, body.library_id, "test" not in allowed, context)
     elif intent == "review":
         data = reviews(db, user, q, body.library_id, context)
+    elif intent == "test" and not body.source_kind and (story_id := story_command_id(body.question)):
+        # Old tabs turn a source-less handoff into a free-form chat. Their existing
+        # hint buttons can resubmit a canonical Story reference for confirmation.
+        hints = [f"分析禅道需求 #{story_id}，编写测试用例"]
+        data = dict(answer=f"已识别禅道研发需求 #{story_id}。点击下方指令选择测试方式，尚未创建任务。"
+                           "保存手头的工作后刷新页面，下次可以直接使用禅道号。",
+                    items=[], total=0, context={})
     else:
         return dict(intent=intent, label=role, mode="handoff")
     data.setdefault("action", "")

@@ -115,6 +115,7 @@
       :title="aiHome.step==='assign'?'确认委派给小卡':aiHome.step==='bug'?'确认缺陷来源':'这次测试由谁来做？'"
       :close-on-click-modal="false" :show-close="!aiHome.busy" :close-on-press-escape="!aiHome.busy">
       <div class="assign-goal">{{aiHome.pendingText}}</div>
+      <strong v-if="aiHome.pendingSource?.kind==='story' && /^#?\d+$/.test(aiHome.pendingSource.url)">已识别禅道研发需求 #{{aiHome.pendingSource.url.replace(/^#/,'')}}</strong>
       <template v-if="aiHome.step==='choose'">
         <p>已识别到你具有测试身份。你想自己测试，还是交给测试数字员工小卡？</p>
         <div class="assign-path"><strong>自己测试</strong><span>后台读取禅道需求，繁忙时自动排队。读完由你确认资料和测试范围。</span></div>
@@ -826,7 +827,7 @@
             <div class="prd-guide">
               <div class="prd-guide-title">先读取禅道研发需求（Story）</div>
               <div class="muted">输入研发需求编号或链接，确认关联的研发任务后，可补充 PRD、研发设计和 UI 截图。</div>
-              <div class="muted">也可以直接在下方输入「分析禅道需求：#4482，编写测试用例」，或粘贴禅道需求链接。</div>
+              <div class="muted">也可以在下方输入「用例编写 禅道号4482」或粘贴禅道需求链接，点击「读取需求」。</div>
             </div>
           </div>
 

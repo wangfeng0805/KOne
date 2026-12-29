@@ -559,8 +559,10 @@ const workbenchApp = createApp({
     }
     // 首页和助手共用识别规则，确保「禅道号4482」先确认处理方式，避免误入即时提问队列。
     function parseTestSource(text) {
-      text = text.trim();
-      const story = url => ({kind:'story', url, note:text === url ? '' : text});
+      const original = text.trim();
+      // Pasted text can contain invisible separators, even between two digits.
+      text = original.replace(/[\u200b-\u200f\u2060-\u2064\ufeff]/g, '').trim();
+      const story = url => ({kind:'story', url, note:text === url ? '' : original});
       const bug = url => ({kind:'bug', url});
       for (const raw of text.match(/https?:\/\/[^\s<>"，。；！？、）】」”\u4e00-\u9fff]+/gi) || []) {
         const url = raw.replace(/[)\].,;]+$/, '');
@@ -574,6 +576,7 @@ const workbenchApp = createApp({
             && !/[?&](?:taskID=|m=(?!(?:story|projectstory|execution|product)(?:&|$)))/i.test(page.search))
           return story(url);
       }
+      text = text.replace(/[０-９]/g, digit => digit.normalize('NFKC'));
       if (/^[#＃]?[1-9]\d*$/.test(text)) return story(text.replace('＃','#'));
       const defect = text.match(/\bBUG-\d+\b/i);
       if (defect) return bug(defect[0]);
@@ -583,7 +586,7 @@ const workbenchApp = createApp({
       if (ref && (/[#＃]|编号|ID/i.test(ref[0]) || /用例|测试|分析需求|测试点/.test(text))) return story(ref[1]);
       const number = text.match(/[#＃]([1-9]\d*)/);
       if (number && /(?:创建|生成|设计|编写|写).{0,14}(?:用例|测试点)/.test(text)
-          && !/(?:用例|缺陷|任务|bug)\s*(?:编号|ID)?\s*[:：]?\s*$/i.test(text.slice(0, number.index)))
+          && !/(?:用例|缺陷|任务|bug)\s*(?:编号|号|ID)?\s*[:：]?\s*$/i.test(text.slice(0, number.index)))
         return story(number[1]);
       return null;
     }

@@ -28,6 +28,7 @@ from ..services import delivery_review, matrix, matrix_batches, refinement
 from ..schemas import ChatRequest
 from ..services import jobs, object_storage, regression_suggestions, yuque_agent
 from ..services.auth import current_user, require_qa
+from ..services.zentao import story_command_id
 from ..services.uploads import max_upload_mb, read_screenshot
 
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -582,6 +583,9 @@ def chat_stream(body: ChatRequest, user: User = Depends(require_qa), auth_db=Dep
     question = None
     database = True
     if not body.new_job and (not body.job_id or action == "question"):
+        if not body.job_id and action in (None, "question") and (story_id := story_command_id(body.message)):
+            raise HTTPException(422, f"已识别禅道研发需求 #{story_id}。请在上方输入 {story_id} 并点「读取内容」，"
+                                     "或保存当前工作后刷新页面，再发送原指令。")
         if (body.attachment_ids or action not in (None, "question") or not body.message.strip()
                 or not body.job_id and re.search(r"(生成|编写|新增|设计|写).{0,20}(用例|测试点)|^需求[：:]", body.message.strip())):
             raise HTTPException(422, jobs.STORY_REQUIRED)
