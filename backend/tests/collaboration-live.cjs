@@ -151,8 +151,19 @@ uvicorn.Server(uvicorn.Config(app,log_level="warning")).run(sockets=[sock])
       const before=await flows()
       assert.equal(before.steps[0].id,id)
       assert.deepEqual(before.steps[0].ops,[])
-      const r=await p.request.post(origin+'/api/delivery',{headers:auth,data:{
-        project_id:11,revision:before.revision,op,id,note:'隔离库复核通过'}})
+      const data={project_id:11,revision:before.revision,op,id,note:'隔离库复核通过'}
+      const post=()=>p.request.post(origin+'/api/delivery',{headers:auth,data})
+      if(op==='version_release'){
+        const denied=await post()
+        assert.equal(denied.status(),422)
+        assert.match((await denied.json()).detail,/核对风险/)
+        const rd=await (await p.request.get(origin+'/api/delivery?project_id=11',{headers:auth})).json()
+        const risk=rd.patrol.projects[0].versions.find(v=>v.id===id)
+        assert.ok(risk.evidence_token)
+        Object.assign(data,{confirm_release:true,evidence_token:risk.evidence_token,
+          exception_reason:'历史演练未留存明细，上线前人工复查'})
+      }
+      const r=await post()
       assert.equal(r.status(),200,await r.text())
     }
     const done=await flows()
