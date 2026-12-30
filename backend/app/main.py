@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .api import execution, execution_runner
 from .services import pilot_defects
+from .services import execution_reports, report_archive
 from .api import archive, case_reviews, deletions, features, platform, enterprise, bugs, operations, knowledge, auth, cases, catalog, chat, test_plans, zentao
 from .api import story_impact, collaboration, workspace_assistant, home_documents, home_shelf, delivery, delivery_delegate, export_templates, delegation, support, guide, traces, runtime_logs, memory
 from .ai_platform import activity, dispatch, model_settings, tracing, gateway
@@ -111,6 +112,8 @@ app.include_router(insights.router)
 app.include_router(ai_safety.router)
 app.include_router(business_rules.router)
 app.include_router(execution.router)
+app.include_router(execution_reports.router)
+app.include_router(report_archive.router)
 app.include_router(execution_runner.router)
 app.include_router(pilot_defects.router)
 for r in (deletions.router, platform.router, enterprise.router, archive.router, features.router, test_plans.router, case_reviews.router, bugs.router, operations.router, auth.router, catalog.router, knowledge.router, cases.router, chat.router, zentao.router):
@@ -205,6 +208,8 @@ def home():
                  "delivery-execution.css", "delivery-execution.js", "delivery-trace.js", "delivery-trace.css",
                  "delivery.js", "delivery-portfolio.js", "delivery-portfolio.css", "delivery-guide.js", "delivery-guide.css", "delivery-members.js", "delivery-members.css", "delivery-dispatch.js", "delivery-dispatch.css", "delivery-release.js", "delivery-release.css",  "delivery.css", "delivery-review.js", "delivery-work.js", "delivery-work.css", "delivery-bugs.js", "delivery-bugs.css", "delivery-reports.js", "delivery-reports.css", "runtime-logs.js", "model-settings.js", "model-settings.css", "model-modes.css", "operation-guide.js", "operation-guide.css", "support.js", "support.css", "workbench.js", "workbench.css", "work-report.js", "requirement-pool.js", "execution-trace.js", "execution-trace.css", "platform.js", "platform.css", "app.js", "app.css", "yuque-reader.js", "matrix.js", "matrix.css",
                  "execution-center.js", "execution-center.css", "execution-defect.js", "execution-defect.css",
+                 "report-archive.js", "report-archive.css",
+                 "execution-reports.js", "execution-reports.css",
                  "enterprise.js", "enterprise.css", "archive-knowledge.js", "archive-knowledge.css", "prd-templates.js", "prd-precheck.js", "prd-precheck.css", "feature-specs.js", "feature-specs.css", "prd-editor.css", "test-plans.js", "case-reviews.js", "testing-governance.css", "bugs.js", "bugs.css", "client-excel.js", "client-excel.css", "step-files.js"):
         ver = int((STATIC / name).stat().st_mtime)
         html = html.replace(f"/static/{name}\"", f"/static/{name}?v={ver}\"")

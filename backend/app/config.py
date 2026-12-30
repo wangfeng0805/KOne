@@ -86,6 +86,9 @@ class Settings(BaseSettings):
     # 飞书：自建应用 App ID / Secret（需开通云文档读取权限，并把应用添加为文档协作者）
     FEISHU_APP_ID: str = Field(default="", repr=False)
     FEISHU_APP_SECRET: str = Field(default="", repr=False)
+    # 报告归档单独启用，仅允许按资料库配置的目标文件夹。解析失败只禁用归档。
+    FEISHU_REPORT_ARCHIVE_ENABLED: bool = False
+    FEISHU_REPORT_FOLDERS: str = Field(default="{}", repr=False)
     # Figma：Personal Access Token（Settings → Security → Personal access tokens，file_content:read）
     FIGMA_TOKEN: str = Field(default="", repr=False)
     EXTERNAL_TIMEOUT: float = 30

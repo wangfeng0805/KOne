@@ -1,0 +1,9 @@
+.report-archive { margin-top:16px; padding-top:14px; border-top:1px solid #dce4f0; font-size:14px; min-width:0; overflow-wrap:anywhere }
+.report-archive p,.ra-dialog p { margin:6px 0; font-size:13px; line-height:1.65; color:#516583; text-wrap:pretty }
+.report-archive details { margin-top:8px; font-size:13px; font-variant-numeric:tabular-nums }
+.report-archive summary { color:#305991; font-weight:600; cursor:pointer }
+.report-archive code { user-select:all; overflow-wrap:anywhere }
+.ra-dialog { color:#182f52; overflow-wrap:anywhere }
+.ra-dialog strong { color:#182f52 }
+.ra-dialog label { display:flex; align-items:baseline; gap:8px; margin-top:14px; padding:10px 12px; border-radius:8px; background:#f0f5ff; color:#203d69; line-height:1.6; cursor:pointer }
+.ra-dialog input { margin:0; accent-color:#2454c4 }

@@ -104,7 +104,7 @@ window.SimpleWorkspace = (() => {
           matrix:['测试设计','覆盖矩阵']};
         for(const [id,label] of Object.entries(pages))add('测试',label,()=>p.enterQA(id),tags[id]);
         add('测试','测试计划',()=>openPlans(),['测试计划与执行']);
-        add('测试','测试执行中心',()=>p.enterQA('execution'),['执行批次','证据中心','次卡转赠演练']);
+        add('测试','测试执行中心',()=>p.enterQA('execution'),['执行批次','证据中心','次卡转赠演练','测试看板','测试报告']);
         add('测试','新建测试计划',()=>openPlans('new'));
         add('测试','多维统计报告',()=>openPlans('stats'),['版本 / 模块 / 执行人','测试统计']);
         add('测试','用例评审',()=>p.openReviewsCenter(),['用例评审与复核','在线评审与复核','在线评审单']);

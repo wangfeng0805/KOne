@@ -1,7 +1,7 @@
 // A paired browser stays on the tester's computer. Only the opaque pairing code
 // is shown here, and only until the first claim or a change of execution.
 window.ExecutionCenter = {
-  components: {ExecutionDefect:window.ExecutionDefect},
+  components: {ExecutionDefect:window.ExecutionDefect, ExecutionReports:window.ExecutionReports},
   props: { api: Function, libraryId: Number, initialRun: Object },
   emits: ['plans'],
   setup(props) {
@@ -243,7 +243,7 @@ window.ExecutionCenter = {
         <el-button type="primary" :disabled="!!busy" @click="act('计划',start)">新建执行批次</el-button>
       </div>
     </header>
-    <div class="ec-pilot ec-line">
+    <div v-if="tab==='runs'||tab==='proof'" class="ec-pilot ec-line">
       <div><strong>会员卡 · 次卡转赠</strong><p>用隔离数据体验页面检查、接口核验和转赠后回读。演练不会操作真实次卡。</p></div>
       <div class="ec-actions">
         <el-button type="primary" plain :loading="busy==='演练'" :disabled="!!busy" @click="demo(false)">演练次卡转赠</el-button>
@@ -252,13 +252,15 @@ window.ExecutionCenter = {
     </div>
     <nav class="ec-line ec-tabs">
       <div class="ec-actions">
-        <button v-for="(label,k) in {runs:'执行批次',proof:'证据中心'}" :key="k" type="button" :class="{on:tab===k}"
+        <button v-for="(label,k) in {runs:'执行批次',proof:'证据中心',board:'测试看板',reports:'测试报告'}" :key="k" type="button" :class="{on:tab===k}"
           :aria-pressed="tab===k" :disabled="!!busy" @click="switchTab(k)">{{label}}</button>
       </div>
-      <el-button link type="primary" :loading="busy==='刷新'" @click="act('刷新',()=>refresh())">刷新</el-button>
+      <el-button v-if="tab==='runs'||tab==='proof'" link type="primary" :loading="busy==='刷新'" @click="act('刷新',()=>refresh())">刷新</el-button>
     </nav>
     <div v-if="error && !creating && !drawer" class="ec-error" role="alert">{{error}}</div>
-    <div v-if="!batch" class="ec-empty">
+    <execution-reports v-if="tab==='board'||tab==='reports'" :api="api" :library-id="libraryId"
+       :mode="tab" :batch-id="batch?.id" @mode="tab=$event" @trace="trace"/>
+    <div v-else-if="!batch" class="ec-empty">
       <h3>{{busy ? '正在加载…' : '暂无执行批次'}}</h3>
       <p>可以从进行中的测试计划挑选用例，或先演练一次次卡转赠。</p>
     </div>
