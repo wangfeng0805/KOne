@@ -12,13 +12,16 @@
 
 ## 隔离测试安全运行命令
 
-测试执行试点覆盖 `KONE-REG-35` 和 `KONE-REG-242` 至 `KONE-REG-247`。在仓库根目录用独立测试库运行以下回归。自动化只使用模拟站点和模拟禅道响应。正式联调前按[执行器说明](../transfer-runner.md)和[禅道缺陷说明](../pilot-defects.md)准备专用测试环境、虚构账号和隔离测试产品。手工验证时分别保留批次、证据、原计划状态和 Bug 编号。未接入获准测试站或禅道测试产品时，分别标明未验证的环节，模拟记录不能替代实测。
+测试执行试点覆盖 `KONE-REG-35` 和 `KONE-REG-242` 至 `KONE-REG-247`。在仓库根目录用独立测试库运行以下回归。自动化只使用模拟站点和模拟外部响应。正式联调前按[执行器说明](../transfer-runner.md)和[禅道缺陷说明](../pilot-defects.md)准备专用测试环境、虚构账号和隔离测试产品。手工验证时分别保留批次、证据、原计划状态和 Bug 编号。未接入获准测试站或禅道测试产品时，分别标明未验证的环节，模拟记录不能替代实测。
+
+`KONE-REG-257` 至 `KONE-REG-268` 覆盖测试看板、报告签核、证据导出、飞书归档及资产复用。用不同账号和资料库准备同范围的重叠批次，核对计划中尚未入批和修订变化的用例。用旧版报告核对 ZIP 与脱敏截图，分别撤销「下载原件」和「导出用例」权限。真实归档仅用[获准的飞书测试文件夹](../report-archive.md)，记下核验结果。超时和回读不符用模拟响应测试。按[测试资产说明](../execution-assets.md)核对规则审核与受控脚本复用。没有外部联调条件时注明对应未验证项。
 
 ```bash
 unset DATABASE_URL
-KASIQA_TEST_MODE=1 .venv/bin/python -B -m pytest -q backend/tests/test_execution_center.py backend/tests/test_execution_runner.py backend/tests/test_pilot_defects.py backend/tests/test_operation_guide.py backend/tests/test_guide_updates.py
+KASIQA_TEST_MODE=1 .venv/bin/python -B -m pytest -q backend/tests/test_execution_center.py backend/tests/test_execution_runner.py backend/tests/test_pilot_defects.py backend/tests/test_execution_scope.py backend/tests/test_execution_reports.py backend/tests/test_report_archive.py backend/tests/test_execution_assets.py backend/tests/test_operation_guide.py backend/tests/test_guide_updates.py
 node --test backend/runner/transfer.test.cjs backend/runner/cli.test.cjs
 KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/execution-center.cjs
+KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/execution-reports.cjs
 ```
 
 独立演示站回归覆盖 `R-GOV-19` 和 `KONE-REG-241`。在仓库根目录执行 `KASIQA_TEST_MODE=1 .venv/bin/python -B -m pytest -q backend/tests/test_demo*.py`，再用 `node backend/tests/demo-workspace.cjs` 验证两个独立会话。浏览器测试会启动仅本机可访问的随机端口，核对五个角色、三个首页入口、管理员取消和确认清理、重新启动及前一场口令失效。每个会话均使用新建临时目录。

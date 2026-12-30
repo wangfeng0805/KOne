@@ -40,6 +40,14 @@ def test_manual(client):
         assert "execution_center" in guide.BY_ID[key]["related"]
     assert "execution_evidence" in guide.BY_ID["execution_center"]["related"]
     assert "execution_center" in guide.BY_ID["execution_evidence"]["related"]
+    assert {"execution_dashboard", "execution_reports", "execution_assets"} <= set(guide.BY_ID["execution_center"]["related"])
+    assert {"execution_dashboard", "execution_assets"} <= set(guide.BY_ID["execution_evidence"]["related"])
+    assert "execution_reports" in guide.BY_ID["execution_dashboard"]["related"]
+    assert "execution_dashboard" in guide.BY_ID["execution_reports"]["related"]
+    assert "execution_evidence" in guide.BY_ID["execution_assets"]["related"]
+    assert "execution_reports" in guide.BY_ID["roles"]["related"]
+    for label in ("测试看板", "报告快照", "剩余风险", "发布建议", "归档到飞书", "测试资产", "整卡转赠"):
+        assert label in md.text
     assert "批量解析" in md.text and "流程覆盖与回归建议" in md.text
     for key in ("prd_editor", "archive_purify"):
         assert "visual_docs" in guide.BY_ID[key]["related"]
@@ -183,6 +191,7 @@ def test_chapter_questions(client):
         ("guide", "怎么关闭操作指引，回到刚才的页面？", "关闭指引"),
         ("simple_workspace", "全部功能为什么搜不到某个入口？", "权限"),
         ("simple_workspace", "怎么从全部功能打开测试执行中心？", "测试执行中心"),
+        ("simple_workspace", "搜索测试报告后该打开哪一页？", "同名页签"),
         ("simple_workspace", "为什么要先选择产品或项目？", "详情"),
         ("simple_workspace", "怎么按旧名称找功能？", "AI 使用分析"),
         ("simple_workspace", "本地记忆和我的记忆有什么区别？", "长期记忆"),
@@ -425,6 +434,33 @@ def test_chapter_questions(client):
         ("execution_center", "为什么执行进度已经满了，实际验证覆盖率还没满？", "本批全部用例"),
         ("execution_evidence", "可以直接把失败结果提交给禅道吗？", "人工确认"),
         ("execution_evidence", "修复后怎么复测原用例？", "修复版本"),
+        ("execution_center", "不同批次的结果在哪里汇总？", "测试看板"),
+        ("execution_evidence", "通过的记录可以沉淀成什么？", "测试资产"),
+        ("execution_dashboard", "同一条用例执行了几次，看板怎么算？", "同一修订"),
+        ("execution_dashboard", "看板的实际验证覆盖率和批次为什么不一样？", "当前计划"),
+        ("execution_dashboard", "没有测试计划的演练能出报告吗？", "不能生成"),
+        ("execution_dashboard", "重新建了同编号的计划，为什么没有原来的结果？", "不继承"),
+        ("execution_dashboard", "模拟通过能消除原来的失败吗？", "原失败"),
+        ("execution_dashboard", "复测通过后为什么还能看到失败？", "最新复测"),
+        ("execution_reports", "签核测试报告就能发版吗？", "指定发版人"),
+        ("execution_reports", "填完剩余风险和发布建议，为什么还不能签核？", "我已核对执行证据和剩余风险"),
+        ("execution_reports", "为什么不能选择建议发布？", "有条件发布"),
+        ("execution_reports", "签核时提示结果变化怎么办？", "重新生成"),
+        ("execution_reports", "复测以后怎么查签核时的结果？", "历史"),
+        ("execution_reports", "怎么下载带截图的报告？", "同时"),
+        ("execution_reports", "怎么下载带截图的报告？", "下载报告和证据"),
+        ("execution_reports", "下载的测试报告怎么离线查看？", "report.html"),
+        ("execution_reports", "测试报告证据包太大怎么办？", "100 MiB"),
+        ("roles", "导出测试报告证据包需要开哪些权限？", "「下载原件」和「导出用例」"),
+        ("execution_reports", "怎么把测试报告归档到飞书？", "确认上传"),
+        ("execution_reports", "飞书回执不明时要重新上传吗？", "重新核验"),
+        ("execution_assets", "手工通过的用例能沉淀脚本吗？", "浏览器实测"),
+        ("execution_assets", "测试资产审核通过后修改了怎么办？", "重新审核"),
+        ("execution_assets", "本地 AI 建议会直接替换我的规则草稿吗？", "保留原文"),
+        ("execution_assets", "怎么查看资产对应的实际执行记录？", "来源证据"),
+        ("execution_assets", "为什么没有再次沉淀的按钮？", "一份"),
+        ("execution_assets", "审核通过的转赠脚本在哪里运行？", "查看 Playwright 启动脚本"),
+        ("execution_assets", "复用脚本会直接提交转赠吗？", "配对"),
         ("test_plans", "测试计划没填版本怎么按版本统计？", "未指定版本"),
         ("match", "保存并重新匹配是干嘛的？", "按新内容再找候选用例"),
         ("quality", "质量提示里的预期数值是什么意思？", "UUID"),
@@ -1094,6 +1130,20 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("怎么配对本地执行器？", "execution_center"),
         ("怎么按批次查看用例证据？", "execution_evidence"),
         ("怎么从失败证据生成禅道缺陷草稿？", "execution_evidence"),
+        ("怎么在测试看板按版本和环境汇总批次？", "execution_dashboard"),
+        ("为什么测试看板的实际验证覆盖率比批次低？", "execution_dashboard"),
+        ("测试看板怎么核对未解决的失败？", "execution_dashboard"),
+        ("为什么模拟通过后测试看板还显示失败？", "execution_dashboard"),
+        ("测试看板按什么范围汇总？", "execution_dashboard"),
+        ("如何生成并签核测试报告？", "execution_reports"),
+        ("怎么把测试报告和截图归档到飞书？", "execution_reports"),
+        ("如何将测试报告归档到飞书？", "execution_reports"),
+        ("测试报告如何打包下载？", "execution_reports"),
+        ("我能导出他人的测试报告吗？", "execution_reports"),
+        ("测试资产怎么审核和复用？", "execution_assets"),
+        ("如何复用测试资产里的业务规则？", "execution_assets"),
+        ("测试资产如何沉淀转赠脚本？", "execution_assets"),
+        ("怎么复用转赠脚本？", "execution_assets"),
         ("怎么在用例库发起在线评审并自动复核长期未使用的用例？", "case_reviews"),
     ]
     # New chapters must be discoverable from a user's question, not just their exact title.
@@ -1466,6 +1516,9 @@ def test_guide_current_paths_and_discovery():
     ("怎么计算实际验证覆盖率？", "execution_center", "证据完整"),
     ("本地执行器如何暂停接管？", "execution_center", "人工登录"),
     ("证据中心如何关联已有 Bug？", "execution_evidence", "刷新"),
+    ("测试看板怎么统计未执行的用例？", "execution_dashboard", "范围外"),
+    ("测试报告怎么导出证据包？", "execution_reports", "ZIP"),
+    ("测试资产怎么沉淀业务规则？", "execution_assets", "保存草稿"),
     ("怎么自动复核长期未使用的用例？", "case_reviews", "确认仍有效"),
 ])
 def test_workflow_help(question, key, label):
