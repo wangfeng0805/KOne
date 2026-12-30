@@ -16,7 +16,7 @@ from ..db import get_db, SessionLocal
 from ..services.ai_safety import check_request
 from ..models import GenerationJob, Library, User
 from ..schemas import ChatRequest
-from ..services import delegation, jobs, matrix_batches, review_files, yuque_agent
+from ..services import delegation, job_process, jobs, matrix_batches, review_files, yuque_agent
 from ..services.audit import record
 from ..services.auth import require_qa
 
@@ -129,7 +129,11 @@ def _personal_intake(db: Session, job: GenerationJob, started: float) -> None:
     options = job.state["personal_story"]
     if not db.get(Library, options["library_id"]):
         raise HTTPException(404, "用例库不存在")
-    result = zentao.fetch_story(options["url"], db, job.owner)
+    with job_process.operation("读取禅道需求和关联资料") as step:
+        result = zentao.fetch_story(options["url"], db, job.owner)
+        unresolved = sum(s.get("status") != "ok" or bool(s.get("scan_error")) for s in result["sources"])
+        if unresolved:
+            step.update(status="warning", detail=f"{unresolved} 项资料未读完整，请查看资料清单。")
     jobs.story_job(db, job.owner, result, job=job)
     card = jobs.card_of(job, "zentao_story")
     card["home_note"] = options["note"]
@@ -142,6 +146,8 @@ def _personal_intake(db: Session, job: GenerationJob, started: float) -> None:
     if unresolved:
         message += f"{unresolved} 项资料未读完整，请查看资料清单。"
     job.state["messages"][-1]["text"] = message
+    job.state["messages"][-1]["process"] = job_process.finish(
+        "需求已读取，请确认资料", f"关联研发任务 {len(card['tasks'])} 项。")
     tracing.read_snapshot(db, job, card, started)
     record(db, job.owner, "读取禅道需求", f"任务 {job.id}")
 
@@ -158,7 +164,7 @@ def _fail_read(job_id, owner, exc, started):
         reason = "读取未完成，请检查禅道编号、权限和连接后重试。"
         if delegated:
             delegated["reason"] = reason
-        jobs.append(job, reason)
+        jobs.append(job, reason, process=job_process.finish(label, reason, "error"))
         tracing.snapshot(db, job, "读取委派需求失败" if delegated else label, {"error":tracing.error_info(exc)},
                          kind="error", status="error", start=started, summary=type(exc).__name__)
         db.commit()
@@ -211,7 +217,11 @@ def _run_turn(ticket: dispatch.Ticket, events: Queue | None) -> None:
         try:
             interrupts.checkpoint()
             if ticket.stage == "reading":
-                _read(ticket)
+                if ticket.personal:
+                    with job_process.capture(lambda _: None, ticket.actor, ticket.job_id):
+                        _read(ticket)
+                else:
+                    _read(ticket)
             elif batch:
                 matrix_batches.advance(ticket.actor, ticket.job_id, batch["analysis"]["run_id"])
             else:

@@ -199,3 +199,18 @@ def test_question_stream_emits_attempt_before_model_completes(client, monkeypatc
         finally:
             release.set()
     assert timeline([event, *stream])[0]["status"]=="ok"
+
+
+def test_requested_interrupt_has_same_safe_process_live_and_saved(client, monkeypatch):
+    from app.ai_platform import interrupts
+
+    def stop(*_args, **_kwargs):
+        raise interrupts.Interrupted('SECRET')
+
+    monkeypatch.setattr(jobs, 'decision', stop)
+    jid = story_fixture()
+    stream = events(client, job_id=jid)
+    assert [e['type'] for e in stream][-2:]==['interrupted', 'done']
+    finished = timeline(stream)
+    assert finished[-1]['status']=='stopped'
+    assert detail(client, jid)['messages'][-1]['process']==finished

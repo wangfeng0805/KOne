@@ -35,6 +35,7 @@ def test_personal_story_waits_for_confirmation_and_preserves_manual_reads(client
     def story(self, sid, eid):
         reads.append(sid)
         if sid == 4482:
+            assert client.get(f"/api/jobs/{jid}/process").json()["running_process"][0]["status"] == "running"
             running = client.get("/api/platform/work-report").json()["kasiqa"]["running"]
             progress.extend(t for t in running if t["id"] == jid)
         return self._story_out(dict(id=sid, title="查看场次", spec="显示数据"), "场次", "",
@@ -49,6 +50,7 @@ def test_personal_story_waits_for_confirmation_and_preserves_manual_reads(client
     data = detail(client, jid)
     assert reads == [4482] and not queue
     assert progress[0]["status"] == "reading" and progress[0]["run_seconds"] >= 0
+    assert data["messages"][-1]["process"][-1]["status"] == "ok"
     assert "需求已读取，请确认资料" in data["messages"][-1]["text"]
     assert data["status"] == "tasks" and data["library_id"] == 1
     assert not data["delegated"] and not data["delegation"] and not data["worker_id"]
@@ -107,6 +109,8 @@ def test_incomplete_documents_flag_attention_without_exposing_source_in_progress
     final = job["messages"][-1]
     assert job["status"] == "tasks" and final["cards"][0]["sources"][-1]["status"] == "skipped"
     assert "1 项资料未读完整" in final["text"]
+    assert final["process"][-1]["status"] == "warning"
+    assert "private-doc" not in str(final["process"])
     assert "private-doc" not in final["text"]
     with SessionLocal() as db:
         event = db.query(TraceEvent).filter_by(job_id=jid, kind="stage").one()
