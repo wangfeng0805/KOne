@@ -199,7 +199,7 @@ def _clean_answer(text: str) -> str:
 def _no_model_fallback(ctx: TurnContext, message: str, scene="kasiqa.chat") -> tuple[str, str, list[int]]:
     notice = gateway.missing_model_notice(scene)
     if not ctx.database:
-        return f"{notice}。本次委派未授权检索历史用例。", "none", []
+        return f"{notice}。本次任务未授权检索历史用例。", "none", []
     q = message.strip() or "测试"
     with job_process.operation("检索历史用例", kind="tool") as step:
         result = dispatch(ctx, "search_cases", json.dumps({"query": q}))
@@ -303,7 +303,7 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
         if ctx.stage == "analyze":
             sys_text += "\n仅分析资料并调用 ask_user_decision。未确认测试点前禁止生成草稿。"
         if not ctx.database:
-            sys_text += "\n本次委派未授权历史用例库，跳过历史用例检索、查重及复用，不要宣称已检索或引用历史用例。"
+            sys_text += "\n本次任务未授权历史用例库，跳过历史用例检索、查重及复用，不要宣称已检索或引用历史用例。"
         if confirmed_turn:
             user_turn_text += ("\n（工具调用要求：请直接调用 propose_cases；用例较多时分 2～3 次调用，"
                                "每次不超过 10 条，全部提交后再调用 final_answer(card_intent='case_drafts')。）")

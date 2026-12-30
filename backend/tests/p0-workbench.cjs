@@ -228,6 +228,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await page.locator('.kw-qa .kw-card').filter({hasText:'AI对话'}).click();
       await page.locator('.job-list').waitFor();
       await button('企业知识中心').click();
+      if(await page.getByRole('dialog',{name:'产品知识问答'}).isVisible()) await page.keyboard.press('Escape');
       assert.doesNotMatch(await side.innerText(),/需求分析/);
       await side.getByText('文档资料').click();
       await side.getByText('全部知识').click();

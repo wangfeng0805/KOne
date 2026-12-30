@@ -214,6 +214,7 @@ const root = path.resolve(__dirname, '../../frontend');
 
     // 1. Navigate to 企业知识中心 and verify ArchiveKnowledge panel
     await page.locator('.workspace-nav').getByText('企业知识中心', { exact: true }).click();
+    if(await page.getByRole('dialog',{name:'产品知识问答'}).isVisible()) await page.keyboard.press('Escape');
     const panel = page.locator('.ak-panel');
     await panel.getByText('历史文档搜索与纯化中心').waitFor();
     await panel.getByRole('button', { name: '次卡转赠规则 V2' }).waitFor();

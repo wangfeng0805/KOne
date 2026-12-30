@@ -33,7 +33,15 @@ const root=path.resolve(__dirname,'../../frontend');
     const visible=name=>page.locator(name+':visible').first();
     const menu=visible('.ks-menu');
     const pick=name=>menu.getByRole('button',{name,exact:true}).click();
-    const top=name=>page.locator('.workspace-nav').getByText(name,{exact:true}).click();
+    const top=async name=>{
+      await page.locator('.workspace-nav').getByText(name,{exact:true}).click();
+      if(name==='企业知识中心'){
+        const dialog=page.getByRole('dialog',{name:'产品知识问答'});
+        await dialog.waitFor();
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({state:'hidden'});
+      }
+    };
     const width=async el=>Math.round((await el.boundingBox()).width);
     const shot=async name=>{if(process.env.KASI_SHOTS)await page.screenshot({path:path.join(process.env.KASI_SHOTS,'pane-'+name+'.png')});};
     const pane=key=>visible('[data-pane="'+key+'"]');

@@ -32,6 +32,7 @@ const path = require('node:path');
     await page.getByPlaceholder('密码',{exact:true}).fill('rules-only-test');
     await page.getByPlaceholder('密码',{exact:true}).press('Enter');
     await page.locator('.workspace-nav').getByText('企业知识中心',{exact:true}).click();
+    if(await page.getByRole('dialog',{name:'产品知识问答'}).isVisible()) await page.keyboard.press('Escape');
     const menu=page.locator('.ks-knowledge-menu');
     await menu.getByRole('button',{name:'业务规则'}).click();
     const view=page.locator('.br-view');

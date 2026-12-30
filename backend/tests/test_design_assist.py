@@ -8,14 +8,18 @@ from test_core import client, _fake_external
 from test_jobs import turn, story_turn, story_fixture
 
 
-@pytest.mark.parametrize("sources", [[], ["code"], ["knowledge"], ["code", "knowledge"]])
+@pytest.mark.parametrize("sources", [[], ["code"], ["knowledge"], ["code", "knowledge"], ["no_database"]])
 def test_design_inputs_are_scoped_to_this_job(client, monkeypatch, sources):
     from app.agent import loop
     from app.services import coverage
 
     messages, matrix_requests = [], []
+    samples = [s for s in sources if s != "no_database"]
+    if "no_database" in sources:
+        monkeypatch.setattr(coverage.advice, "compare", lambda *a, **kw: pytest.fail("unexpected case matching"))
 
     def chat(*args, **kwargs):
+        assert kwargs["card_action"].get("_database", True) == ("no_database" not in sources)
         messages.append(args[2])
         if kwargs["card_action"]["type"] == "confirm_generation":
             yield {"type": "card", "card": {"type": "case_drafts", "items": [
@@ -31,7 +35,7 @@ def test_design_inputs_are_scoped_to_this_job(client, monkeypatch, sources):
     original = "顾客可以按票申请退款"
     jid, cards = story_turn(client, message=original, design_sources=sources)
     refs = cards[0].get("design_references", [])
-    assert [r["source"] for r in refs] == sources
+    assert [r["source"] for r in refs] == samples
     assert all(r["mock"] and "退款" in r["title"] for r in refs)
     assert len(cards[0]["attachment_ids"]) == 1
     # A later client payload must not change the saved selection or inject fake citations.
@@ -45,7 +49,7 @@ def test_design_inputs_are_scoped_to_this_job(client, monkeypatch, sources):
     assert drafts[0]["type"] == "case_drafts"
     assert len(messages) == 2
     for prompt in [*messages, data.get("design_guidance", "")]:
-        assert ("模拟" in prompt) == bool(sources)
+        assert ("模拟" in prompt) == bool(samples)
         assert "任意文本" not in prompt
         for r in refs:
             assert r["summary"] in prompt

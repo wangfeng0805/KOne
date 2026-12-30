@@ -146,7 +146,7 @@
 | `R-EK-29` 业务规则版本与授权 | `test_business_rules.py`, `test_operation_guide.py` | `business-rules.cjs`, `simple-workspace.cjs` | `KONE-REG-201` | 核对草稿隔离、批准设计、上线凭据、修订与停用历史，切换文档和业务规则入口 |
 | `R-EK-30` 规则适用范围与引用 | `test_business_rules.py`, `test_operation_guide.py` | `business-rules.cjs`, `p0-workbench.cjs` | `KONE-REG-202` | 核对客户优先、范围冲突、批准设计与已上线引用分离、敏感范围禁止回退及响应前撤权。真实问答质量另行抽检 |
 | `R-EK-31` 委派测试点引用已批准设计 | `test_business_rules.py`, `test_operation_guide.py` | `business-rules.cjs` | `KONE-REG-206` | 禅道委派须显式勾选知识库。核对同库、AI 授权、客户覆盖、版本、厂商及撤权重检，禁止替换旧引用、模拟或双审读取和自动入库 |
-| `R-EK-32` 标准产品学习 | `test_product_stream.py`, `test_product_citations.py`, `test_operation_guide.py` | `product-flows.cjs` | `KONE-REG-216` | 复核岗位、当前修订公开、双重引用授权、标准产品、项目和对话边界、附件提取及历史回填 |
+| `R-EK-32` 标准产品学习 | `test_product_stream.py`, `test_product_citations.py`, `test_operation_guide.py` | `product-flows.cjs`, `zentao-input.cjs` | `KONE-REG-216` | 复核岗位、当前修订公开、双重引用授权、标准产品、项目和对话边界、附件提取及历史回填 |
 | `R-EK-33` 问答处理过程 | `test_product_stream.py`, `test_ai_activity.py` | `product-flows.cjs` | `KONE-REG-217` | 本地模拟慢响应，部署后复核代理不缓冲事件 |
 | `R-EK-34` 本地引用与外部参考 | `test_product_citations.py`, `test_prd_publication.py`, `test_operation_guide.py`, `product-document.test.cjs` | `product-flows.cjs` | `KONE-REG-218` | 本地原件和快照、宽表与多行单元格、定位高亮、原文切换、归档与评审版配图、表格内图、流程图缩放与源码、缺图与外链、禅道原链接及语雀飞书参考、仅问答、撤权和换版。真实源站权限另验 |
 | `R-EK-35` 项目授权和文档分级 | `test_knowledge_acl.py`, `test_product_citations.py`, `test_product_stream.py`, `test_archive_objects.py`, `test_figma.py` | `knowledge-access.cjs`, `product-flows.cjs` | `KONE-REG-230`, `KONE-REG-231`, `KONE-REG-232` | 核对历史客户项目归属、公开学习与云端传输分别按当前修订授权 |
@@ -169,7 +169,7 @@
 | `R-GOV-12` AI 效能评估与周期对比 | `test_insights.py`, `test_operation_guide.py` | `insights.cjs` | `KONE-REG-204`, `KONE-REG-235` | 复核本人活动、管理员全平台、可见团队交付、等长上期、无样本与未计价调用 |
 | `R-GOV-13` 矩阵样本评测与基线对比 | `test_insights.py`, `test_operation_guide.py` | `insights.cjs` | `KONE-REG-205` | 核对无基线与前后互换、漏测、错误复用、回退与修复、管理员权限和最近三十次摘要 |
 | `R-GOV-14` 本人调用与权限隔离 | `test_ai_activity.py`, `test_operation_guide.py` | `ai-activity.cjs`, `operation-guide.cjs` | `KONE-REG-207`, `KONE-REG-208` | 核对运行中、筛选、分页、重试与 Token 缺报，多进程环境的运行中记录仅覆盖当前进程 |
-| `R-GOV-15` 测试助手处理步骤、分段原文与阻塞定位 | `test_job_process.py`, `test_matrix_batches.py`, `test_operation_guide.py` | `job-process.cjs`, `home-parallel.cjs`, `matrix-analysis.cjs`, `matrix-batch-workbench.cjs`, `operation-guide.cjs` | `KONE-REG-209`, `KONE-REG-210` | 核对并行助手分开显示步骤、任务更新时保留临时追问、请求拒绝、长任务中途刷新、分阶段回看、失败重试与任务权限 |
+| `R-GOV-15` 测试助手处理步骤、分段原文与阻塞定位 | `test_job_process.py`, `test_matrix_batches.py`, `test_operation_guide.py` | `job-process.cjs`, `zentao-input.cjs`, `home-parallel.cjs`, `matrix-analysis.cjs`, `matrix-batch-workbench.cjs`, `operation-guide.cjs` | `KONE-REG-209`, `KONE-REG-210` | 核对并行助手分开显示步骤、任务更新时保留临时追问、请求拒绝、长任务中途刷新、分阶段回看、失败重试与任务权限 |
 | `R-GOV-16` 对话与工具授权 | `test_ai_safety.py`, `test_core.py`, `test_delegated_sources.py` | `workspace-assistant.cjs`, `job-process.cjs` | `KONE-REG-224`, `KONE-REG-225`, `KONE-REG-226` | 使用脱敏业务语料复核误拦及漏检 |
 | `R-GOV-17` 模型传输和脱敏 | `test_gateway_safety.py`, `test_operation_guide.py`, `test_execution_trace.py` | `operation-guide.cjs`, `p0-workbench.cjs` | `KONE-REG-227`, `KONE-REG-228` | 模拟模型及切换授权，部署前另用虚构资料核对实际出口 |
 | `R-GOV-18` 安全事件 | `test_ai_safety.py`, `test_transfer_permissions.py`, `test_knowledge_acl.py` | `ai-security.cjs` | `KONE-REG-229`, `KONE-REG-234` | 事件含固定原因，不含对话原文。核对筛选、分页及配置入口 |

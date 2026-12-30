@@ -166,6 +166,7 @@ const root = path.resolve(__dirname,'../../frontend');
     await switchStyle('AI Native 风格');
     await start('儿童票规则','/api/platform/product','cloud');
     await bar.getByText('企业知识中心').click();
+    if(await page.getByRole('dialog',{name:'产品知识问答'}).isVisible()) await page.keyboard.press('Escape');
     await page.locator('.knowledge-form input[type=file]').setInputFiles({
       name:'fixture.txt',mimeType:'text/plain',buffer:Buffer.from('儿童票'),
     });

@@ -99,6 +99,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     async function open(){
       await page.goto(origin);
       await page.locator('.workspace-nav').getByText('企业知识中心',{exact:true}).click();
+      if(await page.getByRole('dialog',{name:'产品知识问答'}).isVisible()) await page.keyboard.press('Escape');
       await page.locator('.ft-label').first().click();
       await button('查看 / 编辑现行 PRD').click();
       await page.locator('.prd-editor .ProseMirror').waitFor();
@@ -286,6 +287,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
       await page.setViewportSize({width:1440,height:960});
       await page.goto(origin);
       await page.locator('.workspace-nav').getByText('企业知识中心',{exact:true}).click();
+      if(await page.getByRole('dialog',{name:'产品知识问答'}).isVisible()) await page.keyboard.press('Escape');
       if(!pm) await page.locator('.ft-label').first().click();
       await button('＋ 新建 PRD').click();
       const dialog = page.getByRole('dialog',{name:'新建 PRD'});

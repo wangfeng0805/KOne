@@ -202,7 +202,7 @@ def match_point(db, library_id, row, confirmed, *, database=True):
                case_title=linked.get("title",""), selected=action in (MatrixAction.CREATE, MatrixAction.SUPPLEMENT),
                case_revision=linked.get("revision"), suggested=action,
                reason=hit.get("reason") or ("请补充依据" if row.get("unclear") else
-                                           "未找到可用历史用例" if database else "本次委派未使用历史用例库"))
+                                           "未找到可用历史用例" if database else "本次任务未使用历史用例库"))
 
 
 def build_coverage(db: Session, user, library_id, attachment_ids, confirmed_meta, message,

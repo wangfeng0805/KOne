@@ -254,6 +254,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
     const lookup=async ()=>(await api('enterprise/search',{library_id:1,product,module,query:'后续版本'})).items
     assert.deepEqual(await lookup(),[])
     await page.locator('.workspace-nav').getByText('企业知识中心',{exact:true}).click()
+    if(await page.getByRole('dialog',{name:'产品知识问答'}).isVisible()) await page.keyboard.press('Escape');
     await page.getByLabel('筛选产品或模块').fill(product)
     await page.locator('.ft-mod-btn').getByText(module,{exact:true}).click()
     await button('查看 / 编辑现行 PRD').click()

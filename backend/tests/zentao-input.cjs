@@ -39,10 +39,12 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
         chats.push(req.postDataJSON());
         return route.fulfill({contentType:'text/event-stream',body:'data: {"type":"done"}\n\n'});
       }
+      if(p==='/api/enterprise/archive/search')return route.fulfill({json:{items:[],total:0,facets:{}}});
       if (req.method() === 'POST') errors.push('Unexpected request: '+p);
       const data = {
         '/api/auth/me':{id:1,username:'qa',agents:{product:{},kasiqa:{}}},
-        '/api/libraries':[{id:1}], '/api/libraries/1/modules':[], '/api/integrations/status':{zentao:true},
+        '/api/platform':{agents:{product:{},kasiqa:{}},spaces:[]},'/api/enterprise/sources':{items:[],options:{}},
+        '/api/enterprise/features/tree':{products:[]},'/api/libraries':[{id:1}], '/api/libraries/1/modules':[], '/api/integrations/status':{zentao:true},
         '/api/meta':{case_types:[],stages:[],statuses:{active:'正常'},sources:{}},
         '/api/cases':{items:[],total:0}, '/api/jobs':reads.length ? [job] : [],
         '/api/platform/work-report':{date:'2026-12-20'}
@@ -55,6 +57,12 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
     });
     await page.goto('http://fixture.test/');
     const button = name => page.getByRole('button',{name,exact:true});
+    await page.locator('.workspace-nav').getByText('企业知识中心',{exact:true}).click();
+    const dialog=page.getByRole('dialog',{name:'产品知识问答'});
+    await dialog.waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'hidden'});
+    await page.locator('.workspace-nav').getByText('首页',{exact:true}).click();
     const materials = page.locator('.material-review');
     const chat = page.locator('.ai-input textarea'), top = page.locator('.zt-row input');
     const confirm = async (label = '确认执行') => {
@@ -71,6 +79,9 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
           await button('自己测试').click();
         } else {
           await page.getByRole('checkbox',{name:'获取公司知识库辅助设计'}).check();
+          const refCases=page.getByRole('checkbox',{name:'参考公司用例库'});
+          assert.ok(await refCases.isChecked());
+          if(entry==='top') await refCases.uncheck();
           assert.match(await page.locator('.design-help').innerText(), /仅使用内置样例/);
           assert.equal(await page.locator('.design-options').getByText('模拟',{exact:true}).count(),0);
           const field = entry === 'chat' ? chat : top;
@@ -83,7 +94,7 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
         await materials.getByText(/Story #4482/).waitFor();
         assert.equal(reads.length, count+1);
         const {request_id,library_id,note,...read}=reads.at(-1);
-        assert.deepEqual(read,{url:text===link ? link : '4482',design_sources:entry==='home'?[]:['knowledge']});
+        assert.deepEqual(read,{url:text===link ? link : '4482',design_sources:entry==='home'?[]:entry==='top'?['knowledge','no_database']:['knowledge']});
         if(entry==='home'){
           assert.match(request_id,/^[0-9a-f]{32}$/);
           assert.equal(library_id,1);

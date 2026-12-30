@@ -749,7 +749,7 @@ const workbenchApp = createApp({
       await nextTick();
       if (account && user.value?.id===account) await deliveryRef.value?.selectProject(project_id,page,focus);
     }
-    function navigate(id) {
+    function navigate(id, fromTop=false) {
       if (id==='knowledgeAccess' && user.value?.role==='admin') {
         switchWorkspace('knowledge');
         return nextTick(()=>window.dispatchEvent(new Event('kone:knowledge-access')));
@@ -767,6 +767,7 @@ const workbenchApp = createApp({
       if (id==='delivery' && area.value==='delivery') return deliveryRef.value?.home('我的产品');
       if(id==='knowledge'){
         knowledge.rulesOpen=false;
+        if(fromTop && user.value.agents?.product) knowledge.productOpen=true;
         if(canQA.value)return switchWorkspace('knowledge');
       }
       if (id==='manage') return onUserCmd('metrics');
@@ -1131,6 +1132,14 @@ const workbenchApp = createApp({
     watch(treeFilter, val => treeRef.value?.filter(val));
     const taskProject = employeeRef('taskProject', '');
     const designSources = employeeRef('designSources', []);
+    // An absent flag preserves the existing case search for saved jobs.
+    const referenceCases = computed({
+      get:()=>!designSources.value.includes('no_database'),
+      set:enabled=>{
+        const samples=designSources.value.filter(s=>s!=='no_database');
+        designSources.value=enabled?samples:[...samples,'no_database'];
+      }
+    });
     const designLocked = computed(() => !!jobId.value && activeJob.value?.status !== 'tasks');
     const bugIntake = ref(null);
     const filterTreeNode = (val, data) => !val || data.name.toLowerCase().includes(val.trim().toLowerCase());
@@ -3862,7 +3871,7 @@ const workbenchApp = createApp({
       matrixLoading,exampleOpen,matrixExample:window.matrixExample,matrixMode,goHome,goJob,chooseKind,area, navigate, hub, control, inHub, enterQA, canQA, workspace, switchWorkspace, currentStory, canSupplement, showFilters, treeOpen, jobs, jobId, loadJobs, resumeJob, statusLabels, activeJob, rateJob, ratingPending, ratingComment, commentChanged, saveComment,
       ratingPhotos, ratingPicker, addPhotos, removePhoto, pastePhoto, hasReview,
       latestCoverage, allDrafts, matrixRows, matrixStats, visibleMatrix, matrixFilter, matrixSearch, showMatrix, reviewPoints, coverageLabel, selectedCount, confirmCoverage,
-      insightTab, openInsightTeam, decideTogether, refreshMatrix, refineMatrix, pauseMatrix, api, editorRules, taskProject, designSources, designLocked, bugIntake, startBug, quality, trace, citations,
+      insightTab, openInsightTeam, decideTogether, refreshMatrix, refineMatrix, pauseMatrix, api, editorRules, taskProject, referenceCases, designSources, designLocked, bugIntake, startBug, quality, trace, citations,
       busy, interruptTurn, interruptPending, interruptJob, canRetry, retryJob, skipMissing, accepting, invertDrafts, discardDraft, pendingDraft,
       knowledge, knowledgeInput, filePicker, pickKnowledge, searchKnowledge, clearKnowledge, searchKinds,
       guideOpen, openGuideDeferred, memoryOpen, modelMode, platformMode, personalMode, setModelMode,

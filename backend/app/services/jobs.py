@@ -360,7 +360,7 @@ def chat_cards(db, job, action, message, emit):
     state = job.state
     # One self-contained model turn. No residual chat memory across jobs or retries.
     sid = uuid4().hex
-    if state.get("delegation"):
+    if state.get("delegation") or not matrix.source_allowed(job, "database"):
         action = dict(action, _database=matrix.source_allowed(job, "database"))
         if state.get("delivery_review"):
             action["_review_only"] = True
@@ -387,7 +387,7 @@ def chat_cards(db, job, action, message, emit):
 
 def decision(db, job, emit, files):
     state = job.state
-    sources = state.get("design_sources")
+    sources = [s for s in state.get("design_sources") or [] if s in ("code", "knowledge")]
     if sources and "design_references" not in state:
         emit({"type": "step", "label": "匹配辅助设计资料（模拟）"})
         state["design_references"] = design_assist.retrieve(sources, job.title, state["message"], files)

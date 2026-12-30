@@ -244,7 +244,7 @@ class UserIn(BaseModel):
         return name.strip()
 
 
-DesignSources = Annotated[list[Literal["code", "knowledge"]], Field(max_length=2),
+DesignSources = Annotated[list[Literal["code", "knowledge", "no_database"]], Field(max_length=3),
                           AfterValidator(lambda items: list(dict.fromkeys(items)))]
 
 

@@ -51,7 +51,7 @@
       <component v-if="demo" :is="demo" :user="user" :api="api"></component>
       <nav class="workspace-nav" aria-label="工作区">
         <button v-for="item in mainNav" :key="item.id" type="button"
-          :class="{current:area===item.id}" :aria-current="area===item.id?'page':null" @click="navigate(item.id)">{{item.label}}</button>
+          :class="{current:area===item.id}" :aria-current="area===item.id?'page':null" @click="navigate(item.id,true)">{{item.label}}</button>
       </nav>
       <div class="spacer"></div>
       <button class="sc-trigger" type="button" aria-label="全部功能" :title="'搜索功能 '+simple.keyLabel" aria-haspopup="dialog" @click="simple.show">
@@ -863,10 +863,11 @@
           </div>
           <div v-else class="design-options" role="group" aria-label="辅助设计">
             <strong>辅助设计</strong>
+            <label title="按当前用例库和项目匹配历史用例，供审核复用或补充"><input type="checkbox" v-model="referenceCases" :disabled="busy || designLocked">参考公司用例库</label>
             <label><input type="checkbox" v-model="designSources" value="code" :disabled="busy || designLocked">获取公司代码辅助设计</label>
             <label><input type="checkbox" v-model="designSources" value="knowledge" :disabled="busy || designLocked">获取公司知识库辅助设计</label>
-            <span v-if="!designLocked || designSources.length" class="design-help">
-              辅助设计仅使用内置样例，不读取真实代码或知识库。{{ designLocked ? '新对话可重选。' : '' }}
+            <span v-if="!designLocked || designSources.some(s=>s!=='no_database')" class="design-help">
+              代码和知识库仅使用内置样例。{{ designLocked ? '新对话可重选。' : '' }}
             </span>
           </div>
           <div class="task-project">

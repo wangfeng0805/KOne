@@ -35,6 +35,7 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     const home=async()=>{
       await page.goto(origin);
       await page.locator('.workspace-nav').getByText('企业知识中心',{exact:true}).click();
+      if(await page.getByRole('dialog',{name:'产品知识问答'}).isVisible()) await page.keyboard.press('Escape');
     };
     const button=name=>page.getByRole('button',{name,exact:true});
     await home();

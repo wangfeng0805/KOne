@@ -37,9 +37,11 @@ def context(state):
 
 
 def source_allowed(job, key):
-    """Only a server-created assignment restricts optional sources for the whole job."""
+    """Assignments own their scope. Personal jobs retain historical matching unless opted out."""
     delegation = job.state.get("delegation")
-    return delegation is None or key in delegation.get("sources", [])
+    if delegation is not None:
+        return key in delegation.get("sources", [])
+    return key != "database" or "no_database" not in (job.state.get("design_sources") or [])
 
 
 def _scope(job):
