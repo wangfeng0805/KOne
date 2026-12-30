@@ -1,6 +1,7 @@
 """Only the named release owner may sign off a version, including after a handover."""
 import pytest
 
+from app.services import delivery_patrol
 from test_core import client
 from test_delivery import Project, member
 
@@ -19,12 +20,16 @@ def _ready_for_release(client, title):
 
 
 @pytest.mark.parametrize('actor', ['admin', 'backup'])
-def test_release_requires_designated_owner(client, actor):
+def test_release_requires_designated_owner(client, actor, monkeypatch):
     p = _ready_for_release(client, 'owner_' + actor)
     owner, owner_headers = member('release_owner_' + actor)
     backup, backup_headers = member('release_backup_' + actor)
     p.project['roles'].update({str(owner): ['发版'], str(backup): ['发版']})
     p.call('project_update', **dict(p.project, release=owner))
+    # Compare the complete state at one patrol time. A read otherwise recalculates
+    # checked_at and may cross a second during the rejected request.
+    checked_at = delivery_patrol.now()
+    monkeypatch.setattr(delivery_patrol, 'now', lambda: checked_at)
     before = p.data()
     p.call('version_release', p.v, headers=backup_headers if actor == 'backup' else None,
            note='尝试代发', status=403)
