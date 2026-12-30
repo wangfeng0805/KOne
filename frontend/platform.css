@@ -334,3 +334,7 @@
   .pq-local.el-dialog{padding:14px}
   .pq-local .pq-text{padding:10px}
 }
+.ap-product .ap-saved{max-height:40vh;overflow:auto;margin:12px 0;font-size:14px;overflow-wrap:anywhere}
+.ap-saved article{padding:10px 0;border-top:1px solid #e2e8f0;white-space:pre-wrap;line-height:1.6}
+.ap-saved .ap-reuse{display:block;color:#2256cb;background:none;border:none;font:inherit;font-weight:600;cursor:pointer;padding:4px 0;text-align:left;overflow-wrap:anywhere}
+.ap-saved .ap-reuse:hover{text-decoration:underline}

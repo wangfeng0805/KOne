@@ -525,11 +525,45 @@ window.PlatformPanel = {
       else reqInput.value?.focus();
     }
     const modelMode=Vue.inject('modelMode',ref('hybrid'));
+    const saved=ref([]), savedOpen=ref(false), storageError=ref(false);
+    const savedKey=computed(()=>props.user?.id!=null && props.embedded
+      ? 'kone.product.qa.v1:'+props.user.id+':'+(props.learning?'learn':'product') : '');
+    function readSaved(){
+      if(!savedKey.value)return [];
+      try{
+        const rows=JSON.parse(localStorage.getItem(savedKey.value)||'[]');
+        return Array.isArray(rows)?rows.filter(r=>typeof r?.q==='string' && typeof r.answer==='string' && Number.isFinite(r.at)).slice(0,30):[];
+      }catch{storageError.value=true;return []}
+    }
+    function writeSaved(rows){
+      if(!savedKey.value)return;
+      try{
+        if(rows.length)localStorage.setItem(savedKey.value,JSON.stringify(rows));
+        else localStorage.removeItem(savedKey.value);
+        saved.value=rows;
+        storageError.value=false;
+      }catch{storageError.value=true}
+    }
+    function toggleSaved(){
+      savedOpen.value=!savedOpen.value;
+      saved.value=savedOpen.value?readSaved():[];
+    }
+    function removeSaved(row){
+      writeSaved(readSaved().filter(r=>r.at!==row.at || r.q!==row.q));
+    }
+    function reuse(q){
+      question.value=q;
+      savedOpen.value=false;
+      nextTick(()=>productInput.value?.focus());
+    }
+    const productInput=ref(null);
+    Vue.watch(savedKey,()=>{reset(true);saved.value=[];question.value='';storageError.value=false});
     const conversations=new Map();
     let ticket=0, request;
     Vue.onBeforeUnmount(()=>{ticket++;request?.abort()});
     function reset(clear=false) {
       request?.abort();
+      savedOpen.value=false;
       ticket++; conversations.clear(); turns.value=[]; error.value=''; busy.value=false;
       if(clear) Object.keys(fields).forEach(k=>filters[k]='');
     }
@@ -605,6 +639,7 @@ window.PlatformPanel = {
     async function ask(){
       const q=question.value.trim();
       if(!q || !spaces.value || busy.value) return;
+      savedOpen.value=false;
       const id=++ticket, mode=modelMode.value;
       busy.value=true; error.value='';
       const turn=window.ProductAnswer.start(q);
@@ -618,6 +653,9 @@ window.PlatformPanel = {
           {question:q,space_id:spaces.value,conversation:conversations.get(mode)||'',...filters},request,props.learning);
         if(ticket!==id)return;
         conversations.set(mode,result.conversation);
+        // 仅保存完成的问答文本，引用原文、会话凭据和处理事件不落盘。
+        const answer=String(result.answer||result.text||'');
+        writeSaved([{q,answer,at:Date.now()},...readSaved()].slice(0,30));
         scroll();
       }catch(e){
         if(ticket===id){
@@ -627,7 +665,7 @@ window.PlatformPanel = {
         }
       }finally{if(ticket===id)busy.value=false;}
     }
-    return {menu,groups,current,activePage,needsStaff,usageTabs,cfg,ids,matches,cursor,more,searching,searched,tab,spaces,question,turns,busy,history,staff,error,query,links,
+    return {saved,savedOpen,storageError,toggleSaved,removeSaved,reuse,productInput,menu,groups,current,activePage,needsStaff,usageTabs,cfg,ids,matches,cursor,more,searching,searched,tab,spaces,question,turns,busy,history,staff,error,query,links,
       fields,form,saving,createUser,saveTransfer,filters,advanced,options,selectedFilters,
       story,canPool,reqTab,reqInput,lookup,reset,show,save,find,ask};
   },
@@ -646,6 +684,7 @@ window.PlatformPanel = {
               <el-button v-if="!learning" text type="primary" :aria-expanded="advanced" aria-controls="product-scopes"
                 @click="advanced=!advanced">{{advanced?'收起筛选':'高级筛选'}}</el-button>
               <el-button v-if="selectedFilters.length" text @click="reset(true)">清空筛选</el-button>
+              <el-button text type="primary" :aria-expanded="savedOpen" @click="toggleSaved">历史对话</el-button>
               <el-button @click="reset();question=''">新对话</el-button>
             </div>
           </div>
@@ -658,11 +697,22 @@ window.PlatformPanel = {
             </div>
             <small>请选定一个知识空间和产品以匹配已上线规则。未选项目、模块、版本或环境时只匹配对应维度通用的规则。指定环境时仅查已上线规则，普通文档不含环境信息。更改范围将开启新对话。</small>
           </div>
-          <div v-if="!turns.length" class="ap-welcome">
+          <small v-if="storageError" role="alert">浏览器存储不可用或已满，历史对话可能未保存。</small>
+          <section v-if="savedOpen" class="ap-saved" aria-label="本机历史对话">
+            <small>本浏览器保留最近 30 轮问答。点击问题回填，按当前范围重新提问。历史回答可能已过期。</small>
+            <p v-if="!saved.length">暂无历史对话</p>
+            <article v-for="row in saved" :key="row.at">
+              <small>{{new Date(row.at).toLocaleString()}}</small>
+              <el-button text type="danger" size="small" @click="removeSaved(row)">删除</el-button>
+              <button class="ap-reuse" :disabled="busy" @click="reuse(row.q)">{{row.q}}</button>
+              <div>{{row.answer}}</div>
+            </article>
+          </section>
+          <div v-if="!savedOpen && !turns.length" class="ap-welcome">
             <strong>想了解哪条产品规则？</strong>
             <p>例如，次卡转赠后可以退款吗？</p>
           </div>
-          <section v-show="turns.length" ref="history" class="ap-history" aria-live="polite">
+          <section v-show="!savedOpen && turns.length" ref="history" class="ap-history" aria-live="polite">
             <article v-for="(t,i) in turns" :key="i">
               <strong>{{t.q}}</strong>
               <product-answer :turn="t" :api="api"></product-answer>
@@ -671,7 +721,7 @@ window.PlatformPanel = {
             </article>
           </section>
           <div class="ap-line">
-            <el-input v-model="question" :disabled="busy" size="large" maxlength="1600" aria-label="产品问题" placeholder="输入产品问题，可继续追问" @keydown.enter="$enter($event, ask)"/>
+            <el-input ref="productInput" v-model="question" :disabled="busy" size="large" maxlength="1600" aria-label="产品问题" placeholder="输入产品问题，可继续追问" @keydown.enter="$enter($event, ask)"/>
             <el-button type="primary" size="large" @click="ask" :disabled="busy || !question.trim() || !spaces">{{busy?'处理中':'提问'}}</el-button>
           </div>
       <p v-if="error" role="alert">{{error}}</p>
