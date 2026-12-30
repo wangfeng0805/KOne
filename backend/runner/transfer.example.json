@@ -1,0 +1,24 @@
+{
+  "authorized": false,
+  "caseId": 123,
+  "version": "1.0-test",
+  "environment": "QA",
+  "url": "https://qa.example.invalid/cards/transfer",
+  "loginApi": "/session",
+  "api": "/api/cards/transfer",
+  "account": "TEST-ACCOUNT",
+  "card": "TEST-CARD",
+  "recipient": "TEST-RECEIVER",
+  "remaining": 3,
+  "languageParam": "lang",
+  "languages": { "zh-CN": "次卡转赠", "en-US": "Transfer pass" },
+  "widths": [1280, 390],
+  "selectors": {
+    "account": "#account", "card": "#card", "owner": "#owner",
+    "remaining": "#remaining", "heading": "h1", "recipient": "#recipient",
+    "save": "#save", "evidence": "#panel",
+    "mask": [".private"]
+  },
+  "request": { "card": "cardId", "recipient": "recipientId" },
+  "response": { "code": "code", "success": 0, "owner": "data.ownerId", "remaining": "data.remaining" }
+}
