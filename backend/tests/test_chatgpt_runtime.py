@@ -61,10 +61,12 @@ def test_gpt_only_routes_every_scene_and_accounts_for_usage(calls):
                              temperature=0.2, max_tokens=135, **extra)
     assert len(calls) == len(runs) == len(models.SCENES)
     assert events and all(event["route"] == "云端" for event in events)
-    for (url, auth, body), run in zip(calls, runs):
+    for scene, (url, auth, body), run in zip(models.SCENES, calls, runs):
         assert url == "https://api.openai.com/v1/chat/completions" and auth == "Bearer fixture-openai"
-        assert body["model"] == run.model == "gpt-5.4"
-        assert body["max_completion_tokens"] == 135 and "max_tokens" not in body
+        assert body["model"] == run.model == models.CHATGPT_DEFAULTS[scene].removeprefix("openai:")
+        sol = run.model == "gpt-6.2-sol"
+        assert body["reasoning_effort"] == ("low" if sol else "none")
+        assert body["max_completion_tokens"] == (135 + 2048 if sol else 135) and "max_tokens" not in body
         assert not {"temperature", "thinking"} & body.keys()
         if run.task == "generate":
             assert body["tool_choice"] == "auto" and body["tools"][0]["function"]["name"] == "propose_cases"
@@ -73,7 +75,7 @@ def test_gpt_only_routes_every_scene_and_accounts_for_usage(calls):
         assert run.pricing == "openai_standard" and run.cost > 0
 
 
-@pytest.mark.parametrize("mode", ["hybrid", "cloud"])
+@pytest.mark.parametrize("mode", ["hybrid", "cloud", "chatgpt"])
 def test_gpt_overrides_when_only_openai_key_is_configured(calls, monkeypatch, mode, tmp_path):
     choices = {mode: {"kasiqa.chat": "openai:gpt-5.4-mini", "kasiqa.vision": "openai:gpt-5.4"}}
     monkeypatch.setattr(models, "_state", models.State(mode=mode, choices=choices))
@@ -238,7 +240,7 @@ def test_background_question_keeps_chatgpt_mode_and_uses_selected_model(client, 
             assert current_mode() == "cloud"
     finally:
         live.close()
-    assert [item["text"] for item in events if item["type"] == "token"] == ["gpt-5.4"]
+    assert [item["text"] for item in events if item["type"] == "token"] == ["gpt-6-luna"]
     assert len(calls) == 1 and calls[0][1] == "Bearer fixture-openai"
 
 
@@ -247,7 +249,7 @@ def test_mode_header_guide_screenshot_and_automation(client, calls, monkeypatch)
     headers = {"X-AI-Mode": "chatgpt"}
     status = client.get("/api/platform/model-modes", headers=headers).json()
     assert status["mode"] == "chatgpt" and status["chatgpt_configured"]
-    assert status["cloud_model"] == "gpt-5.4" and status["cloud_configured"]
+    assert status["cloud_model"] == "gpt-6.1-terra" and status["cloud_configured"]
     assert not client.get("/api/platform/model-modes").json()["cloud_configured"]
     assert Automation(project_id=1, enabled=True, expected_mode="chatgpt").expected_mode == "chatgpt"
     buf = BytesIO()
@@ -257,7 +259,7 @@ def test_mode_header_guide_screenshot_and_automation(client, calls, monkeypatch)
     assert not calls
     result = client.post("/api/guide/ask", headers=headers, files=files,
                          data={"article_id": "matrix", "allow_cloud_image": "true"}).json()
-    assert result["route"] == "model" and result["model"] == "gpt-5.4"
+    assert result["route"] == "model" and result["model"] == "gpt-6.1-terra"
     assert len(calls) == 1 and calls[0][1] == "Bearer fixture-openai"
     assert calls[0][2]["response_format"] == {"type": "json_object"}
     assert calls[0][2]["messages"][-1]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")

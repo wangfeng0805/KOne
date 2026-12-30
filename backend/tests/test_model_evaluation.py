@@ -26,6 +26,7 @@ EXPECTED = {
     "kasiqa.repair": LUNA, "product.answer": LUNA, "guide.answer": LUNA,
     "kasiqa.chat": FLASH, "workspace.intent": FLASH,
 }
+GPT_DEFAULTS = EXPECTED | {"kasiqa.chat": LUNA, "workspace.intent": LUNA}
 REQUEST = dict(model=LUNA, sample_id="4482", revision=0, confirmed=True)
 
 
@@ -56,7 +57,8 @@ def test_atomic_recommendation_and_reset(client, calls):
     assert client.put(URL, json=dict(confirmed=True, revision=0, apply_recommended=True)).status_code == 422
     initial = change(client, 0, mode="chatgpt")
     assert initial["recommended"] == EXPECTED and not initial["recommendation_error"]
-    assert all(s["model"] == models.CHATGPT_DEFAULT for s in initial["scenes"])
+    assert initial["chatgpt_defaults"] == GPT_DEFAULTS
+    assert {s["key"]: s["model"] for s in initial["scenes"]} == GPT_DEFAULTS
     for patch, status in [({"revision":0},409), ({"confirmed":False},422), ({"apply_recommended":1},422),
                           ({"reset_chatgpt":True},422)]:
         body = dict(confirmed=True, revision=1, apply_recommended=True, recommended=EXPECTED)
@@ -74,7 +76,14 @@ def test_atomic_recommendation_and_reset(client, calls):
     change(client, 3, mode="cloud")
     reloaded = change(client, 4, mode="chatgpt")
     assert next(s for s in reloaded["scenes"] if s["key"] == "kasiqa.review")["model"] == ASTRA
-    assert all(s["model"] == "openai:gpt-5.4" for s in change(client, 5, reset_chatgpt=True)["scenes"])
+    restored = change(client, 5, reset_chatgpt=True)
+    assert {s["key"]: s["model"] for s in restored["scenes"]} == GPT_DEFAULTS
+    with SessionLocal() as db:
+        models.load(db)
+        assert "chatgpt" not in models.snapshot().choices
+        audit = db.query(Operation).filter_by(action="修改模型配置").order_by(Operation.id.desc()).first()
+        assert all(name in audit.detail for name in ("Sol", "Terra", "Luna"))
+    assert client.get(URL).json()["scenes"] == initial["scenes"]
     change(client, 6, credential="openai", key=None)
     assert client.put(URL, json=dict(confirmed=True, revision=7, apply_recommended=True)).status_code == 422
     assert not calls
@@ -82,7 +91,7 @@ def test_atomic_recommendation_and_reset(client, calls):
 
 def test_old_recommendation_never_silently_switches_provider(client, calls):
     change(client, 0, mode="chatgpt")
-    previous = EXPECTED | {"kasiqa.chat": LUNA, "workspace.intent": LUNA}
+    previous = GPT_DEFAULTS
     with SessionLocal() as db:
         policy = db.get(models.Policy, 1)
         policy.choices = {"chatgpt": previous}
@@ -120,7 +129,7 @@ def test_recommendation_requires_deepseek_without_blocking_openai(client, calls,
     assert not key or key not in res.text
     assert client.get(URL).json() == before and not calls
     reset = change(client, 2, reset_chatgpt=True)
-    assert all(s["model"] == models.CHATGPT_DEFAULT for s in reset["scenes"])
+    assert {s["key"]: s["model"] for s in reset["scenes"]} == GPT_DEFAULTS
 
 
 def test_sample_comparison_meters_each_attempt_and_keeps_live_config(client, calls):

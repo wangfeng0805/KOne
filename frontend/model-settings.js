@@ -175,23 +175,37 @@ window.ModelSettings = {
     // Check only unambiguous prefixes on the official host. Compatible gateways may use them too.
     const wrongProvider=computed(()=>editing.value==='chat'&&settings.value?.credentials.some(
       c=>c.id==='chat'&&c.host==='api.deepseek.com')&&/^sk-(?:proj|svcacct)-/.test(secret.value.trim()));
-    const gptModel=computed(()=>settings.value.scenes[0]?.options.find(opt=>opt.id===settings.value.chatgpt_default)?.label
-      || settings.value.chatgpt_default?.split(':')[1] || 'OpenAI 默认模型');
+    // A previous server may still return one default for all scenes.
+    const defaultFor=scene=>settings.value.chatgpt_defaults?.[scene.key]??settings.value.chatgpt_default;
+    // Local mode omits the cloud model options, including their display labels.
+    const fallbackLabel=id=>id?.startsWith('openai:gpt-')
+      ? id.replace('openai:gpt-','GPT-').replace(/-([a-z])/,(_,letter)=>' '+letter.toUpperCase())
+      : id||'OpenAI 默认模型';
+    function groupChoices(modelFor) {
+      const groups=new Map();
+      for(const scene of settings.value.scenes) {
+        const id=modelFor(scene);
+        if(!groups.has(id)) {
+          const label=scene.options.find(m=>m.id===id)?.label||fallbackLabel(id);
+          groups.set(id,{id,label,names:[]});
+        }
+        groups.get(id).names.push(scene.label);
+      }
+      return Array.from(groups.values());
+    }
+    const groupLines=groups=>groups.map(g=>g.label+' · '+g.names.join('、'));
+    const defaultGroups=computed(()=>groupChoices(defaultFor));
+    const gptSummary=computed(()=>settings.value.chatgpt_defaults
+      ? '默认按场景使用 '+defaultGroups.value.map(g=>g.label+'（'+g.names.length+' 个场景）').join('、')+'。'
+      : '默认使用 '+(defaultGroups.value[0]?.label||fallbackLabel(settings.value.chatgpt_default))+'。');
     const overrideCount=computed(()=>settings.value.mode==='chatgpt'
-      ? settings.value.scenes.filter(s=>s.model!==settings.value.chatgpt_default).length : 0);
+      ? settings.value.scenes.filter(s=>s.model!==defaultFor(s)).length : 0);
     const recommendedActive=computed(()=>settings.value.scenes.every(s=>s.model===settings.value.recommended[s.key]));
     function applyRecommended() {
       const {scenes,recommended,recommendation_error}=settings.value;
       if(recommendation_error||!openai.value?.configured||recommendedActive.value)return;
-      const groups=new Map(),deepseek=[];
-      for(const scene of scenes) {
-        const id=recommended[scene.key];
-        const label=scene.options.find(m=>m.id===id)?.label||id;
-        if(id.startsWith('deepseek:'))deepseek.push(scene.label);
-        if(!groups.has(label))groups.set(label,[]);
-        groups.get(label).push(scene.label);
-      }
-      const lines=Array.from(groups,([label,names])=>label+' · '+names.join('、'));
+      const groups=groupChoices(scene=>recommended[scene.key]);
+      const deepseek=groups.filter(g=>g.id.startsWith('deepseek:')).flatMap(g=>g.names);
       const notice=deepseek.length
         ? '「'+deepseek.join('、')+'」的内容将发送到 DeepSeek，其余 '+(scenes.length-deepseek.length)+' 个场景发送到 OpenAI。仅发送获准外发的内容，两家服务均可能收取 API 费用。'
         : '允许传输的文字和图片将发送到 OpenAI，可能产生 API 费用。';
@@ -199,7 +213,7 @@ window.ModelSettings = {
       const patch={apply_recommended:true};
       if(typeof recommendation_error==='string')patch.recommended={...recommended};
       change('应用推荐搭配',['将覆盖 ChatGPT 模式下的场景选择，仍可逐项调整。其他模式和向量检索保持不变。',
-        ...lines,notice,policyNote.value].join('\n'),patch,'应用');
+        ...groupLines(groups),notice,policyNote.value].join('\n'),patch,'应用');
     }
     function cloudNotice(mode,scene) {
       if(mode==='local')return '';
@@ -302,7 +316,7 @@ window.ModelSettings = {
       if(cur.mode===id)return;
       const details=[modes[cur.mode].name+' → '+modes[id].name,
         id==='local'?'只在本机推理。模型不可用时不会转到云端。':
-          id==='chatgpt'?'默认将允许传输的文字和图片发送到 OpenAI，可能产生 API 费用。之前单独设置的场景保留原模型。向量检索保持不变。':
+          id==='chatgpt'?gptSummary.value+'\n默认场景的获准外发内容将发送到 OpenAI，可能产生 API 费用。单独设置的场景仍使用原模型及其服务商。向量检索保持不变。':
           id==='cloud'?'生成任务的内容可能发送到云端并产生费用。':
             '将启用混合模式的场景配置。云端场景可能发送相关内容并产生费用。'];
       if(cloudNotice(id))details.push(cloudNotice(id));
@@ -313,8 +327,10 @@ window.ModelSettings = {
     }
     function resetChatGPT() {
       if(!overrideCount.value||!openai.value?.configured)return;
-      change('全部切回 ChatGPT','将重置 ChatGPT 模式下 '+overrideCount.value+' 个单独设置的场景，全部使用 '+gptModel.value+
-        '。允许传输的文字和图片将发送到 OpenAI，可能产生 API 费用。其他模式和向量检索不变。\n'+policyNote.value,{reset_chatgpt:true},'重置');
+      change('全部切回 ChatGPT',['将把 ChatGPT 模式下 '+overrideCount.value+' 个场景恢复为默认模型。重置后的配置如下。',
+        ...groupLines(defaultGroups.value),
+        '允许传输的文字和图片将发送到 OpenAI，可能产生 API 费用。其他模式和向量检索不变。',
+        policyNote.value].join('\n'),{reset_chatgpt:true},'重置');
     }
     function switchScene(scene,select) {
       const next=scene.options.find(opt=>opt.id===select.value);
@@ -338,7 +354,7 @@ window.ModelSettings = {
     }
     return {settings,loading,locked,busy,error,allowKeys,transportNotice,refresh,modes,current,source,missing,embeddingNames,
       switchMode,switchScene,activeMode,editing,secret,password,editKey,closeKey,updateKey,
-      openai,keyHelp,visionNotice,wrongProvider,gptModel,overrideCount,resetChatGPT,policyNote,evaluating,applyRecommended,recommendedActive};
+      openai,keyHelp,visionNotice,wrongProvider,gptSummary,overrideCount,resetChatGPT,policyNote,evaluating,applyRecommended,recommendedActive};
   },
   template:`
   <section class="model-settings" :aria-busy="busy">
@@ -377,7 +393,7 @@ window.ModelSettings = {
           </h2>
           <p>各模式独立保存。确认切换后，新请求立即生效。</p>
           <p v-if="settings.mode==='hybrid'">自动选择时，本地任务失败可转云端。固定本地模型后不会转云端。</p>
-          <p v-if="settings.mode==='chatgpt'">默认使用 {{gptModel}}。{{overrideCount?'已单独设置 '+overrideCount+' 个场景，切换模式后仍会保留。':'可通过下拉框为单个场景选择其他模型。'}}</p>
+          <p v-if="settings.mode==='chatgpt'">{{gptSummary}}{{overrideCount?'当前有 '+overrideCount+' 个场景与默认设置不同，切换模式后仍会保留。':'可通过下拉框为单个场景选择其他模型。'}}</p>
           <p v-if="settings.mode==='chatgpt'&&settings.recommendation_error" class="ms-warning" role="alert">推荐搭配暂不可用。{{settings.recommendation_error}}</p>
           <p v-if="policyNote" :class="{'ms-warning':settings.cloud_data_allowed===false||settings.cloud_images_allowed===false}">{{policyNote}}</p>
           <p v-if="missing" class="ms-warning">{{missing}} 个场景暂不可用，请检查模型或密钥。</p>

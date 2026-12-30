@@ -31,23 +31,24 @@ VISUAL = {"guide.image", "kasiqa.vision"}
 PREFER_LOCAL = {"workspace.intent", "kasiqa.coverage", "kasiqa.vision", "product.answer", "product.review", "guide.answer"}
 CREDENTIALS = ("chat", "vision", "embed", "openai")
 OPENAI_BASE_URL = "https://api.openai.com/v1"
-CHATGPT_DEFAULT = "openai:gpt-5.4"
 LUNA = "openai:gpt-6-luna"
 TERRA = "openai:gpt-6.1-terra"
 SOL = "openai:gpt-6.2-sol"
 FLASH = "deepseek:deepseek-flash"
 OPENAI_MODELS = {
     LUNA: "GPT-6 Luna", TERRA: "GPT-6.1 Terra", SOL: "GPT-6.2 Sol",
-    "openai:gpt-6.3-astra": "GPT-6.3 Astra", CHATGPT_DEFAULT: "GPT-5.4",
+    "openai:gpt-6.3-astra": "GPT-6.3 Astra", "openai:gpt-5.4": "GPT-5.4",
     "openai:gpt-5.4-mini": "GPT-5.4 mini",
 }
-# A preset is a one-time copy. Never silently rewrite an administrator's saved choices.
-RECOMMENDED = {
+# Unset scenes and reset use OpenAI only. A saved per-scene choice always wins.
+CHATGPT_DEFAULTS = {
     "kasiqa.coverage": SOL, "kasiqa.analyze": SOL, "kasiqa.generate": TERRA,
-    "kasiqa.chat": FLASH, "kasiqa.resolve": SOL, "kasiqa.review": SOL,
+    "kasiqa.chat": LUNA, "kasiqa.resolve": SOL, "kasiqa.review": SOL,
     "kasiqa.repair": LUNA, "kasiqa.vision": TERRA, "product.answer": LUNA,
-    "workspace.intent": FLASH, "product.review": SOL, "guide.answer": LUNA, "guide.image": TERRA,
+    "workspace.intent": LUNA, "product.review": SOL, "guide.answer": LUNA, "guide.image": TERRA,
 }
+# Using a second provider requires explicitly confirming the mixed preset.
+RECOMMENDED = {**CHATGPT_DEFAULTS, "kasiqa.chat": FLASH, "workspace.intent": FLASH}
 LOCAL_NAMES = {"qwen3.8:27b-q4_K_M": "Qwen3.8 27B", "qwen3:8b": "Qwen3 8B"}
 _lock = threading.Lock()
 
@@ -172,7 +173,7 @@ def choice(state, mode, scene):
     if override:
         return override
     if mode == "chatgpt":
-        return CHATGPT_DEFAULT
+        return CHATGPT_DEFAULTS[scene]
     if mode == "local" or (scene == "guide.image" and mode == "hybrid"):
         return "local:" + settings.LOCAL_CHAT_MODEL
     if mode == "hybrid" and settings.LOCAL_CHAT_MODEL and scene in PREFER_LOCAL:
@@ -248,7 +249,7 @@ def public(state, inventory):
     provider = embedding_provider(state, state.mode)
     embed = {"local":settings.LOCAL_EMBED_MODEL,"openai":settings.EMBED_MODEL,"off":""}[provider]
     return dict(revision=state.revision, mode=state.mode, scenes=scenes, credentials=keys,
-                chatgpt_default=CHATGPT_DEFAULT,
+                chatgpt_defaults=CHATGPT_DEFAULTS.copy(),
                 recommended=RECOMMENDED.copy(), recommendation_error=recommendation_error(state),
                 eval_samples=model_evaluation.samples(),
                 usd_cny_rate=settings.AI_USD_CNY_RATE, openai_rates=billing.openai_rates(),
@@ -316,7 +317,7 @@ def save(db, actor, body, secure):
             summary = "ChatGPT 模式应用推荐搭配（5 个 Sol、3 个 Terra、3 个 Luna，小卡对话和首页意图识别使用 DeepSeek Flash）"
         elif action == "reset_chatgpt":
             choices.pop("chatgpt", None)
-            summary = f"ChatGPT 模式全部场景恢复为 {CHATGPT_DEFAULT}"
+            summary = "ChatGPT 模式恢复分场景默认模型（5 个 Sol、3 个 Terra、5 个 Luna）"
         elif action == "scene":
             key, model = body["scene"], body["model"]
             option = _options(state,key,inventory or []).get(model)

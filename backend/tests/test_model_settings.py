@@ -223,13 +223,14 @@ def test_chatgpt_defaults_and_profile_isolation(client, monkeypatch):
     assert scene(cloud, "generate")["model"] == "deepseek:custom-model"
     change(client, 1, scene="kasiqa.review", model="openai:gpt-5.4-mini")
     all_gpt = change(client, 2, mode="chatgpt")
-    assert all_gpt["chatgpt_default"] == "openai:gpt-5.4"
+    assert set(all_gpt["chatgpt_defaults"]) == set(models.SCENES)
     assert len(all_gpt["scenes"]) == 13
     assert all_gpt["embedding"] == cloud["embedding"]
     for row in all_gpt["scenes"]:
-        assert row["model"] == all_gpt["chatgpt_default"]
+        assert row["model"] == all_gpt["chatgpt_defaults"][row["key"]]
+        assert row["model"] == "openai:" + row["resolved"]
         options = {o["id"] for o in row["options"] if o["available"]}
-        assert {"openai:gpt-5.4", "openai:gpt-5.4-mini", "deepseek:deepseek-flash"} <= options
+        assert {row["model"], "openai:gpt-5.4", "openai:gpt-5.4-mini", "deepseek:deepseek-flash"} <= options
         assert not any(o.startswith("local:") or o == "auto" for o in options)
     assert client.put(URL, json=dict(confirmed=True, revision=3, scene="guide.image",
                                      model="deepseek:deepseek-v4-pro")).status_code == 422
@@ -289,7 +290,7 @@ def test_openai_key_is_separate_and_required(client, monkeypatch):
     cleared = change(client, 2, credential="openai", key=None)
     assert not models.snapshot().secret("openai")
     assert cleared["embedding"] == saved["embedding"]
-    assert models.routes(models.snapshot(), current_mode(), "kasiqa.vision") == ["openai:gpt-5.4"]
+    assert models.routes(models.snapshot(), current_mode(), "kasiqa.vision") == ["openai:gpt-6.1-terra"]
     blocked(3, reset_chatgpt=True)
     change(client, 3, mode="hybrid")
     blocked(4, mode="chatgpt")

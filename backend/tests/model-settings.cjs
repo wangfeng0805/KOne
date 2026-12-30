@@ -35,13 +35,14 @@ const root = path.resolve(__dirname, '../../frontend');
     const policy={};
     const evaluations=[];
     let hold, evalStatus;
-    let recommended=Object.fromEntries(Object.keys(scenes).map(key=>[key,
+    const defaults=Object.fromEntries(Object.keys(scenes).map(key=>[key,
       ['kasiqa.coverage','kasiqa.analyze','kasiqa.review','kasiqa.resolve','product.review'].includes(key)?sol.id:
       ['kasiqa.generate','kasiqa.vision','guide.image'].includes(key)?terra.id:luna.id]));
+    let recommended=defaults;
     const choices={hybrid:{},local:{},cloud:{},chatgpt:{}};
     function snapshot(){
       return {revision,mode,credentials:keys,ollama:{online,models:online?['qwen3.8:27b-q4_K_M','qwen3:8b','bge-m3:latest']:[]},
-        ...policy,chatgpt_default:openai.id,recommended,embedding:{provider:'local',model:'BAAI/bge-small-zh-v1.5'},
+        ...policy,chatgpt_default:policy.chatgpt_defaults?undefined:openai.id,recommended,embedding:{provider:'local',model:'BAAI/bge-small-zh-v1.5'},
         usd_cny_rate:7,openai_rates:[{model:'gpt-6-luna',input:0.1,cached_input:0.01,output:0.5,cache_write_input:0.125,
           long_after:272000,long_input:0.2,long_cached_input:0.02,long_output:0.75,long_cache_write_input:0.25,configured:false},
           {model:'gpt-5.4-mini',input:0.75,cached_input:0.075,output:4.5,long_after:null,configured:true}],
@@ -60,7 +61,8 @@ const root = path.resolve(__dirname, '../../frontend');
           if(mode==='hybrid'&&['kasiqa.coverage','product.answer','kasiqa.vision','product.review','guide.answer','workspace.intent'].includes(key))
             options.unshift({...options[0],id:'auto',label:'自动 · Qwen3.8 27B 优先',
               available:online || keys[key==='kasiqa.vision'?1:0].configured});
-          const model=choices[mode][key] || (mode==='chatgpt'?openai.id:mode==='hybrid'&&!visual&&options[0].id!=='auto'?cloud.id:options[0].id);
+          const gptDefault=policy.chatgpt_defaults?.[key]||openai.id;
+          const model=choices[mode][key] || (mode==='chatgpt'?gptDefault:mode==='hybrid'&&!visual&&options[0].id!=='auto'?cloud.id:options[0].id);
           return {key,label,options,model,resolved:model==='auto'?'qwen3.8:27b-q4_K_M':model.slice(model.indexOf(':')+1)};
         })};
     }
@@ -357,6 +359,13 @@ const root = path.resolve(__dirname, '../../frontend');
     assert.match(await panel.innerText(),/关闭附件图片云端传输/);
     const allChatGPT=async()=>assert.ok(await panel.locator('.ms-route select').evaluateAll((list,id)=>list.length===13&&list.every(s=>s.value===id),openai.id));
     await allChatGPT();
+    const routes=panel.locator('.ms-routes');
+    const assertRoutes=async expected=>{
+      assert.equal(await routes.locator('select').count(),13);
+      for(const [key,label] of Object.entries(scenes))
+        assert.equal(await panel.getByLabel(label+'模型',{exact:true}).inputValue(),expected[key],key);
+    };
+    assert.match(await routes.innerText(),/默认使用 GPT-5\.4/);
     assert.equal(await chat.locator('option[value^="local:"]').count(),0);
     assert.equal(await reset.count(),0);
     await coverage.selectOption(cloud.id);
@@ -384,6 +393,7 @@ const root = path.resolve(__dirname, '../../frontend');
     await page.setViewportSize({width:390,height:860});
     assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth));
     await reset.click();
+    assert.match(await dialog.innerText(),/GPT-5\.4/);
     await respond('取消');
     assert.equal(await coverage.inputValue(),cloud.id);
     const priorRevision=revision;
@@ -405,8 +415,7 @@ const root = path.resolve(__dirname, '../../frontend');
     await recommend.click();
     await respond('确认应用');
     assert.deepEqual(puts.at(-1),{revision:rev,confirmed:true,apply_recommended:true});
-    for(const [key,label] of Object.entries(scenes))
-      assert.equal(await panel.getByLabel(label+'模型',{exact:true}).inputValue(),recommended[key]);
+    await assertRoutes(recommended);
     // A server upgrade must not silently apply the new two-provider preset.
     recommended={...recommended,'kasiqa.chat':cloud.id,'workspace.intent':cloud.id};
     const checkBlocked=async message=>{
@@ -463,9 +472,60 @@ const root = path.resolve(__dirname, '../../frontend');
     await respond('确认应用');
     assert.deepEqual(puts.at(-1),{revision:currentRevision,confirmed:true,apply_recommended:true,recommended});
     await button('已应用推荐搭配').waitFor();
-    assert.equal(await panel.locator('.ms-route select').count(),13);
-    for(const [key,label] of Object.entries(scenes))
-      assert.equal(await panel.getByLabel(label+'模型',{exact:true}).inputValue(),recommended[key]);
+    await assertRoutes(recommended);
+
+    // On the newer server only the two Flash routes differ from the per-scene defaults.
+    policy.chatgpt_defaults=defaults;
+    await button('刷新配置').click();
+    const summary=/GPT-6\.2 Sol（5 个场景）.*GPT-6\.1 Terra（3 个场景）.*GPT-6 Luna（5 个场景）/;
+    await routes.getByText(summary).waitFor();
+    assert.match(await routes.innerText(),/2 个场景与默认设置不同/);
+    await assertRoutes(recommended);
+    await page.setViewportSize({width:390,height:860});
+    assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await reset.click();
+    const restore=await dialog.innerText();
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.offsetHeight<=window.innerHeight));
+    assert.match(restore,/2 个场景/);
+    assert.match(restore,/GPT-6 Luna · 小卡对话、草稿修复、产品问答、首页意图识别、操作指引问答/);
+    assert.match(restore,/GPT-6\.1 Terra · 用例生成、附件图片识别、操作指引截图/);
+    assert.match(restore,/GPT-6\.2 Sol · 测试点提取、需求分析、规则澄清、用例自检、PRD 智能评审/);
+    assert.doesNotMatch(restore,/GPT-5\.4/);
+    await respond('取消');
+    await assertRoutes(recommended);
+    await reset.click();
+    await respond('确认重置');
+    await assertRoutes(defaults);
+    assert.equal(await reset.count(),0);
+    assert.ok(await recommend.isEnabled());
+    await page.setViewportSize({width:1366,height:925});
+    // Local mode has no OpenAI options to provide friendly model names.
+    await panel.getByRole('button',{name:'本地模式',exact:true}).click();
+    await respond('确认切换');
+    await active('本地模式');
+    assert.equal(await chat.locator('option[value^="openai:"]').count(),0);
+    await gpt.click();
+    assert.match(await dialog.innerText(),summary);
+    await respond('确认切换');
+    await active('ChatGPT 模式');
+    await assertRoutes(defaults);
+    assert.equal(await reset.count(),0);
+    // GPT-5.4 remains an explicit manual override of just one scene.
+    await coverage.selectOption(openai.id);
+    await respond('确认切换');
+    await assertRoutes({...defaults,'kasiqa.coverage':openai.id});
+    assert.match(await routes.innerText(),/1 个场景与默认设置不同/);
+    await coverage.selectOption(sol.id);
+    await respond('确认切换');
+    await assertRoutes(defaults);
+    assert.equal(await reset.count(),0);
+    await recommend.click();
+    await respond('确认应用');
+    await assertRoutes(recommended);
+    assert.match(await routes.innerText(),/2 个场景与默认设置不同/);
+    await reset.click();
+    await respond('确认重置');
+    await assertRoutes(defaults);
     await chat.selectOption(astra.id);
     await respond('确认切换');
     assert.equal(await chat.inputValue(),astra.id);
