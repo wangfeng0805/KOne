@@ -136,7 +136,7 @@
         <el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button>
         <el-button v-if="mainNav.some(item=>item.id==='knowledge')" @click="navigate('knowledge')">知识库</el-button>
       </div>
-      <work-report :simple="true" :active-job-id="jobId" @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" :patrol-only="!aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="employeeLocked" :version="aiHome.reportVersion" :personal-version="aiHome.personalVersion" :live-tasks="liveTasks" @assistant="openAssistant" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
+      <work-report :library-id="libraryId" @review="jumpToReview" :simple="true" :active-job-id="jobId" @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" :patrol-only="!aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="employeeLocked" :version="aiHome.reportVersion" :personal-version="aiHome.personalVersion" :live-tasks="liveTasks" @assistant="openAssistant" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </main>
     <el-dialog v-model="aiHome.optionsOpen" class="assign-story" width="min(94vw,580px)" append-to-body
       :title="aiHome.step==='source'?'这次要测试哪条禅道需求？':aiHome.step==='assign'?'确认委派给小卡':aiHome.step==='bug'?'确认缺陷来源':'这次测试由谁来做？'"
@@ -212,7 +212,7 @@
     </el-dialog>
     <agent-hub :active-page="area==='work' && inHub && (uiStyle==='traditional' || rolePage)" :patrol="patrolItems" @patrol="openPatrol" :jobs="jobs" :labels="statusLabels" :busy="busy" @refresh="loadJobs" @resume="goJob" ref="hub" v-show="area==='work' && inHub && (uiStyle==='traditional' || rolePage)" v-if="user.agents" :key="user.id" :api="api" :user="user"
       @workspace="enterQA" @navigate="navigate" @home="goHome" v-slot="{inRole}">
-      <work-report @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" v-if="(uiStyle==='traditional' || rolePage) && area==='work' && inHub" :patrol-only="inRole || !aiCapabilities.length" :api="api" :busy="employeeLocked" :version="aiHome.reportVersion" :personal-version="aiHome.personalVersion" :live-tasks="liveTasks" @assistant="openAssistant" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
+      <work-report :library-id="libraryId" @review="jumpToReview" @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" v-if="(uiStyle==='traditional' || rolePage) && area==='work' && inHub" :patrol-only="inRole || !aiCapabilities.length" :api="api" :busy="employeeLocked" :version="aiHome.reportVersion" :personal-version="aiHome.personalVersion" :live-tasks="liveTasks" @assistant="openAssistant" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </agent-hub>
     <prd-templates v-if="user.role==='admin'" ref="templatesRef" :api="api" can-manage manage-only menu></prd-templates>
     <platform-panel ref="control" @knowledge-access="navigate('knowledgeAccess')" v-if="user.agents && area==='manage'" :api="api" :user="user" :key="'manage'+user.id" :initial-tab="platformTab" @action="onUserCmd" @home="goHome">

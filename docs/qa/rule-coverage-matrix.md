@@ -30,7 +30,7 @@
 | `R-WS-21` 站内消息和催办 | `test_collaboration.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-132`、`KONE-REG-133`、`KONE-REG-134` | 团队动态摘要与个人消息权限，同项目跨协作手动和定时催办去重、跨日和重启 |
 | `R-WS-22` 协作结束 | `test_collaboration.py`、`test_collaboration_rules.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-135` | 停止与自动完成均不回滚业务、不再催办 |
 | `R-WS-23` 首页快捷入口与岗位提示 | `test_workbench_roles.py` | `simple-workspace.cjs`、`workspace-assistant.cjs`、`navigation.cjs`、`home-files.cjs` | `KONE-REG-149` | 切换账号核对首页入口和空输入框示例，覆盖多岗位、无岗位、权限受限及技能和附件提示 |
-| `R-WS-24` 继续上次、今日待办和进度 | `test_work_report.py`, `test_home_progress.py`, `test_operation_guide.py` | `next-work.cjs`, `ai-work-report.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-150`, `KONE-REG-214` | 个人与委派进度和待办分开，复核跨日、任务归档和权限变化后旧入口失效 |
+| `R-WS-24` 继续上次、今日待办和进度 | `test_work_report.py`, `test_home_progress.py`, `test_operation_guide.py` | `next-work.cjs`, `ai-work-report.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-150`, `KONE-REG-214`, `KONE-REG-248` | 复核跨日评审单直达、任务归档和权限变化后旧入口失效 |
 | `R-WS-25` 全部功能与快捷键 | `test_workbench_roles.py`, `test_operation_guide.py` | `simple-workspace.cjs`, `navigation.cjs` | `KONE-REG-151`, `KONE-REG-236` | 核对新旧名称、子项、规划项与换号过滤，检查驾驶舱、效能评估、业务规则、产品问答弹窗、测试执行中心及其搜索别名，复核 macOS 与 Windows 的快捷键及编辑器焦点 |
 | `R-WS-26` 上下文与补全 | — | `assist-memory.cjs`、`simple-workspace.cjs` | `KONE-REG-152` | 用真实中文输入法核对组合键、选区和长文本滚动 |
 | `R-WS-27` 本地记忆与隔离 | `test_operation_guide.py` | `assist-memory.cjs`, `navigation.cjs` | `KONE-REG-153`, `KONE-REG-233` | 核对个人设置中的两类记忆、共享浏览器换号、存储禁用与过期清理 |
@@ -57,7 +57,7 @@
 | `R-CASE-08` 导入与客户 Excel 模板 | `test_client_excel.py`, `test_core.py`, `test_import_overrides.py` | `client-excel.cjs`, `import-preview.cjs` | `KONE-REG-13` | 模板预览和导出均须具备「导出用例」权限。真实客户样表另验 |
 | `R-CASE-09` 操作日志与批量回退 | `test_audit_history.py`, `test_deletions.py` | `case-activity.cjs` | `KONE-REG-14` | 无显著缺口 |
 | `R-CASE-10` 软删除与自定义列 | `test_deletions.py` | `column-visibility.cjs` | `KONE-REG-10` | 无显著缺口 |
-| `R-CASE-11` 用例在线评审与修改跟踪 | `test_plans_and_reviews.py`, `test_review_guard.py`, `test_step_files.py` | `plans-and-reviews.cjs` | `KONE-REG-09`, `KONE-REG-94` | 无显著缺口 |
+| `R-CASE-11` 用例在线评审与修改跟踪 | `test_plans_and_reviews.py`, `test_review_guard.py`, `test_step_files.py`, `test_work_report.py` | `plans-and-reviews.cjs`, `ai-work-report.cjs` | `KONE-REG-09`, `KONE-REG-94`, `KONE-REG-248` | 核对同名账号、库切换及改派后的个人待办 |
 | `R-CASE-12` 多测试计划引用与独立执行 | `test_plans_and_reviews.py`, `test_delivery_plan_binding.py`, `test_execution_retention.py`, `test_step_files.py` | `plans-and-reviews.cjs` | `KONE-REG-10`, `KONE-REG-51`, `KONE-REG-94` | 未发布需求引用时拒绝删除 |
 | `R-CASE-13` 版本/模块/执行人多维统计 | `test_plans_and_reviews.py`, `test_execution_retention.py` | `plans-and-reviews.cjs` | `KONE-REG-10` | 无显著缺口 |
 | `R-CASE-14` 用例活性监测与自动提醒复核 | `test_plans_and_reviews.py`, `test_execution_retention.py` | `plans-and-reviews.cjs` | `KONE-REG-14` | 无显著缺口 |
@@ -109,7 +109,7 @@
 | `R-WF-07` 独立上下文草稿自检 | `test_self_review.py`, `test_review_groups.py`, `test_qa_model.py` | `self-review.cjs`, `review-groups.cjs` | `KONE-REG-24` | 真实大模型自检误报/漏报率需 L3 Eval 量化 |
 | `R-WF-08` 受控修复与二次盲审 | `test_draft_repair.py`, `test_self_review.py` | `self-review.cjs` | `KONE-REG-24` | 同上 |
 | `R-WF-09` 自检问题核对门禁 | `test_self_review.py`, `test_review_groups.py` | `self-review.cjs`, `review-groups.cjs` | `KONE-REG-24` | 无显著缺口 |
-| `R-WF-10` 今日工作概览与重启恢复 | `test_work_report.py`, `test_home_progress.py`, `test_job_worker.py`, `test_personal_story.py` | `ai-work-report.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-34`, `KONE-REG-214` | 真实进程 `SIGTERM` 重启后断点续跑实测 |
+| `R-WF-10` 今日工作概览与重启恢复 | `test_work_report.py`, `test_home_progress.py`, `test_job_worker.py`, `test_personal_story.py` | `ai-work-report.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-34`, `KONE-REG-214`, `KONE-REG-248` | 真实进程 `SIGTERM` 重启后断点续跑实测 |
 | `R-WF-11` 研发评审委派与草稿自检 | `test_delivery_delegate.py`, `test_delivery_review_privacy.py`, `test_review_dispatch.py`, `test_operation_guide.py` | `delivery-review.cjs`, `delivery-review-http.cjs` | `KONE-REG-100`, `KONE-REG-192` | 同一账号同轮复用，不同账号或轮次独立，删除后可重新委派，撤权后不可见。仅按本轮资料生成并自检，示例快照需核图，人工采纳后入库。真实模型质量另行抽检 |
 | `R-WF-12` 双审后自动委派小卡 | `test_review_dispatch.py`, `test_operation_guide.py` | `delivery-review.cjs` | `KONE-REG-193`, `KONE-REG-194` | 个人确认本团队订阅，核对同轮去重、模型与权限变化、未入队提示和补派，不回退评审 |
 | `R-WF-13` 研发委派脱敏追踪 | `test_review_dispatch.py`, `test_execution_trace.py`, `test_operation_guide.py` | `execution-trace.cjs` | `KONE-REG-195` | 核对 SR 与同号禅道需求隔离，管理员仅见研发任务元数据，不展示评审原文和模型输入输出 |

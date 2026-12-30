@@ -114,12 +114,21 @@ const WorkerRoster = {
 
 window.WorkReport = {
   components:{WorkerRoster, PlatformPanel:window.PlatformPanel, PatrolInbox:window.PatrolInbox},
-  props: {api: Function, user: Object, busy: Boolean, patrolOnly: Boolean, simple:Boolean, activeJobId:[String,Number], version: Number, personalVersion:Number, productVersion: Number, liveTasks:Array},
-  emits: ['assistant', 'resume', 'retry-read', 'roster', 'worker-changed', 'patrol-update', 'patrol'],
+  props: {api: Function, user: Object, libraryId:{type:Number,default:1}, busy: Boolean, patrolOnly: Boolean, simple:Boolean, activeJobId:[String,Number], version: Number, personalVersion:Number, productVersion: Number, liveTasks:Array},
+  emits: ['assistant', 'resume', 'retry-read', 'roster', 'worker-changed', 'patrol-update', 'patrol', 'review'],
   setup(props,{emit}) {
     const {ref, computed, watch, onMounted, onUnmounted} = Vue;
     const report = ref(null), loading = ref(false), error = ref(false);
     const section = ref('personal'), productOpen = ref(false);
+    // One inbox entry per assigned review, separate from the count of draft cases awaiting approval.
+    const reviewRows = computed(() => (report.value?.case_reviews || []).map(item => {
+      const {pending,total,modified,open_comments} = item.counts;
+      const parts = [item.status_label, '待审 '+pending+'/'+total];
+      if (modified) parts.push('待复审 '+modified);
+      if (open_comments) parts.push('待确认意见 '+open_comments);
+      return {key:'review-'+item.id,kind:'review',item,title:'评审单 #'+item.id+' '+item.title,
+        summary:parts.join(' · '),action:'去评审'};
+    }));
     // The report supplies separate QA data for each section and one authorized product assistant.
     const selectedRole = Vue.reactive({personal:'kasiqa', delegated:'delegated'});
     const sections = computed(() => [
@@ -128,7 +137,8 @@ window.WorkReport = {
     ].map(({key,name,qaKey}) => {
       const roles = [{key:qaKey, name:'测试'}, {key:'product', name:'产品'}]
         .filter(role => report.value?.[role.key]);
-      return {key, name, roles, count:report.value?.[qaKey]?.tasks?.length || 0};
+      const count = (report.value?.[qaKey]?.tasks?.length || 0) + (key==='personal' ? reviewRows.value.length : 0);
+      return {key, name, roles, count};
     }).filter(tab => tab.roles.length));
     const current = computed(() => sections.value.find(tab => tab.key===section.value));
     const active = computed(() => selectedRole[section.value]);
@@ -278,13 +288,17 @@ window.WorkReport = {
       const addJob = (item,owner) => {
         if (!item || seen.has(String(item.id))) return;
         seen.add(String(item.id));
-        pending.push({key:'job-'+item.id,item,owner,summary:item.retry_read && item.status !== 'interrupted' ? '读取失败' : taskSummary(item)});
+        const detail = item.retry_read && item.status !== 'interrupted' ? '读取失败' : taskSummary(item);
+        pending.push({key:'job-'+item.id,kind:'job',item,title:item.title,summary:owner+' · '+detail,
+          action:item.retry_read?'重新读取':'去处理'});
       };
-      // Interleave queues so a large personal backlog cannot bury a delivery decision.
-      const patrol = data.patrol || [], personal = mine?.tasks || [], delegated = team?.tasks || [];
-      for (let i=0; i<Math.max(patrol.length,personal.length,delegated.length); i++) {
+      // Interleave queues so a large job backlog can't bury an assigned review or delivery decision.
+      const patrol = data.patrol || [], reviews = reviewRows.value, personal = mine?.tasks || [], delegated = team?.tasks || [];
+      for (let i=0; i<Math.max(patrol.length,reviews.length,personal.length,delegated.length); i++) {
         const item = patrol[i];
-        if (item) pending.push({key:'patrol-'+item.key,item,owner:item.project_name || '巡检',patrol:true,summary:item.reason});
+        if (item) pending.push({key:'patrol-'+item.key,kind:'patrol',item,title:item.title,
+          summary:(item.project_name || '巡检')+' · '+item.reason,action:'去决策'});
+        if (reviews[i]) pending.push(reviews[i]);
         addJob(personal[i],'本人');
         addJob(delegated[i],delegated[i]?.worker_name || '小卡');
       }
@@ -292,6 +306,11 @@ window.WorkReport = {
     });
     function openJob(item) {
       emit(item.retry_read?'retry-read':'resume',item.id,item.worker_id || '');
+    }
+    function openPending(row) {
+      if (row.kind==='review') return emit('review',row.item.id);
+      if (row.kind==='patrol') return emit('patrol',row.item);
+      openJob(row.item);
     }
     let request = 0, timer, disposed = false, retries = 0;
     async function refresh(poll=false) {
@@ -301,7 +320,8 @@ window.WorkReport = {
       loading.value = !poll;
       error.value = false;
       try {
-        const data = await props.api('/api/platform/work-report', {cache:'no-store',quiet:poll});
+        const scope = props.libraryId===1 ? '' : '?library_id='+encodeURIComponent(props.libraryId);
+        const data = await props.api('/api/platform/work-report'+scope, {cache:'no-store',quiet:poll});
         if (seq !== request) return;
         retries=0;
         report.value = data;
@@ -336,6 +356,7 @@ window.WorkReport = {
       }
     }
     const onVisible = () => { if (document.hidden) clearTimeout(timer); else refresh(); };
+    watch(() => props.libraryId, () => {report.value=null;allOpen.value=false;refresh();});
     watch(() => props.version, () => {section.value='delegated';selectedRole.delegated='delegated';selectedId.value='';refresh();});
     watch(() => props.personalVersion, () => {section.value='personal';selectedRole.personal='kasiqa';selectedId.value='';refresh();});
     watch(() => props.productVersion, () => {section.value='personal';selectedRole.personal='product';refresh();});
@@ -349,7 +370,7 @@ window.WorkReport = {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
     });
-    return {report, expanded, allOpen, progress, showAllProgress, nextWork, openJob, sections, section, current, selectedRole, active, digitalProduct, productOpen, selectedId, rosterChanged, qa, groups, loading, error, refresh, taskOwner, taskSummary, progressText, phases,
+    return {report, expanded, allOpen, progress, showAllProgress, nextWork, openJob, reviewRows, openPending, sections, section, current, selectedRole, active, digitalProduct, productOpen, selectedId, rosterChanged, qa, groups, loading, error, refresh, taskOwner, taskSummary, progressText, phases,
       handoff, candidates, workerStatus, chooseOwner, saveOwner};
   },
   template: `
@@ -388,10 +409,9 @@ window.WorkReport = {
       </button>
       <ul v-if="nextWork.pending.length" class="nw-list" aria-label="优先待办">
         <li v-for="row in (allOpen ? nextWork.pending : nextWork.pending.slice(0,3))" :key="row.key">
-          <button type="button" :disabled="busy || handoff.saving"
-                  @click="row.patrol ? $emit('patrol',row.item) : openJob(row.item)">
-            <span><strong :title="row.item.title">{{row.item.title}}</strong><small :title="row.summary">{{row.owner}} · {{row.summary}}</small></span>
-            <b>{{row.patrol?'去决策':row.item.retry_read?'重新读取':'去处理'}} →</b>
+          <button type="button" :disabled="busy || handoff.saving" @click="openPending(row)">
+            <span><strong :title="row.title">{{row.title}}</strong><small :title="row.summary">{{row.summary}}</small></span>
+            <b>{{row.action}} →</b>
           </button>
         </li>
       </ul>
@@ -453,6 +473,14 @@ window.WorkReport = {
         </div>
       </div>
       <template v-if="qa">
+        <details v-if="active==='kasiqa' && reviewRows.length" class="wr-tasks" open>
+          <summary>指派给我的评审单（{{reviewRows.length}}）</summary>
+          <button v-for="row in reviewRows" :key="row.key" type="button" class="wr-open"
+                  :disabled="busy || handoff.saving" @click="openPending(row)">
+            <span><strong>{{row.title}}</strong><small>{{row.summary}}</small></span>
+            <span>{{row.action}} →</span>
+          </button>
+        </details>
         <details v-if="qa.tasks.length" :key="active" class="wr-tasks" open>
           <summary>{{active==='delegated'?'我的待办':'待处理任务'}}（{{qa.tasks.length}}）</summary>
           <div v-for="item in qa.tasks" :key="item.id" class="wr-task-row">
@@ -467,7 +495,7 @@ window.WorkReport = {
             </button>
           </div>
         </details>
-        <div v-else class="wr-note">{{active==='delegated'?'小卡暂无需要你处理的事项':'暂无待处理任务'}}</div>
+        <div v-else-if="active==='delegated' || !reviewRows.length" class="wr-note">{{active==='delegated'?'小卡暂无需要你处理的事项':'暂无待处理任务'}}</div>
         <details v-if="qa.completed?.length" class="wr-tasks">
           <summary>今日已完成（{{qa.completed.length}}）</summary>
           <button v-for="item in qa.completed" :key="item.id" class="wr-open" :disabled="busy" @click="$emit('resume',item.id,qa.id)">

@@ -5,8 +5,9 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy import cast, func, select
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Session, load_only
 
 from ..ai_platform.pool import numbers as extract_req_numbers
 from ..models import (
@@ -64,30 +65,15 @@ def _validate_reviewers(db: Session, reviewers: list[str]) -> list[str]:
     return cleaned
 
 
-def _review_summary(
-    rev: CaseReview,
-    item_counts: dict[str, int] | None = None,
-    open_comments: int = 0,
-    user_map: dict[str, str] | None = None,
-) -> dict:
-    ic = item_counts or {}
-    umap = user_map or {}
+def _review_card(rev: CaseReview, ic: dict[str, int], open_comments: int) -> dict:
     total = sum(ic.values())
     done = ic.get("approved", 0) + ic.get("rejected", 0)
     return {
         "id": rev.id,
         "library_id": rev.library_id,
         "title": rev.title,
-        "description": rev.description,
-        "reviewers": rev.reviewers or [],
-        "reviewer_labels": [umap.get(u, u) for u in (rev.reviewers or [])],
         "status": rev.status,
         "status_label": REVIEW_STATUSES.get(rev.status, rev.status),
-        "due_date": rev.due_date,
-        "created_by": rev.created_by,
-        "created_by_label": umap.get(rev.created_by, rev.created_by),
-        "created_at": rev.created_at.isoformat() if rev.created_at else None,
-        "updated_at": rev.updated_at.isoformat() if rev.updated_at else None,
         "counts": {
             "total": total,
             "pending": ic.get("pending", 0),
@@ -101,8 +87,45 @@ def _review_summary(
     }
 
 
+def _review_summary(rev: CaseReview, item_counts: dict[str, int], open_comments: int, umap: dict[str, str]) -> dict:
+    return {
+        **_review_card(rev, item_counts, open_comments),
+        "description": rev.description,
+        "reviewers": rev.reviewers or [],
+        "reviewer_labels": [umap.get(u, u) for u in (rev.reviewers or [])],
+        "due_date": rev.due_date,
+        "created_by": rev.created_by,
+        "created_by_label": umap.get(rev.created_by, rev.created_by),
+        "created_at": rev.created_at.isoformat() if rev.created_at else None,
+        "updated_at": rev.updated_at.isoformat() if rev.updated_at else None,
+    }
+
+
 def _user_display_map(db: Session) -> dict[str, str]:
     return {u.username: (u.display_name or u.username) for u in db.query(User).all()}
+
+
+def _review_query(db: Session, library_id: int, reviewer: str):
+    query = db.query(CaseReview).filter(CaseReview.library_id == library_id)
+    if reviewer:
+        # Exact array membership, shared by the review list and the homepage inbox.
+        if db.get_bind().dialect.name == "postgresql":
+            query = query.filter(cast(CaseReview.reviewers, JSONB).contains([reviewer]))
+        else:
+            names = func.json_each(CaseReview.reviewers).table_valued("value")
+            query = query.filter(select(1).select_from(names).where(names.c.value == reviewer).exists())
+    return query.order_by(CaseReview.updated_at.desc(), CaseReview.id.desc())
+
+
+def assigned_reviews(db: Session, *, library_id: int, reviewer: str) -> list[dict]:
+    if not reviewer:
+        return []
+    rows = (_review_query(db, library_id, reviewer)
+            .filter(CaseReview.status.in_(("open", "in_progress")))
+            .options(load_only(CaseReview.id, CaseReview.library_id, CaseReview.title, CaseReview.status))
+            .all())
+    items, comments = _review_stats(db, [r.id for r in rows])
+    return [_review_card(r, items[r.id], comments[r.id]) for r in rows]
 
 
 def list_reviews(
@@ -114,7 +137,7 @@ def list_reviews(
     created_by: str = "",
     q: str = "",
 ) -> dict:
-    query = db.query(CaseReview).filter(CaseReview.library_id == library_id)
+    query = _review_query(db, library_id, reviewer)
     if status:
         query = query.filter(CaseReview.status == status)
     if created_by:
@@ -123,11 +146,19 @@ def list_reviews(
         like = f"%{q.strip()}%"
         query = query.filter((CaseReview.title.ilike(like)) | (CaseReview.description.ilike(like)))
 
-    reviews = query.order_by(CaseReview.updated_at.desc(), CaseReview.id.desc()).all()
-    if reviewer:
-        reviews = [r for r in reviews if reviewer in (r.reviewers or [])]
+    reviews = query.all()
+    item_stats, open_comments = _review_stats(db, [r.id for r in reviews])
+    umap = _user_display_map(db)
+    return {
+        "items": [_review_summary(r, item_stats[r.id], open_comments[r.id], umap) for r in reviews],
+        "total": len(reviews),
+        "statuses": REVIEW_STATUSES,
+        "item_statuses": REVIEW_ITEM_STATUSES,
+        "resolutions": COMMENT_RESOLUTIONS,
+    }
 
-    rev_ids = [r.id for r in reviews]
+
+def _review_stats(db: Session, rev_ids: list[int]):
     item_stats: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     open_comments: dict[int, int] = defaultdict(int)
     if rev_ids:
@@ -151,14 +182,7 @@ def list_reviews(
         ):
             open_comments[rid] = cnt
 
-    umap = _user_display_map(db)
-    return {
-        "items": [_review_summary(r, item_stats[r.id], open_comments[r.id], umap) for r in reviews],
-        "total": len(reviews),
-        "statuses": REVIEW_STATUSES,
-        "item_statuses": REVIEW_ITEM_STATUSES,
-        "resolutions": COMMENT_RESOLUTIONS,
-    }
+    return item_stats, open_comments
 
 
 def create_review(

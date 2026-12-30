@@ -9,6 +9,69 @@ from app.ai_platform.records import Profile
 URL = '/api/platform/work-report'
 
 
+def test_assigned_case_reviews_are_live_private_and_separate_from_drafts(client, monkeypatch):
+    from app.ai_platform import work_report as wr
+    from app.db import engine, get_db
+    from app.models import CaseReview, CaseReviewComment, CaseReviewItem, Library, TestCase
+
+    # Keep the seeded reviews out of other modules that also sign in as admin.
+    with engine.connect() as conn:
+        conn.begin()
+        with SessionLocal(bind=conn) as db:
+            monkeypatch.setitem(client.app.dependency_overrides, get_db, lambda: db)
+            before = client.get(URL).json()['kasiqa']['reviews']
+            peer = User(username='admin_peer', display_name='管理员', password_hash='unused')
+            add_tester(db, peer)
+            auth = {'Authorization': 'Bearer ' + create_token(peer)}
+            other = Library(name='评审隔离库')
+            db.add(other)
+            db.flush()
+            old = wr.now().replace(tzinfo=None) - timedelta(days=4)
+
+            def review(title, status='open', reviewers=('admin',), library_id=1):
+                row = CaseReview(library_id=library_id, title=title, description='private-body',
+                                 reviewers=list(reviewers), created_by='admin', status=status,
+                                 created_at=old, updated_at=old)
+                db.add(row)
+                db.flush()
+                return row
+
+            first = review('评审甲', 'in_progress', [peer.username, 'admin'])
+            second = review('评审乙')
+            foreign = review('同名评审人', reviewers=[peer.username])
+            elsewhere = review('另一个库', library_id=other.id)
+            review('已完成', 'completed')
+            review('已关闭', 'closed')
+            for row, status in [(first, 'modified'), (second, 'pending')]:
+                case = TestCase(library_id=1, title='private-case')
+                db.add(case)
+                db.flush()
+                item = CaseReviewItem(review_id=row.id, case_id=case.id, review_status=status)
+                db.add(item)
+                db.flush()
+                db.add(CaseReviewComment(review_id=row.id, item_id=item.id, case_id=case.id,
+                                         content='private-comment', author='admin', resolution='fixed'))
+            db.commit()
+            report = client.get(URL + '?reviewer=admin_peer').json()
+            cards = report['case_reviews']
+            assert [r['id'] for r in cards if r['id'] >= first.id] == [second.id, first.id]
+            assert report['kasiqa']['reviews'] == before
+            assert 'private-' not in str(cards)
+            by_id = {r['id']: r for r in cards}
+            assert by_id[second.id]['counts']['pending'] == 1
+            assert by_id[first.id]['counts']['modified'] == by_id[first.id]['counts']['open_comments'] == 1
+            assert set(by_id[first.id]) == {'id', 'title', 'library_id', 'status', 'status_label', 'counts'}
+            assert [r['id'] for r in client.get(URL, headers=auth).json()['case_reviews']] == [foreign.id, first.id]
+            assert [r['id'] for r in client.get(URL, params={'library_id': other.id}).json()['case_reviews']] == [elsewhere.id]
+            assert client.get(URL + '?library_id=0').status_code == 422
+            first.reviewers = [peer.username]
+            second.status = 'completed'
+            db.get(Profile, peer.id).jobs = ['PM']
+            db.commit()
+            assert all(r['id'] < first.id for r in client.get(URL).json()['case_reviews'])
+            assert 'case_reviews' not in client.get(URL, headers=auth).json()
+
+
 def test_my_pending_and_today(client, monkeypatch):
     from app.ai_platform import work_report as wr
     from app.services import matrix

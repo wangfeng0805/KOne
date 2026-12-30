@@ -208,6 +208,18 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
 
     // 4. Inside Online Case Review workspace: post step comment & approve
     await tg.getByText('操作步骤与预期结果').waitFor();
+    // Use the actual assignment and homepage API. Opening an inbox item must not submit a decision.
+    const heading = await tg.locator('h1').innerText();
+    await page.evaluate(() => localStorage.setItem('kasi.uiStyle', 'ai'));
+    await page.goto(origin);
+    const inbox = page.getByRole('list', { name: '优先待办' });
+    const assigned = inbox.getByRole('button', { name: /去评审/ });
+    await assigned.waitFor();
+    assert.ok((await assigned.innerText()).includes(heading));
+    assert.match(await assigned.innerText(), /待评审 · 待审 1\/1/);
+    await assigned.click();
+    await tg.getByRole('heading', { name: heading, exact: true }).waitFor();
+    await tg.getByText('待评审', {exact: true}).first().waitFor();
     await checkStepFiles(tg);
     await tg.getByRole('button', { name: '评预期' }).nth(1).click();
     await tg.getByPlaceholder(/提出具体评审意见/).fill('请确认旧码扫码后的错误码为 409');
@@ -217,6 +229,15 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     await tg.getByPlaceholder(/填写评审结论说明/).fill('步骤与预期完整，评审通过');
     await tg.getByRole('button', { name: /评审通过/ }).click();
     await tg.getByText('已完成').first().waitFor();
+    await page.goto(origin);
+    await page.locator('.work-report[aria-busy=false]').getByText('暂无待处理事项').waitFor();
+    assert.equal(await assigned.count(), 0);
+    await page.evaluate(() => localStorage.setItem('kasi.uiStyle', 'traditional'));
+    await page.goto(origin);
+    await page.getByRole('button', { name: '测试 Agent', exact: false }).first().click();
+    await page.locator('.ks-menu:visible').getByText('用例评审与复核', { exact: true }).click();
+    await tg.getByRole('button', { name: '进入评审' }).click();
+    await tg.getByRole('heading', { name: heading, exact: true }).waitFor();
 
     // Closing a review preserves the result and thread but hides all writes until reopened.
     await tg.getByRole('button', { name: '关闭评审单' }).click();

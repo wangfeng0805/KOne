@@ -231,6 +231,10 @@ def test_chapter_questions(client):
         ("sources", "关闭禅道号弹窗会丢失原来的要求吗？", "保留原输入"),
         ("sources", "可以只上传 PRD 生成用例吗？", "确认资料并分析"),
         ("queue", "首页哪里能看到我自己和小卡的任务进度？", "今天需要你处理"),
+        ("queue", "如何从首页待办进入评审单？", "指派给我的评审单"),
+        ("queue", "本人工作旁边的数字包括评审单吗？", "每张评审单算一项"),
+        ("case_reviews", "为什么首页待办里没有指派给我的评审单？", "指派给我"),
+        ("work_counts", "评审单里的待审数算入待审核用例吗？", "分开统计"),
         ("queue", "首页只显示四条任务进度，其他任务在哪看？", "查看全部进度"),
         ("queue", "任务排队要不要重新提交？", "已等待"),
         ("queue", "为什么要排队？", "并发上限"),
@@ -984,6 +988,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("首页怎么区分禅道需求和 Bug", "routing"),
         ("如何从首页查询发版风险？", "desk_assistant"),
         ("今日工作概览的数字是什么意思？", "queue"),
+        ("当前我是管理员admin登录，为什么首页待办里面没有指给我的评审单？", "case_reviews"),
         ("为什么只有3个任务却有226项待澄清？", "work_counts"),
         ("待澄清和疑似规则冲突会重复吗？", "work_counts"),
         ("待审核用例怎么算？", "work_counts"),
@@ -1135,6 +1140,8 @@ def test_guide_current_paths_and_discovery():
     assert guide.BY_ID.keys() == guide._TOPICS.keys()
     assert {"tabs", "queue", "delegate"} <= set(guide.BY_ID["routing"]["related"])
     assert {"tabs", "delegate", "sources"} <= set(guide.BY_ID["queue"]["related"])
+    assert "case_reviews" in guide.BY_ID["queue"]["related"]
+    assert "queue" in guide.BY_ID["case_reviews"]["related"]
     for key, phrase in [
         ("tabs", "空白助手"), ("tabs", "保持页面打开"), ("queue", "今天需要你处理"),
         ("delegate", "等待指定"), ("sources", "后台读取禅道需求"),
@@ -1525,6 +1532,10 @@ def test_screenshot_context_with_expanded_handbook(client, monkeypatch):
 
 @pytest.mark.parametrize("question, key, label", [
     ("怎么给测试数字员工派活？", "delegate", "交给数字员工"),
+    ("怎么从首页待办打开用例评审单？", "case_reviews", "去评审"),
+    ("为什么首页待办看不到分配给我的评审单？", "case_reviews", "当前用例库"),
+    ("如何从首页待办进入评审单？", "queue", "查看全部待办"),
+    ("本人工作旁边的数字包括评审单吗？", "queue", "每张评审单算一项"),
     ("关联研发任务太多了怎么选？", "sources", "最多读取 20 个"),
     ("为什么有的草稿没自动修正？", "review", "保留原稿"),
     ("为什么小卡没有帮我自动决策？", "verification", "待你决策"),
@@ -1580,6 +1591,7 @@ def test_assigned_work_in_manual_and_search(question, key, label):
 
 def test_do_not_present_case_specific_judgements_as_handbook_answers():
     for question in ("#4482 还要排队多久？", "帮我把排队中的任务转派给小卡 03",
+                     "为什么首页待办没有评审单 #2？", "帮我关闭评审单 #3",
                      "#1234 的端口应该填多少？", "帮我把需求 #4555 的草稿全部采纳", "为啥我的第 13 行显示密钥？",
                      "可以把正文图片自动同步给钉钉吗？", "小卡能帮我重置数据库权限吗？"):
         assert guide.direct_match(question) is None

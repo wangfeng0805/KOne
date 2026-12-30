@@ -11,7 +11,7 @@ from . import registry, scheduling
 from .records import WorkEvent
 from .workforce import Assignment, list_workers
 from ..models import GenerationJob, Operation
-from ..services import delivery_review, jobs, matrix, review_groups
+from ..services import case_reviews, delivery_review, jobs, matrix, review_groups
 
 
 DELEGATED_ANALYSIS = "测试数字员工 · 小卡"
@@ -207,7 +207,7 @@ def _testing(db, user, start, totals, worker_totals):
                 delegated=dict(summary(), capacity=capacity, workers=[dict(w, **summary(w["id"])) for w in workers]))
 
 
-def today(db, user):
+def today(db, user, *, library_id=1):
     start = now().replace(hour=0, minute=0, second=0, microsecond=0)
     report = {"date": start.date().isoformat()}
     enabled = {key for key, role in registry.visible(db, user).items() if not role["planned"]}
@@ -222,4 +222,6 @@ def today(db, user):
         report["product"] = {k: totals[k] for k in ("model", "extract", "empty")}
     if "kasiqa" in enabled:
         report.update(_testing(db, user, start, totals, worker_totals))
+        # Online assignments stay actionable across days, independently of generated drafts.
+        report["case_reviews"] = case_reviews.assigned_reviews(db, library_id=library_id, reviewer=user.username)
     return report

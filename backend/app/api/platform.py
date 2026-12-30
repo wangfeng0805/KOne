@@ -299,9 +299,10 @@ def update_scheduler(body: scheduling.ConfigUpdate, user: User = Depends(require
 
 
 @router.get("/work-report")
-def my_work_report(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def my_work_report(user: User = Depends(current_user), db: Session = Depends(get_db),
+                   library_id: int = Query(1, ge=1)):
     from ..services.delivery_patrol import inbox
-    report = work_report.today(db, user)
+    report = work_report.today(db, user, library_id=library_id)
     items = inbox(db, user)
     if items:
         report["patrol"] = items

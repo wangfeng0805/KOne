@@ -79,6 +79,7 @@ async function checkPatrolPolling(browser){
     const decision={key:'release:37',project_id:7,project_name:'票务新版',kind:'versions',target_id:37,owner:1,
       title:'确认 V2 发布安排',reason:'迭代尚未完成',advice:'核实阻塞项，再决定是否调整发布日期。'};
     let patrol=[];
+    let assigned=[];
     let release;
     const allowResponse=new Promise(resolve=>{release=resolve;});
     let visible=agents, failed=false;
@@ -91,6 +92,7 @@ async function checkPatrolPolling(browser){
         const report={date:'2026-12-20'};
         if(patrol.length)report.patrol=patrol;
         if(visible.kasiqa && !visible.kasiqa.planned){
+          report.case_reviews=assigned;
           report.kasiqa={analyses:1,generated:5,reused:0,conflicts:0,clarifications:0,reviews:0,tasks:[personal]};
           report.delegated={analyses:3,generated:36,reused:12,conflicts:0,clarifications:4,reviews:0,tasks:[job,second],running,assigned:3,workers,
             completed:[{id:'done',title:'已核对发票',status:'completed'}]};
@@ -189,6 +191,37 @@ async function checkPatrolPolling(browser){
       await page.evaluate(async()=>{await new Promise(r=>requestAnimationFrame(r));await Promise.allSettled(document.getAnimations().filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished));});
       await page.screenshot({path:'/tmp/kasi-delegation-'+name+'.png'});
     }};
+    // Online reviews are distinct from draft approval, even when a QA job shares an ID.
+    const pending=report.getByRole('list',{name:'优先待办'});
+    assigned=[
+      {id:2,library_id:1,title:'次卡转赠',status:'open',status_label:'待评审',counts:{pending:50,total:50}},
+      {id:1,library_id:1,title:'会员卡复审',status:'in_progress',status_label:'评审中',counts:{pending:9,total:13,modified:1,open_comments:2}}
+    ];
+    patrol=[decision];
+    await tab(report,'刷新').click();
+    await pending.getByText(/次卡转赠/).waitFor();
+    assert.equal(await pending.locator('li').count(),3);
+    assert.match(await pending.innerText(),/评审单 #2 次卡转赠\s*待评审 · 待审 50\/50/);
+    await button('查看全部待办（6）').click();
+    assert.equal(await pending.getByRole('button',{name:/去评审/}).count(),2);
+    assert.match(await pending.innerText(),/评审单 #1 会员卡复审\s*评审中 · 待审 9\/13 · 待复审 1 · 待确认意见 2/);
+    for(const title of [personal.title,job.title,second.title,decision.title])await pending.getByText(title,{exact:true}).waitFor();
+    await button('展开工作概览').click();
+    await report.getByText('指派给我的评审单（2）').waitFor();
+    assert.equal(await tab(report,mine).locator('small').innerText(),'3');
+    assert.equal(await report.locator('dl div').filter({hasText:'待审核用例'}).locator('dd').innerText(),'0条');
+    await page.setViewportSize({width:390,height:844});
+    assert.ok(await report.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await tab(report,managed).click();
+    assert.doesNotMatch(await report.innerText(),/次卡转赠|会员卡复审/);
+    await tab(report,mine).click();
+    assigned=[];
+    patrol=[];
+    await tab(report,'刷新').click();
+    await report.getByText(/指派给我的评审单/).waitFor({state:'detached'});
+    await page.setViewportSize({width:1440,height:900});
+    await button('收起工作概览').click();
+    assert.equal(await pending.getByRole('button',{name:/去评审/}).count(),0);
     await button('展开工作概览').click();
     await report.getByText('生成用例草稿').waitFor();
     assert.doesNotMatch(await form.innerText(),/我的下属数字员工|智能分配|请选择数字员工|当前为您服务的数字员工/);
