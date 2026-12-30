@@ -73,19 +73,21 @@ def _read_oss(key, title, url, body, approved):
 
 def read(db, user, pid, learn):
     from ..ai_platform.data_safety import redact
-    result = _read(db, user, pid, learn)
+    result, source_url = _read(db, user, pid, learn)
     for key in ("title", "location", "body_text"):
         result[key] = redact(result[key])
+    result["zentao_links"] = enterprise.zentao_links(source_url, result["body_text"])
     return result
 
 
 def _read(db, user, pid, learn):
     source, location, can_view_assets = _authorized(db, user, pid, learn)
+    source_url = source.url
     result = dict(title=source.title, revision=source.revision, location=location, storage="本地知识快照")
     doc, approved = _archive(db, source)
     if not doc:
         result["body_text"], result["line"] = _snapshot(db, source, pid)
-        return result
+        return result, source_url
 
     match = re.search(r"第 (\d+) 行$", location)
     result.update(body_text=approved, line=int(match[1]) if match else 1)
@@ -108,4 +110,4 @@ def _read(db, user, pid, learn):
             result.update(body_text=text, storage="本地 OSS")
     if can_view_assets:
         result.update(archive_id=archive_id, library_id=library_id)
-    return result
+    return result, source_url

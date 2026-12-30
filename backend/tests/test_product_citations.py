@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import pytest
 
 from app.ai_platform.records import Profile
+from app.config import settings
 from app.db import SessionLocal
 from app.models import ArchiveDocument, EnterpriseSource, FeatureSpec, User
 from app.services import archive_knowledge, enterprise, llm, object_storage
@@ -14,13 +15,13 @@ from test_object_images import bucket
 BODY = "# 退票规则\n\n## 次卡\n次卡转赠退款按实付金额结算。"
 
 
-def _publish(tmp_path, *, url="", project="", header=False):
+def _publish(tmp_path, *, url="", project="", header=False, body=BODY, source_type="yuque"):
     path = tmp_path / "doc.md"
     prefix = f"# 退票规则\n\n> 来源：{url}\n\n" if header else ""
-    path.write_text(prefix + BODY, encoding="utf-8")
+    path.write_text(prefix + body, encoding="utf-8")
     with SessionLocal() as db:
         doc = ArchiveDocument(library_id=1, source_key="fixture:citation", title="退票规则",
-                              url=url, source_type="yuque", local_path=str(path), body_text=BODY,
+                              url=url, source_type=source_type, local_path=str(path), body_text=body,
                               product="会员卡", project=project, imported_at=datetime.now(timezone.utc))
         db.add(doc)
         db.flush()
@@ -71,6 +72,7 @@ def test_product_local_citation_reads_real_object_and_preserves_only_true_refere
     data = page.json()
     assert data["body_text"] == BODY and data["line"] == 3
     assert data["storage"] == "本地 OSS" and data["revision"] == 1
+    assert data["zentao_links"] == source["zentao_links"] == []
     assert key not in page.text and "archive_id" not in data
     assert bucket.reads == [key]
     assert client.get(source["local_url"]).json()["archive_id"] == did
@@ -217,3 +219,71 @@ def test_summary_only_disables_preview_for_both_product_and_learning(client, buc
     for path in (hit["local_url"], hit["local_url"] + "?learn=true"):
         assert client.get(path, headers=auth).status_code == 404
     assert not bucket.reads
+
+
+def test_zentao_links_in_authorized_evidence_and_full_snapshot(client, bucket, tmp_path, monkeypatch):
+    base = "https://qa.chandao.net/"
+    monkeypatch.setattr(settings, "ZENTAO_BASE_URL", base)
+    monkeypatch.setattr(llm, "chat_client", lambda: None)
+    ref = base + "execution-storyView-101-2.html"
+    sprint = base + "execution-story-123.html"
+    requirement = base + "requirement-view-123-0-0-requirement.html"
+    text = f"{BODY}\n[详情]({ref}?token=private) {ref}\n## 其他\n|{sprint}|\n{requirement}\n<think>{base}bug-view-3.html</think>"
+    hit, key, did = _publish(tmp_path, url="https://www.yuque.com/test/repo/doc", body=text)
+    with SessionLocal() as db:
+        # 历史导出按同名 slug 猜测的关联可能属于其他项目，不得拿它补链接。
+        db.get(ArchiveDocument, did).linked_stories = [{"url": base + "story-view-42.html"}]
+        db.commit()
+    auth = _reader("PM")
+    reply = client.post("/api/platform/product", json={"question": "次卡转赠退款"}, headers=auth)
+    source = next(s for s in reply.json()["sources"] if s["id"] == hit["id"])
+    assert source["reference_url"] == "https://www.yuque.com/test/repo/doc"
+    assert [link["url"] for link in source["zentao_links"]] == [ref]
+    assert not bucket.reads
+    for expected in ("本地 OSS", "本地知识快照"):
+        page = client.get(hit["local_url"], headers=auth).json()
+        assert page["storage"] == expected
+        assert [link["url"] for link in page["zentao_links"]] == [ref, sprint, requirement]
+        assert all(link["title"] and "host" not in link for link in page["zentao_links"])
+        bucket.files.pop(key, None)
+
+
+def test_zentao_source_and_summary_only(client, bucket, tmp_path, monkeypatch):
+    base = "https://team.example.org/zentao/"
+    monkeypatch.setattr(settings, "ZENTAO_BASE_URL", base)
+    monkeypatch.setattr(llm, "chat_client", lambda: None)
+    url = base + "story-view-100.html"
+    hit, _, _ = _publish(tmp_path, url=url + "?signature=secret", source_type="zentao")
+    auth = _reader("PM")
+    page = client.get(hit["local_url"], headers=auth).json()
+    assert page["zentao_links"] == hit["zentao_links"] == [
+        {"url": url, "host": "team.example.org", "title": "禅道研发需求 #100"}]
+    _public(client, hit, original=False)
+    for path in ("/api/platform/product", "/api/platform/product/learn"):
+        response = client.post(path, headers=auth, json={"question": "核准的摘要"})
+        item = next(s for s in response.json()["sources"] if s.get("summary_only"))
+        assert item["zentao_links"] == [] and url not in response.text
+    assert client.get(hit["local_url"], headers=auth).status_code == 404
+
+
+def test_zentao_links_reject_foreign_hosts_mutating_urls_and_arbitrary_ids(monkeypatch):
+    base = "https://qa.chandao.net/"
+    monkeypatch.setattr(settings, "ZENTAO_BASE_URL", base)
+    bad = ["#101", "https://qa.chandao.net.evil.org/story-view-1.html", "http://qa.chandao.net/story-view-1.html",
+           "https://user@qa.chandao.net/story-view-1.html", "https://qa.chandao.net:444/story-view-1.html",
+           "https://other.chandao.net/story-view-1.html", base + "story-edit-1.html", base + "redirect.html",
+           base + "../story-view-1.html", base + "story-view-1.html/next"]
+    assert enterprise.zentao_links("", " ".join(bad)) == []
+    monkeypatch.setattr(settings, "ZENTAO_BASE_URL", "")
+    assert enterprise.zentao_links("", "https://qa.example.org/story-view-1.html") == []
+    assert enterprise.zentao_links("", base + "task-view-18.html")[0]["url"] == base + "task-view-18.html"
+
+
+def test_zentao_index_only_retains_readonly_route_and_id(monkeypatch):
+    base = "https://qa.chandao.net/index.php?"
+    monkeypatch.setattr(settings, "ZENTAO_BASE_URL", "https://qa.chandao.net")
+    detail = base + "m=story&f=view&storyID=42"
+    links = enterprise.zentao_links("", f"[详情]({detail}&token=private) {detail} {base}m=story&f=edit&storyID=7")
+    assert links == [{"url": detail, "title": "禅道研发需求 #42"}]
+    assert not enterprise.zentao_links(base + "m=task&f=view&taskID=1&taskID=2", "")
+    assert not enterprise.zentao_links(base + "m=story&f=view&storyID=2&f=edit", "")

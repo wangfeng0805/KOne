@@ -132,5 +132,8 @@ def ask(db, user, question, conversation, *, attachment_text="", standard_only=F
     from .data_safety import redact
     safe_sources = [{k: redact(v) if k in {"title", "text", "location"} and isinstance(v, str) else v
                      for k, v in s.items()} for s in sources]
+    for source in safe_sources:
+        # 摘要和已上线规则没有原文授权，不得从其他文档补查链接。
+        source.setdefault("zentao_links", [])
     return dict(conversation=key, mode=mode, answer=redact(answer), sources=safe_sources,
                 memories_used=len(recalled_memories))

@@ -12,12 +12,13 @@ from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from math import log1p
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..domain.product_catalog import (
     PRODUCT_FULL_LABEL, STANDARD_PRODUCTS, exact_product_aliases, search_terms_for_product,
 )
@@ -70,6 +71,73 @@ def canonical_url(value: str) -> str:
     except ValueError:
         pass
     raise ValueError("请使用语雀或飞书的 HTTPS 文档详情链接，每行一个")
+
+
+_ZENTAO_TITLES = {
+    "story-view": "研发需求", "projectstory-view": "研发需求", "story-storyview": "研发需求",
+    "execution-storyview": "研发需求", "product-storyview": "研发需求", "requirement-view": "用户需求",
+    "task-view": "任务", "bug-view": "Bug", "execution-view": "迭代",
+    "execution-story": "迭代需求", "execution-task": "迭代任务", "execution-bug": "迭代 Bug",
+}
+_ZENTAO_PAGE = re.compile(
+    r"([a-z]+-[a-z]+)-([1-9][0-9]{0,9})(?:-[0-9]{1,10}){0,4}(?:-requirement|-story)?(?:\.html)?", re.I | re.ASCII,
+)
+
+
+def _zentao_detail(page, prefix):
+    """保留详情页所需的路由和编号，去掉临时口令、跳转参数及片段。"""
+    if not page.path.startswith(prefix):
+        return
+    path = page.path[len(prefix):]
+    if path in ("", "index.php"):
+        query = parse_qs(page.query, keep_blank_values=True)
+        if len(query.get("m", [])) != 1 or query.get("f") != ["view"]:
+            return
+        module = query["m"][0]
+        key = {"story": "storyID", "task": "taskID", "bug": "bugID", "requirement": "storyID"}.get(module)
+        ids = query.get(key, [])
+        if not key or len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,9}", ids[0]):
+            return
+        route = urlencode({"m": module, "f": "view", key: ids[0]})
+        return _ZENTAO_TITLES[module + "-view"], ids[0], page.path + "?" + route
+    match = _ZENTAO_PAGE.fullmatch(path)
+    if match and (label := _ZENTAO_TITLES.get(match[1].lower())):
+        return label, match[2], page.path
+
+
+def zentao_links(source_url: str, text: str) -> list[dict]:
+    """仅识别当前授权来源及脱敏正文中的真实只读链接，不按编号或语雀 slug 反推关联。"""
+    try:
+        base = urlsplit(settings.ZENTAO_BASE_URL.strip())
+    except ValueError:
+        return []
+    prefix = base.path.rstrip("/") + "/"
+    found = {}
+    for raw in [source_url, *ext.extract_links(text.replace("|", " "))]:
+        if not raw or re.search(r"[\x00-\x20\\]", raw):
+            continue
+        try:
+            page = urlsplit(raw)
+            host = page.hostname
+            if page.scheme != "https" or not host or page.username is not None or page.port not in (None, 443):
+                continue
+        except ValueError:
+            continue
+        cloud = host.endswith(".chandao.net")
+        if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", host):
+            continue
+        if settings.ZENTAO_BASE_URL and host != base.hostname:
+            continue
+        if not settings.ZENTAO_BASE_URL and not cloud:
+            continue
+        if not (detail := _zentao_detail(page, prefix)):
+            continue
+        label, number, route = detail
+        url = f"https://{host}{route}"
+        found[url] = {"title": f"禅道{label} #{number}", "url": url}
+        if not cloud:
+            found[url]["host"] = host
+    return list(found.values())
 
 
 def _split(text: str) -> list[tuple[str, str]]:
@@ -477,7 +545,11 @@ def resolve(
     scope.append(acl.source_filter(user, learn=standard_only))
     items = [item for i in range(0, len(keys), 200) for item in _passages(db, keys[i : i + 200], scope)]
     if space_id or standard_only:
+        from ..ai_platform.data_safety import redact
         for item in items:
+            # 问答只检查命中的片段。打开本地原文后才按用户权限提取该版本其余章节的链接。
+            body = redact(item["text"]) if "https://" in item["text"].lower() else ""
+            item["zentao_links"] = zentao_links(item["url"], body)
             # 旧版离线归档以语雀形式的占位地址作为内部唯一键，不能把它当成源站链接。
             try:
                 link = canonical_url(item["url"])

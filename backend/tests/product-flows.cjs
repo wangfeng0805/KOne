@@ -93,12 +93,23 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[s])
     await dialog.getByText('未找到匹配的授权资料').first().waitFor()
     await dialog.getByRole('button',{name:'新对话'}).click()
     await page.evaluate(()=>{
+      const links=[{url:'https://example.chandao.net/story-view-42.html',title:'禅道研发需求 #42'},
+        {url:'javascript:alert(1)'},{url:'https://example.chandao.net.evil.test/story-view-1.html'}]
+      const sheet=['# 会员权益方案','<img src=x onerror=alert(1)> ![远程](https://example.test/tracker)','## Sheet1','','| | A | B | C | D | E | F | G | H | I | J |','|'+'---|'.repeat(11),
+        '| 1 | 权益 | 普通卡 | 银卡 | 金卡 | 家庭卡 | 备注 | 实现方式 |  |  |  |',
+        ...Array.from({length:22},(_,i)=>'| '+(i+2)+' | '+['会员积分','生日礼券','入场次数','优先选座'][i%4]+' | — | 1 次 | 2 次 | 4 次 | 仅本人可用 | 通过会员中心领取 |  |  |  |'),
+        '| 24 | 赠票 | — | 1 次 | 2 次 | 4 次 | 1. 首次激活后发放','2. 领取后可在票夹查看','','仅限当季 | 自动派发 |  |  |  |',
+        '| 25 | 延期 | — | — | 1 次 | 2 次 | 按自然月统计 | 人工核对 |  |  |  |',
+        '', '## 补充说明','**示例数据**，具体权益以当季会员方案为准。'].join('\n')
       const original=window.workspaceFetch
       window.workspaceFetch=(url,opts)=>{
         if(url==='/api/enterprise/product-citations/ek:2:1:9'){
           if(!opts.headers.Authorization)throw Error('引用缺少认证')
           return Promise.resolve(Response.json({title:'退票规则',storage:'本地 OSS',revision:1,line:2,body_text:'会员卡\n核对转赠记录\n结束'}))
         }
+        if(url==='/api/enterprise/product-citations/ek:4:1:9')
+          return Promise.resolve(Response.json({title:'会员权益方案',storage:'本地 OSS',revision:1,line:31,
+            location:'会员权益方案 / Sheet1 · 第 31 行',body_text:sheet,zentao_links:links}))
         if(url!=='/api/platform/product')return original(url,opts)
         assertStream(opts)
         return Promise.resolve(new Response(new ReadableStream({start(ctrl){
@@ -111,7 +122,11 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[s])
             if(!fail)send({type:'done',result:{mode:'extract',answer:'请核对以下原文',sources:[
               {id:'ek:2:1:9',title:'退票规则',location:'第 2 行',text:'核对转赠记录',revision:1,
                local_url:'/api/enterprise/product-citations/ek:2:1:9',reference_url:'https://www.yuque.com/example/refund'},
-              {id:'ek:3:1:9',title:'本地记录',text:'退款',revision:1,url:'https://www.yuque.com/archive/doc/1193'}
+              {id:'ek:3:1:9',title:'本地记录',text:'退款',revision:1,url:'https://www.yuque.com/archive/doc/1193'},
+              {id:'ek:4:1:9',title:'会员权益方案',revision:1,text:sheet.split('\n').slice(4,8).join('\n'),
+               local_url:'/api/enterprise/product-citations/ek:4:1:9',zentao_links:links},
+              {id:'ek:5:1:9',title:'保密',revision:1,text:'核准摘要',summary_only:true,
+               zentao_links:links,local_url:'/api/enterprise/product-citations/ek:4:1:9'}
             ]}})
             ctrl.close()
           }
@@ -135,6 +150,42 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[s])
     await local.waitFor({state:'hidden'})
     assert.equal(await dialog.locator('a[href*="yuque.com/archive/doc"]').count(),0)
     assert.equal(await dialog.getByRole('link',{name:/语雀/}).count(),1)
+    const source=dialog.locator('.pq-source').filter({hasText:'会员权益方案'})
+    await source.locator('summary').click()
+    assert.equal(await source.locator('table').count(),1)
+    assert.equal(await dialog.locator('.pq-source').filter({hasText:'保密'}).locator('a,button').count(),0)
+    const zen='.pq-links a[href*="chandao"]'
+    assert.equal(await source.locator(zen).count(),1)
+    await source.getByRole('button',{name:/查看本地原文/}).click()
+    const hit=local.locator('tbody tr.pq-hit')
+    await hit.waitFor()
+    assert.equal(await hit.locator('td,th').count(),11)
+    assert.equal(await hit.locator('td,th').nth(6).textContent(),'1. 首次激活后发放\n2. 领取后可在票夹查看\n\n仅限当季')
+    assert.equal(await local.locator('img,script,iframe').count(),0)
+    const z=local.getByRole('link',{name:/禅道原链接/})
+    assert.equal(await z.getAttribute('href'),'https://example.chandao.net/story-view-42.html')
+    assert.equal(await z.getAttribute('rel'),'noopener noreferrer')
+    assert.equal(await local.locator('a').count(),1)
+    await local.getByRole('button',{name:'原文',exact:true}).click()
+    assert.equal(await local.locator('mark').textContent(),'2. 领取后可在票夹查看')
+    await local.getByRole('button',{name:'排版预览'}).click()
+    await local.locator('.pq-text').evaluate(el=>{el.scrollTop=0})
+    await local.getByRole('button',{name:'定位引用'}).click()
+    await page.waitForFunction(()=>{const row=document.querySelector('.pq-local tr.pq-hit'),box=document.querySelector('.pq-local .pq-text')
+      return row&&row.getBoundingClientRect().bottom<=box.getBoundingClientRect().bottom+1})
+    await shot('sheet')
+    await page.setViewportSize({width:390,height:844})
+    await local.getByRole('button',{name:'定位引用'}).click()
+    assert.ok(await local.evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+    assert.ok(await local.locator('.pq-text').evaluate(e=>e.scrollWidth>e.clientWidth))
+    assert.ok(await hit.evaluate(row=>{
+      const cell=row.cells[6].getBoundingClientRect(),frame=row.closest('.pq-text').getBoundingClientRect()
+      return cell.left>=row.cells[0].getBoundingClientRect().right && cell.right<=frame.right+1
+    }),'定位跨行引用时，窄屏应能直接看到引用单元格')
+    await shot('sheet-small')
+    await page.keyboard.press('Escape')
+    await local.waitFor({state:'hidden'})
+    await page.setViewportSize({width:1366,height:900})
     await ask('网络异常时的追问')
     await dialog.locator('.pq-progress[open]').waitFor()
     await page.evaluate(()=>window.finishQA(true))
@@ -203,7 +254,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[s])
     await staff.locator('.pq-local:visible mark').getByText(/示例转赠时限为 3 天/).waitFor()
     assert.ok(await staff.locator('.pq-local:visible').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
     assert.deepEqual(errors,[])
-    console.log('PASS real product stream, incremental view, authenticated local citation, failure and reset')
+    console.log('PASS real product stream, authorized local citation, tables, mobile location, Zentao links, failure and reset')
   }finally{
     await browser?.close()
     proc.kill()
