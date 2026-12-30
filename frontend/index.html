@@ -93,7 +93,7 @@
       </el-dropdown>
     </el-header>
     <collaboration-center v-if="desk.collab.enabled" :ctrl="desk.collab"></collaboration-center>
-    <story-desk-center v-if="desk.story?.enabled" :ctrl="desk.story" :status-labels="statusLabels" :job-busy="busy" @open-job="openDeliveryJob"></story-desk-center>
+    <story-desk-center v-if="desk.story?.enabled" :ctrl="desk.story" :status-labels="statusLabels" :job-busy="busy" @open-job="openDeliveryJob" @open-case="openCase"></story-desk-center>
     <home-actions v-if="uiStyle==='traditional' && user.agents" ref="homeActionsRef" :menu-only="true"
         :api="api" :desk="desk" :library-id="libraryId" :state="aiHome" :can-qa="canQA" :parse-story="parseTestSource"
         @story="startQuickStory" @uploaded="openPrdJob" @knowledge="knowledge.productOpen=true"></home-actions>

@@ -90,7 +90,7 @@ def _task(t):
                 owner=person if isinstance(person, str) else "", url=_url(t.get("url")))
 
 
-def collect(db, owner, library_id, detail_key=None):
+def collect(db, owner, library_id, detail_key=None, *, projection=None):
     """Group by exact ID, keeping multiple reads separate in the detail history."""
     rows = {}
 
@@ -113,10 +113,14 @@ def collect(db, owner, library_id, detail_key=None):
     default = first.id if first else None
     query = db.query(GenerationJob).filter_by(owner=owner).order_by(
         GenerationJob.updated_at.desc(), GenerationJob.id.desc())
+    if projection:
+        query = projection.filter_jobs(query, library_id, default)
     for job in query.yield_per(25):
         if (job.state.get("library_id") or default) != library_id:
             continue
         ids, info, tasks, sources, files = _snapshot(job)
+        if projection:
+            ids = projection.job_ids(job, ids)
         for code in ids:
             item = entry("req:"+code if code else "job:"+job.id, code, job.updated_at)
             if item is None:
@@ -128,6 +132,8 @@ def collect(db, owner, library_id, detail_key=None):
                                 sources=[dict(title=s.get("title"), status=s.get("status"), url=_url(s.get("url")))
                                          for s in sources],
                                 files=[dict(name=f.get("name"), status=f.get("status")) for f in files])
+            if projection:
+                projection.add_job(item, job, info, tasks, sources)
             item["job_count"] += 1
             if detail_key is not None:
                 item["jobs"].append(dict(id=job.id, status=job.status, updated_at=job.updated_at))
@@ -135,15 +141,22 @@ def collect(db, owner, library_id, detail_key=None):
     # Avoid loading step text, vectors or attachments. History is not current coverage.
     c = TestCase
     fields = [c.requirement_ids, c.updated_at, c.product]
+    if projection or detail_key is not None:
+        fields += [c.id, c.prd_doc, c.design_doc]
     if detail_key is not None:
-        fields += [c.id, c.title, c.revision, c.bug_ids, c.prd_doc, c.design_doc]
+        fields += [c.title, c.revision, c.bug_ids]
     cases = db.query(*fields).filter(c.library_id == library_id, c.status.notin_(["deprecated", "deleted"]),
                                      c.requirement_ids != "").order_by(c.id.desc())
+    if projection:
+        cases = projection.filter_cases(db, cases)
     for case in cases.yield_per(500):
-        for code in numbers(case.requirement_ids):
+        ids = projection.case_ids(case) if projection else numbers(case.requirement_ids)
+        for code in ids:
             item = entry("req:"+code, code, case.updated_at)
             if item is None:
                 continue
+            if projection:
+                projection.add_case(item, case)
             item["case_count"] += 1
             if not item["product"]:
                 item["product"] = case.product
@@ -162,6 +175,8 @@ def collect(db, owner, library_id, detail_key=None):
         item = entry("req:" + ur.external, ur.external, when)
         if item is None:
             continue
+        if projection:
+            projection.add_import(item, ur)
         links = ur.external_links or {}
         link_count = sum(len(links.get(k) or []) for k in ("yuque", "feishu", "figma"))
         item.update(

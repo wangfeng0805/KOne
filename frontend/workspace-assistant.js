@@ -129,7 +129,7 @@ window.WorkspaceAssistant = (() => {
         }
         home.busy=false;
         scroll();
-        if (data.action==='panorama') await story.show(data.items[0],data.section,'',data.context.project_id);
+        if (data.action==='panorama') await story.show(data.items[0],data.section,'',data.context.project_id,data.panorama_query);
         else if (data.action==='collaboration') await collab.show();
         else if (data.action) await open(result,null,data.action);
         else if (field?.matches('.desk-panel footer textarea,.hc-composer textarea')) nextTick(()=>{
@@ -162,7 +162,7 @@ window.WorkspaceAssistant = (() => {
           <button type="button" :disabled="desk.busy" @click="desk.collab.show()">打开任务协作</button>
         </div>
         <div v-if="result.action==='panorama'" class="desk-links">
-          <button type="button" :disabled="desk.busy" @click="desk.story.show(result.items[0],result.section,'',result.context.project_id)">{{result.section==='inbox'?'我的复核待办':'打开需求全景'}}</button>
+          <button type="button" :disabled="desk.busy" @click="desk.story.show(result.items[0],result.section,'',result.context.project_id,result.panorama_query)">{{result.section==='inbox'?'我的复核待办':'打开需求全景'}}</button>
         </div>
         <div v-if="result.choices" class="desk-links">
           <button type="button" class="desk-choice" v-for="c in result.choices" :key="c.intent" :disabled="desk.busy"

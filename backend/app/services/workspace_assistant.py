@@ -204,7 +204,7 @@ def respond(db, user, body):
                     "要启动新协作，请先查研发需求进度或评估版本，再从结果卡片预览。",
                     items=[], total=0, action="collaboration", context={})
     elif intent == "panorama":
-        data = story_desk.answer(db,user,q,context)
+        data = story_desk.answer(db,user,q,context,body.library_id)
     elif intent in DELIVERY:
         from . import desk_delivery
         data = desk_delivery.answer(db, user, intent, q, context)

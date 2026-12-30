@@ -40,6 +40,8 @@
 | `R-WS-31` 首页写用例 | `test_home_prd_job.py`, `test_home_documents.py`, `test_operation_guide.py` | `ai-home-source.cjs`, `home-prd-upload.cjs`, `workspace-assistant.cjs` | `KONE-REG-219` | 核对缺号弹窗、取消留稿、补号后保留原要求、已有编号直接选择处理方式及单份 PRD 提交确认，真实禅道权限另验 |
 | `R-WS-32` 首页写 PRD 与查版本状态 | `test_home_requests.py`, `test_workspace_assistant.py`, `test_operation_guide.py` | `product-flows.cjs`, `workspace-assistant.cjs` | `KONE-REG-220` | 核对可见项目、选材、取消、空白创建、跨周版本和评估跳转 |
 | `R-WS-33` 岗位及文件授权 | `test_transfer_permissions.py`, `test_platform.py`, `test_operation_guide.py` | `transfer-permissions.cjs`, `step-files.cjs`, `archive-knowledge.cjs`, `client-excel.cjs` | `KONE-REG-221`, `KONE-REG-222`, `KONE-REG-223`, `KONE-REG-234`, `KONE-REG-236` | 升级前清点无岗位账号及旧的下载链接。移除测试岗位后重新分配，核对下载和导出权限均未恢复 |
+| `R-WS-34` 跨来源需求全景 | `test_panorama.py`, `test_panorama_external.py`, `test_operation_guide.py` | `unified-panorama.cjs`, `story-desk.cjs` | `KONE-REG-237`, `KONE-REG-238` | 核对分页、账号和库隔离、关联资料及本地发版与禅道快照。 |
+| `R-WS-35` 本地与禅道需求关联 | `test_panorama.py`, `test_panorama_external.py`, `test_operation_guide.py` | `unified-panorama.cjs`, `story-desk.cjs` | `KONE-REG-239`, `KONE-REG-240` | 验证人工确认、取消、同类型与同库约束、冲突和权限回收。 |
 
 ## 02 · 用例资产管理、检索与交付（`R-CASE-*`）
 
@@ -177,7 +179,7 @@
 | PRD 规则 | 后端自动化 | 浏览器自动化 | L2 回归用例 | 真实联调 / 覆盖缺口 |
 |---|---|---|---|---|
 | `R-PLAN-02` 非停车业务场景与流程 | `test_ticketing_matrix.py`, `test_operation_guide.py` | `operation-guide.cjs` | `KONE-REG-186`, `KONE-REG-187` | 首批虚构票务样例，仍需脱敏实际需求和人工标注验证。会员次卡、财务报表尚未接入 |
-| `R-PLAN-03` 跨岗位业务接入 | `test_story_desk.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-168`, `KONE-REG-170`, `KONE-REG-180` | 本地需求与演示分开，外部双向关联未接入 |
+| `R-PLAN-03` 跨岗位业务接入 | `test_story_desk.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-168`, `KONE-REG-170`, `KONE-REG-180` | 本地需求与演示分开，手动关联见 R-WS-35，未接入写回禅道和双向同步 |
 | `R-PLAN-04` 离线矩阵评测 | `test_evaluate_matrix.py` | — | [L3 退款样例](eval-set-guide.md) | 固定规则对齐、必测及 P0 遗漏、误复用、空分母、回归退出码。仅验证脚本与合成样例，真实黄金集待标注 |
 | `R-PLAN-05` 自动执行禁用预留 | `test_step_files.py`, `test_core.py` | `p0-workbench.cjs` | `KONE-REG-35` | 确认生产无误开放按钮 |
 | `R-PLAN-06` 独立服务器迁移基线 | `test_isolation.py` | `lan-reader.cjs` | `KONE-REG-36` | Linux OCR / `.doc` 解析、HTTPS + WSS 反代与全量备份恢复演练 |

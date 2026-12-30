@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..services.ai_safety import check_request
 from ..models import User
-from ..services import story_desk, workspace_assistant as desk
+from ..services import panorama, story_desk, workspace_assistant as desk
 from ..services.auth import current_user
 
 router = APIRouter(prefix="/api/home", tags=["home"])
@@ -63,3 +63,47 @@ def prd_requests(response: Response, q: str = Query('', max_length=160),
                  db: Session = Depends(get_db), user: User = Depends(current_user)):
     response.headers['Cache-Control'] = 'private, no-store'
     return desk.prd_requests(db, user, q, offset, request_id)
+
+
+class PanoramaChange(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    library_id: int = Field(gt=0,lt=2**31)
+    key: str = Field(min_length=1,max_length=64)
+    external_key: str = Field(pattern=r'^req:.+',max_length=600)
+    action: Literal['link','unlink']
+
+
+@router.get('/panorama')
+def panorama_list(response: Response, library_id: int = Query(0,ge=0,lt=2**31),
+                  project_id: int = Query(0,ge=0,lt=2**31), q: str = Query('',max_length=160),
+                  offset: int = Query(0,ge=0,lt=2**31),
+                  quick: Literal['all','mine','active','pending','released']='all',
+                  source: Literal['all','local','zentao','ai','linked']='all',
+                  kind: Literal['all','UR','SR']='all',
+                  db: Session=Depends(get_db), user: User=Depends(current_user)):
+    response.headers['Cache-Control']='private, no-store'
+    return panorama.catalog(db,user,library_id,project_id,q,offset,quick,source,kind)
+
+
+@router.get('/panorama/detail')
+def panorama_view(response: Response, key: str=Query(min_length=1,max_length=600),
+                  library_id: int=Query(0,ge=0,lt=2**31),
+                  db: Session=Depends(get_db), user: User=Depends(current_user)):
+    response.headers['Cache-Control']='private, no-store'
+    return panorama.detail(db,user,library_id,key)
+
+
+@router.get('/panorama/candidates')
+def panorama_candidates(response: Response, library_id: int=Query(gt=0,lt=2**31),
+                        key: str=Query(min_length=1,max_length=64), q: str=Query('',max_length=160),
+                        offset: int=Query(0,ge=0,lt=2**31),
+                        db: Session=Depends(get_db), user: User=Depends(current_user)):
+    response.headers['Cache-Control']='private, no-store'
+    return panorama.candidates(db,user,library_id,key,q,offset)
+
+
+@router.post('/panorama/link')
+def panorama_change(response: Response, body: PanoramaChange,
+                    db: Session=Depends(get_db), user: User=Depends(current_user)):
+    response.headers['Cache-Control']='private, no-store'
+    return panorama.change(db,user,body)

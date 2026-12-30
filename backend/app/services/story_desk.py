@@ -7,7 +7,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..models import User
-from . import delivery as rd, delivery_patrol, desk_delivery as desk, delivery_risk
+from . import panorama, delivery as rd, delivery_patrol, desk_delivery as desk, delivery_risk
 
 
 def section(question: str) -> str:
@@ -33,7 +33,7 @@ def _item(pid: int, name: str, row: rd.Entry) -> dict:
 
 
 def _scope(db: Session, user: User, project_id: int):
-    teams = {p['id']:desk._team_name(p) for p in desk.projects(db, user)}
+    teams = {p['id']:desk._team_name(p) for p in panorama.teams_for(db, user)}
     if project_id and project_id not in teams:
         raise HTTPException(403, '团队不可见，请重新选择。')
     query = db.query(rd.Entry).filter(rd.Entry.kind == 'stories',
@@ -60,7 +60,7 @@ def catalog(db: Session, user: User, project_id: int = 0, q: str = '', offset: i
 
 def overview(db: Session, user: User, project_id: int, story_id: int) -> dict:
     team = db.get(rd.Project, project_id)
-    rd.require_access(team and (user.role == 'admin' or str(user.id) in team.settings['roles']))
+    rd.require_access(team and (user.role == 'admin' or team.settings['roles'].get(str(user.id))))
     p = team.data()
     row = db.query(rd.Entry).filter_by(project_id=project_id, kind='stories', id=story_id).first()
     if not row:
@@ -137,15 +137,42 @@ def overview(db: Session, user: User, project_id: int, story_id: int) -> dict:
                 schedule=schedule,risk=risk,project_revision=p['revision'])
 
 
-def answer(db: Session, user: User, q: str, context: dict) -> dict:
+def answer(db: Session, user: User, q: str, context: dict, library_id: int = 0) -> dict:
     view = section(q) or 'overview'
     result = dict(items=[],total=0,context={},section=view,action='panorama')
     if view=='inbox':
         return dict(result,answer='查看分配给你的变更复核事项。')
-    if re.search(r'禅道|zentao|chandao|story-?view-|bug-view-', q, re.I):
-        return dict(result,action='',answer='需求全景仅使用研发管理的本地需求编号，请核对后查询。')
-    if re.search(r'用户需求\s*(?:编号|#|\d)|\bUR[- ]?\d+|(?:bug|任务|缺陷)\s*#', q, re.I):
-        return dict(result,action='',answer='请用本地研发需求编号查询，来源需求、Bug 和任务各自编号。')
+    tracker = re.search(r'禅道|zentao|chandao|story-?view-', q, re.I)
+    ur = re.search(r'用户需求|\bUR[- ]?\d+', q, re.I)
+    sr = re.search(r'研发需求|\bSR[- ]?\d+', q, re.I)
+    if re.search(r'bug-view-|(?:bug|任务|缺陷)\s*#', q, re.I):
+        return dict(result,action='',answer='需求、Bug 和任务各自编号，请使用需求编号查询。')
+
+    def unified(needle='', project_id=0):
+        source = 'zentao' if tracker else 'local' if '本地' in q else 'linked' if '已关联' in q else 'all'
+        quick = next((value for label,value in [('已发布','released'),('待处理','pending'),
+                     ('进行中','active'),('我的','mine')] if label in q),'all')
+        params = dict(q=needle,source=source,kind='UR' if ur else 'SR' if sr else 'all',quick=quick)
+        page = panorama.catalog(db,user,library_id,project_id,**params)
+        total = page['total']
+        if tracker and not page['can_qa']:
+            return dict(result,action='',answer='当前账号或用例库无法查看禅道需求，请核对用例库和测试权限。')
+        message = f'当前范围内有 {total} 条需求，请按来源、团队或需求类型选择。'
+        if not total:
+            message = '当前可见范围未找到匹配的需求，请核对来源、编号和用例库。'
+        elif needle and total>1:
+            message = f'匹配到 {total} 条需求，请核对来源和编号后选择。'
+        return dict(result,total=total,answer=message,panorama_query=params,
+                    context={'project_id':project_id} if project_id else {})
+
+    refs = set(re.findall(r'(?:#|(?:SR|UR)[- ]?|story-?view-|需求(?:编号)?\s*)\s*(\d+)', q, re.I))
+    if view=='overview':
+        title = re.search(r'[「“《"]([^」”》"]{1,160})[」”》"]',q)
+        if tracker or ur or re.search('全部|所有|列表|哪些需求|已关联|已发布|进行中|待处理|我的',q) or (
+                refs and not sr and '本地' not in q) or title:
+            return unified(next(iter(refs)) if len(refs)==1 else title[1].strip() if title else '')
+    if tracker or ur:
+        return dict(result,action='',answer='评审和验收明细需要在本地研发需求中查看。')
     pid = context.get('project_id',0)
     try:
         teams, query = _scope(db, user, pid)
@@ -155,12 +182,14 @@ def answer(db: Session, user: User, q: str, context: dict) -> dict:
         return dict(result,action='',answer='当前团队不可见，请清除范围再选择。')
 
     def choose():
+        if view=='overview':
+            return unified(project_id=pid)
         return dict(result,context={'project_id':pid} if pid else {},
                     answer=f"可查看 {query.count()} 条研发需求，请按团队、标题或本地编号选择。")
 
-    refs = set(re.findall(r'(?:#|SR[- ]?|需求(?:编号)?\s*)\s*(\d+)', q, re.I))
     if len(refs)>1 or (not refs and re.search('全部|所有|列表|哪些需求',q)):
         return choose()
+    number = None
     if refs:
         number = int(refs.pop())
         row = query.filter(rd.Entry.id == (number if 0 < number < 2**31 else -1)).first()
@@ -183,6 +212,8 @@ def answer(db: Session, user: User, q: str, context: dict) -> dict:
         else:
             return choose()
     if not row:
+        if view=='overview' and sr and '本地' not in q and number is not None:
+            return unified(str(number))
         return dict(result,action='',answer='当前范围未找到该研发需求，请核对团队、本地编号和权限。')
     item = _item(row.project_id, teams[row.project_id], row)
     scope = dict(project_id=row.project_id,kind='stories',id=row.id)

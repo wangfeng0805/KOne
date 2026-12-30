@@ -162,3 +162,39 @@ def test_listing_queries_do_not_grow_per_round_or_point(assigned, handoff, mater
     small = count_queries('本轮回归 2')
     seed(3, 10)
     assert count_queries('本轮回归 9') == small
+
+
+def test_panorama_reads_frozen_revision_and_rechecks_its_sources(assigned, handoff, materials, project):
+    from app.models import FeatureSpec
+    session, ref, _ = handoff
+    job_id, _ = assigned
+    _, _, client, auth = materials
+    params = dict(library_id=1, key=f"stories:{ref['project_id']}:{ref['story_id']}")
+
+    def load(actor):
+        response = client.get('/api/home/panorama/detail', params=params, headers=auth[actor])
+        assert response.is_success, response.text
+        assert '保密截图' not in response.text
+        return response.json()
+
+    with session() as db:
+        case = TestCase(library_id=1, title='通过评审后采纳', requirement_ids=f"SR-{ref['story_id']}")
+        db.add(case)
+        db.flush()
+        db.add(DraftReceipt(case_id=case.id, draft_id='pano', job_id=job_id))
+        db.commit()
+    d = load('qa')
+    assert [j['id'] for j in d['jobs']] == [job_id]
+    assert [c['title'] for c in d['cases']] == ['通过评审后采纳']
+    assert '旧版规则1' in str(d['documents']) and '相同订单号' in str(d['documents'])
+    assert any(doc['url']=='https://www.figma.com/design/privatefile' for doc in d['documents'])
+    assert d['item']['doc_count'] == len(d['documents'])
+    assert not load('qa2')['jobs'] and not load('qa2')['cases']
+    assert not load('peer')['documents']
+    with session() as db:
+        db.get(FeatureSpec,1).product = '其他产品'
+        db.commit()
+    d = load('qa')
+    assert not d['jobs'] and not d['cases'] and not d['documents']
+    listing = client.get('/api/home/panorama?library_id=1', headers=auth['qa']).json()
+    assert not any(r['case_count'] or r['job_count'] or r['doc_count'] for r in listing['items'])

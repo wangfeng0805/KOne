@@ -77,6 +77,16 @@ node backend/tests/operation-guide.cjs
 
 `KONE-REG-233` 至 `KONE-REG-236` 覆盖两种风格下返回首页、个人设置、用户与角色、权限管理、安全事件、AI 调用与反馈、AI 效能评估，以及按新旧名称搜索入口。按[回归步骤](regression-cases.md)在同一浏览器切换管理员、测试、纯产品和纯研发账号，逐一核对菜单、需求中心的默认页面、可用操作和数据范围。在隔离库运行 `backend/tests/navigation.cjs`，配合 `simple-workspace.cjs`、`model-metrics.cjs` 和 `test_workbench_roles.py` 验证搜索、统计及服务端鉴权。
 
+## 统一需求全景
+
+`KONE-REG-237` 至 `KONE-REG-240` 对应 `R-WS-34`、`R-WS-35`。在隔离库准备同号本地与禅道需求、不同库同号记录、未编号的本人分析、跨团队成员和不同岗位账号。核对列表与首页问句、资料权限、发版依据、手动关联与解除。确认取消、冲突或权限收回时不会修改关系。禅道使用已保存的测试快照。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_panorama.py tests/test_panorama_external.py tests/test_story_desk.py tests/test_operation_guide.py)
+node backend/tests/unified-panorama.cjs
+node backend/tests/story-desk.cjs
+```
+
 ## 首页多任务与调度
 
 `KONE-REG-211` 至 `KONE-REG-214` 核对空白助手复用、并发回复归属、自己测试后台读取和失败重试、委派分配、排队优先级与本人进度。用隔离测试库、两个账号和模拟禅道、模型响应，保留一项慢请求观察其他任务。区分工作概览「刷新」与重新加载网页，临时提问依赖当前连接。用例详情见[回归库](regression-cases.md)。

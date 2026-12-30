@@ -1,17 +1,23 @@
-// Read local delivery facts per request. Never keep review materials in conversation history.
+// Read each source in the current account and library. Never keep review materials in conversation history.
 window.StoryDesk = (() => {
   const {reactive,computed,watch,onBeforeUnmount,nextTick}=Vue
   const tabs={overview:'交付进度',changes:'变更与评审',criteria:'验收依据',checks:'协同复核'}
   const labels={requests:'用户需求',tasks:'任务',bugs:'迭代 Bug',iterations:'迭代',versions:'版本'}
   const views={project:'项目',development:'研发',product:'产品',kasiqa:'测试',devops:'发版'}
   const selection=()=>({ordinals:[],execution_id:null,reference:'',result:''})
+  const sources={all:'全部来源',local:'本地',zentao:'禅道',linked:'已关联',ai:'AI 分析'}
+  const kinds={all:'全部类型',UR:'用户需求',SR:'研发需求'}
+  const shortcuts={all:'全部',mine:'我的',active:'进行中',pending:'待处理',released:'已发布'}
+  const filters=()=>({project:0,q:'',offset:0,source:'all',kind:'all',quick:'all'})
   const blank=()=>({visible:false,busy:false,writing:false,error:'',notice:'',list:null,target:null,fromInbox:false,
-    binding:selection(),project:0,q:'',offset:0,tab:'overview',role:'',info:null,impact:null,ai:null,pending:null,keys:[],note:'',replies:{}})
+    binding:selection(),...filters(),panorama:null,picker:null,tab:'overview',role:'',info:null,impact:null,ai:null,pending:null,keys:[],note:'',replies:{}})
   const url=item=>[item.project_id,item.story_id||item.id].join('/')
   const read={cache:'no-store',quiet:true}
   function useStoryDesk({user,api,libraryId,openItem,collab,onFocus}){
     const s=reactive(blank())
     const enabled=computed(()=>!!user.value?.workspace_actions?.some(a=>a.intent==='panorama'))
+    const library=()=>Number(libraryId.value)||0
+    const catalog=(path,params)=>api('/api/home/panorama'+path+'?'+new URLSearchParams({library_id:library(),...params}),read)
     let sequence=0
     function reset(){
       ++sequence
@@ -23,6 +29,7 @@ window.StoryDesk = (() => {
       if(!s.writing&&!s.pending)reset()
     }
     function select(tab){
+      s.picker=null
       s.tab=tab
       nextTick(()=>document.querySelector('.sp-dialog .sp-scroll')?.scrollTo(0,0))
     }
@@ -30,23 +37,42 @@ window.StoryDesk = (() => {
       if(s.writing||s.pending)return
       const n=++sequence
       Object.assign(s,{target:item,info:null,impact:null,ai:null,busy:true,notice:'',error:'',pending:null,
-        list:null,keys:[],note:'',replies:{},binding:selection()})
+        list:null,panorama:null,keys:[],note:'',replies:{},binding:selection()})
       select(tab)
       try{
         if(item){
-          const id=url(item)
-          const [info,impact]=await Promise.all([api('/api/home/stories/'+id,read),api('/api/story-impact/'+id,read)])
+          // Older entry points (agent cards and review inbox) only carry the project and local SR id.
+          // Inbox rows also have a key, but that key identifies a review target (e.g. task:125).
+          const key=item.story_id?'stories:'+item.project_id+':'+item.story_id:
+            item.key||[item.kind==='requests'?'requests':'stories',item.project_id,item.id].join(':')
+          const detail=catalog('/detail',{key})
+          if(!key.startsWith('stories:')){
+            // A teammate may have linked the external row since we opened this list.
+            // Resolve the canonical identity before loading any team-specific resources.
+            const resolved=await detail
+            if(n!==sequence)return
+            s.target=resolved.item
+            if(!resolved.item.key.startsWith('stories:')){
+              s.panorama=resolved
+              return
+            }
+          }
+          const id=url(s.target)
+          const [info,impact,panorama]=await Promise.all([api('/api/home/stories/'+id,read),api('/api/story-impact/'+id,read),
+            detail])
           if(n!==sequence)return
-          s.info=info;s.impact=impact
+          s.info=info;s.impact=impact;s.panorama=panorama
           s.role=Object.hasOwn(info.views,s.role)?s.role:info.preferred
           onFocus(info.story)
         }else if(s.fromInbox){
           const inbox=await api('/api/story-impact/mine',read)
           if(n===sequence)s.list=inbox
         }else{
-          const params=new URLSearchParams({project_id:s.project,q:s.q.trim(),offset:s.offset})
-          const list=await api('/api/home/stories?'+params,read)
-          if(n===sequence)s.list=list
+          const list=await catalog('',{project_id:s.project,q:s.q.trim(),offset:s.offset,
+            quick:s.quick,kind:s.kind,source:s.source})
+          if(n!==sequence)return
+          if(s.offset>=list.total && s.offset>0)return search(Math.max(0,Math.ceil(list.total/30)-1)*30)
+          s.list=list
         }
       }catch(e){
         if(n===sequence){
@@ -55,15 +81,56 @@ window.StoryDesk = (() => {
         }
       }finally{if(n===sequence)s.busy=false}
     }
-    function show(item=null,tab='overview',role='',project=0){
+    function show(item=null,tab='overview',role='',project=0,query={}){
       if(!enabled.value||s.writing||s.pending)return
       reset()
       Object.assign(s,{visible:true,role:views[role]||role,fromInbox:tab==='inbox',project})
-      return load(item,Object.hasOwn(tabs,tab)?tab:'checks')
+      s.q=String(query?.q||'').slice(0,160)
+      for(const [key,options] of Object.entries({quick:shortcuts,source:sources,kind:kinds})){
+        if(Object.hasOwn(options,query?.[key]))s[key]=query[key]
+      }
+      return load(item,Object.hasOwn(tabs,tab)?tab:tab==='inbox'?'checks':'overview')
     }
     function search(offset=0){
       s.offset=offset
       return load(null,s.tab)
+    }
+    function clear(){
+      Object.assign(s,filters())
+      return search()
+    }
+    async function candidates(offset=0){
+      const d=s.panorama
+      if(!d?.can_link||d.link_key||s.pending||s.writing)return
+      const q=s.picker?.q||''
+      // A closed/replaced picker must never receive the previous search's results.
+      s.picker={q,offset,busy:true,error:'',items:[],total:0}
+      const current=s.picker
+      try{
+        const result=await catalog('/candidates',{key:d.item.key,q:q.trim(),offset})
+        if(s.picker===current)Object.assign(current,result)
+      }catch(e){
+        if(s.picker!==current)return
+        if(e.status===403||e.status===404){
+          s.picker=s.panorama=null
+          s.error='关联权限或需求已变更，请刷新。'
+        }else current.error=e.message||'未能获取禅道需求，请重试。'
+      }finally{if(s.picker===current)current.busy=false}
+    }
+    function prepareLink(record){
+      const d=s.panorama
+      if(!d?.can_link||s.writing||s.pending)return
+      const unlink=!!d.link_key
+      if(!unlink&&!s.picker?.items.includes(record))return
+      const action=unlink?'unlink':'link'
+      const body={action,library_id:library(),key:d.item.key,external_key:unlink?d.link_key:record.key}
+      const external=unlink?d.item:record
+      const name='本地 #'+d.item.id+'「'+d.item.title+'」'
+      const pair=name+'与禅道 #'+external.external+'「'+(unlink?d.external_title:record.title)+'」'
+      const message=d.stale_link?'解除'+name+'的失效关联？此操作仅移除已失效的关联记录。':unlink?'解除'+pair+'的关联？两条记录将分开展示，原始数据保留。':
+        '确认'+pair+'是同一条需求？关联后在全景中合并展示，各自的编号和权限保持不变。'
+      s.error=s.notice=''
+      s.pending={action,body,message}
     }
     function prepare(action,entry=null,slot=null){
       if(s.writing||s.busy||!s.impact)return
@@ -98,6 +165,14 @@ window.StoryDesk = (() => {
       const n=++sequence
       s.writing=true
       try{
+        if(action==='link'||action==='unlink'){
+          await api('/api/home/panorama/link',{method:'POST',quiet:true,json:body})
+          if(n!==sequence)return
+          s.pending=null;s.writing=false
+          const reload=load(s.target,s.tab)
+          s.notice=action==='link'?'已关联禅道需求。':'已解除关联。'
+          return reload
+        }
         const out=await api('/api/story-impact/'+url(s.target)+'/'+action,{method:'POST',quiet:true,json:body})
         if(n!==sequence)return
         if(action==='review'){
@@ -119,34 +194,74 @@ window.StoryDesk = (() => {
         if(n!==sequence)return
         s.error=e.message||'提交失败，请核对后重试。'
         if(e.status===403||e.status===404){
-          s.info=s.impact=s.ai=null;s.keys=[];s.note='';s.replies={}
+          s.info=s.impact=s.ai=s.panorama=s.picker=null;s.keys=[];s.note='';s.replies={}
         }
       }finally{
         if(n===sequence){s.pending=null;s.writing=false}
       }
     }
-    return reactive({s,enabled,show,search,load,prepare,confirm,close,select,
+    return reactive({s,enabled,show,search,clear,load,candidates,prepareLink,prepare,confirm,close,select,
       jump(item){close();return openItem(item)},
       flow(){const item=s.info.story;close();return collab.show(item)}})
   }
 
+  const stamp=value=>String(value||'').replace('T',' ').slice(0,16)
+  const trackerStates={active:'激活',draft:'草稿',reviewing:'评审中',changing:'变更中',planned:'已计划',projected:'已立项',
+    developing:'开发中',developed:'开发完毕',testing:'测试中',tested:'测试完毕',verified:'已验收',released:'已发布',
+    closed:'已关闭',cancel:'已取消',canceled:'已取消',done:'已完成',doing:'进行中',wait:'未开始',pause:'已暂停'}
+  const reference=r=>{
+    const kind=kinds[r.kind]||'需求'
+    if(r.id&&r.external)return kind+' · 本地 #'+r.id+' · 禅道 #'+r.external
+    return r.id||r.external?kind+' #'+(r.id||r.external):kind
+  }
+  const originName=r=>[...new Set([r.project,r.product].filter(Boolean))].join(' · ')
+  function safeUrl(value){
+    if(!/^https?:\/\//i.test(value))return ''
+    try{
+      const url=new URL(value)
+      return url.username||url.password?'':url.href
+    }catch{return ''}
+  }
+  const Pager={
+    props:['offset','total'],emits:['page'],
+    template:`
+    <div class="sp-flex sp-pages" v-if="offset||total>30">
+      <button type="button" :disabled="!offset" @click="$emit('page',offset-30)">上一页</button>
+      <span>{{offset/30+1}} / {{Math.ceil(total/30)}}</span>
+      <button type="button" :disabled="offset+30>=total" @click="$emit('page',offset+30)">下一页</button>
+    </div>`
+  }
+
   const Center={
     props:['ctrl','statusLabels','jobBusy'],
-    emits:['open-job'],
-    setup({ctrl},{emit}){
+    components:{Pager},
+    emits:['open-job','open-case'],
+    setup(props,{emit}){
+      const {ctrl}=props
       const s=ctrl.s
       const info=computed(()=>s.info)
       const data=computed(()=>s.impact)
       const snapshot=computed(()=>data.value?.snapshot||{})
       const enrolled=key=>data.value.history.some(row=>!row.stale&&row.items.some(i=>i.key===key&&i.status==='待复核'))
-      const stamp=value=>String(value||'').replace('T',' ').slice(0,16)
-      return {s,info,data,snapshot,tabs,labels,enrolled,stamp,
+      const detail=computed(()=>s.panorama)
+      const item=computed(()=>s.panorama?.item||s.info?.story)
+      const filtered=computed(()=>Object.entries(filters()).some(([k,v])=>v!==s[k]))
+      return {s,info,data,snapshot,tabs,labels,enrolled,stamp,detail,item,sources,kinds,shortcuts,filtered,reference,originName,safeUrl,
+        status(value){
+          return String(value||'').split(' · ').map(code=>Object.hasOwn(trackerStates,code)?trackerStates[code]:
+            Object.hasOwn(props.statusLabels||{},code)?props.statusLabels[code]:code).join(' · ')
+        },
+        openCase(id){
+          if(s.writing||s.pending||!detail.value?.can_qa)return
+          ctrl.close()
+          emit('open-case',id)
+        },
         openJob({job_id,worker_id}){
           if(s.writing||s.pending)return
           ctrl.close()
           emit('open-job',{job_id,worker_id})
         },
-        confirmations:{evidence:'确认登记',reply:'确认提交',request:'确认发起',review:'确认调用'},
+        confirmations:{link:'确认关联',unlink:'确认解除',evidence:'确认登记',reply:'确认提交',request:'确认发起',review:'确认调用'},
         toggle(){s.fromInbox=!s.fromInbox;ctrl.search()},
         selectTarget(row){ctrl.load(row,s.fromInbox?'checks':s.tab)}}
     },
@@ -160,7 +275,7 @@ window.StoryDesk = (() => {
           <span v-if="info" class="sp-dim">{{info.story.project}} · #{{info.story.id}}</span>
           <i></i>
           <button v-if="s.target" :disabled="s.writing||!!s.pending" @click="ctrl.load(null,s.tab)">返回列表</button>
-          <button v-else :disabled="s.busy" @click="toggle">{{s.fromInbox?'全部需求':'我的复核待办'}}</button>
+          <button v-else-if="s.fromInbox||s.list?.teams?.length" :disabled="s.busy" @click="toggle">{{s.fromInbox?'全部需求':'我的复核待办'}}</button>
           <button :disabled="s.busy||s.writing||!!s.pending" @click="ctrl.load(s.target,s.tab)">刷新</button>
           <button aria-label="关闭需求全景" class="sp-x" :disabled="s.writing||!!s.pending" @click="ctrl.close()">×</button>
         </header>
@@ -169,35 +284,78 @@ window.StoryDesk = (() => {
         <div v-if="s.error" role="alert" class="sp-warn">{{s.error}}</div>
         <div v-if="s.busy" class="sp-empty">正在核对团队与需求资料…</div>
         <div v-else-if="!s.target" class="sp-scroll">
-          <form v-if="!s.fromInbox" class="sp-flex sp-query" @submit.prevent="ctrl.search()">
-            <select aria-label="团队" v-model="s.project" @change="ctrl.search()"><option :value="0">全部可见团队</option>
-              <option v-for="t in s.list?.teams" :key="t.id" :value="t.id">{{t.name}} · #{{t.id}}</option>
-            </select>
-            <input placeholder="需求标题或本地编号" maxlength="160" v-model="s.q"/>
-            <button class="sp-primary" type="submit">查询</button>
-          </form>
-          <h3 v-else>我的复核待办</h3>
-          <template v-if="s.list">
-            <p class="sp-dim">{{s.fromInbox?'按当前分工核对，提交后可在需求记录中回查。':'研发管理 · 共 '+s.list.total+' 条研发需求。禅道编号与本地编号独立。'}}</p>
+          <template v-if="!s.fromInbox">
+            <form class="sp-query" @submit.prevent="ctrl.search()">
+              <div class="sp-flex">
+                <input placeholder="需求标题、禅道或本地编号" aria-label="搜索需求" maxlength="160" v-model="s.q" type="search"/>
+                <button class="sp-primary" type="submit">查询</button>
+              </div>
+              <div class="sp-flex sp-filters">
+                <div class="sp-quick" role="group" aria-label="快捷筛选">
+                  <button type="button" v-for="(label,k) in shortcuts" :key="k" :aria-pressed="s.quick===k"
+                    @click="s.quick=k;ctrl.search()">{{label}}</button>
+                </div>
+                <i></i>
+                <select aria-label="需求来源" v-model="s.source" @change="ctrl.search()" v-if="s.list?.can_qa">
+                  <option v-for="(label,k) in sources" :key="k" :value="k">{{label}}</option>
+                </select>
+                <select aria-label="需求类型" v-model="s.kind" @change="ctrl.search()">
+                  <option v-for="(label,k) in kinds" :key="k" :value="k">{{label}}</option>
+                </select>
+                <select aria-label="团队" v-model="s.project" @change="ctrl.search()" v-if="s.list?.teams?.length||s.project">
+                  <option :value="0">全部可见团队</option>
+                  <option v-for="t in s.list?.teams" :key="t.id" :value="t.id">{{t.name}} · #{{t.id}}</option>
+                </select>
+              </div>
+            </form>
+            <button v-if="s.error&&filtered" @click="ctrl.clear()">清空筛选</button>
+            <template v-if="s.list">
+              <div class="sp-flex sp-count">
+                <span>共 {{s.list.total}} 条需求</span>
+                <span>{{s.list.can_qa?'本地与当前库 · 仅合并已关联的需求':'仅展示可见的本地需求'}}</span>
+                <i></i><button v-if="filtered" @click="ctrl.clear()">清空筛选</button>
+              </div>
+              <button class="sp-result" v-for="r in s.list.items" :key="r.key" @click="selectTarget(r)">
+                <span class="sp-flex sp-meta">
+                  <span class="sp-source" :class="'sp-'+r.source">{{sources[r.source]}}</span>
+                  <span>{{reference(r)}}</span>
+                  <span>{{originName(r)}}</span>
+                  <i></i>
+                  <span v-if="r.status" class="sp-state" :class="{'sp-ready':r.source==='linked'?r.local_released:r.released}">{{status(r.status)}}</span>
+                </span>
+                <b>{{r.title}}</b>
+                <span class="sp-flex sp-summary">
+                  <span v-if="s.list.can_qa&&r.job_count">AI 分析 {{r.job_count}}</span>
+                  <span v-if="r.doc_count">PRD / 设计 {{r.doc_count}}</span>
+                  <span v-if="s.list.can_qa&&r.case_count">用例 {{r.case_count}}</span>
+                  <span v-if="r.release">{{r.release.startsWith('任务 ')?r.release:'发版 · '+r.release}}</span>
+                  <span v-if="r.source==='linked'&&r.external_released&&!r.local_released&&r.release!=='禅道已发布'">禅道已发布</span>
+                  <span v-if="!r.release&&!r.doc_count&&!r.job_count&&!r.case_count&&r.detail">{{r.detail}}</span>
+                  <i></i><span v-if="r.updated">{{stamp(r.updated).slice(0,10)}}</span><span aria-hidden="true">→</span>
+                </span>
+              </button>
+              <p class="sp-empty" v-if="!s.list.items.length">{{filtered?'没有符合条件的需求，请调整筛选条件。':'当前范围暂无可见需求。'}}</p>
+              <pager :offset="s.offset" :total="s.list.total" @page="ctrl.search"/>
+            </template>
+          </template>
+          <template v-else-if="s.list">
+            <h3>我的复核待办</h3>
+            <p class="sp-dim">按当前分工核对，提交后可在需求记录中回查。</p>
             <button class="sp-record" v-for="(r,i) in s.list.items" :key="i" @click="selectTarget(r)">
               <span><small>{{r.project||'团队 #'+r.project_id}} · 研发需求 #{{r.story_id||r.id}}</small>
                 <b>{{r.title}}</b></span><span>{{r.detail||r.role+' · '+stamp(r.created_at)}}　→</span>
             </button>
-            <p class="sp-empty" v-if="!s.list.items.length">{{s.fromInbox?'暂无待你复核的变更。':'未找到研发需求，请检查团队、标题或本地编号。'}}</p>
-            <div class="sp-flex" v-if="!s.fromInbox && (s.offset||s.list.total>30)">
-              <button :disabled="!s.offset" @click="ctrl.search(s.offset-30)">上一页</button>
-              <span>{{s.offset/30+1}} / {{Math.ceil(s.list.total/30)}}</span>
-              <button :disabled="s.offset+30>=s.list.total" @click="ctrl.search(s.offset+30)">下一页</button>
-            </div>
+            <p class="sp-empty" v-if="!s.list.items.length">暂无待你复核的变更。</p>
           </template>
         </div>
-        <template v-else-if="info && data">
+        <template v-else-if="(info && data)||detail">
           <header class="sp-flex sp-title">
-            <h3>{{info.story.title}}</h3><span class="sp-tag">{{info.story.status}}</span><i></i>
-            <button @click="ctrl.jump(info.story)" :disabled="s.writing||!!s.pending">查看研发需求</button>
-            <button @click="ctrl.flow()" :disabled="s.writing||!!s.pending">任务协作</button>
+            <h3>{{item.title}}</h3><span v-if="item.status" class="sp-tag">{{status(item.status)}}</span><i></i>
+            <button v-if="info" @click="ctrl.jump(info.story)" :disabled="s.writing||!!s.pending">查看研发需求</button>
+            <button v-else-if="item.id&&item.project_id" @click="ctrl.jump({...item,kind:'requests'})" :disabled="s.writing||!!s.pending">查看用户需求</button>
+            <button v-if="info" @click="ctrl.flow()" :disabled="s.writing||!!s.pending">任务协作</button>
           </header>
-          <nav class="sp-flex sp-tabs" aria-label="需求资料">
+          <nav v-if="info" class="sp-flex sp-tabs" aria-label="需求资料">
             <button v-for="(name,tab) in tabs" :key="tab" :aria-pressed="s.tab===tab"
               :disabled="s.writing||!!s.pending" @click="s.notice='';ctrl.select(tab)">{{name}}</button>
           </nav>
@@ -209,18 +367,102 @@ window.StoryDesk = (() => {
             </div>
           </section>
           <div class="sp-scroll" v-else>
-            <section v-if="s.tab==='overview'">
-              <div class="sp-metrics">
+            <section v-if="!info||s.tab==='overview'">
+              <div v-if="info" class="sp-metrics">
                 <div><small>任务完成</small><strong>{{info.total?info.done+' / '+info.total:'未拆分'}}</strong></div>
                 <div><small>未关迭代 Bug</small><strong>{{info.open_bugs}}</strong></div>
                 <div><small>我的未完任务与缺陷</small><strong>{{info.mine}}</strong></div>
                 <div><small>发布安排</small><strong>{{info.schedule}}</strong></div>
               </div>
-              <div class="sp-flex sp-view">
+              <div v-if="info" class="sp-flex sp-view">
                 <select aria-label="岗位视角" v-model="s.role"><option v-for="(_,key) in info.views" :value="key" :key="key">{{key}}视角</option></select>
                 <span>{{info.views[s.role]}}</span>
               </div>
-              <template v-for="(label,kind) in labels" :key="kind">
+              <section v-if="detail" class="sp-related" aria-label="关联资料">
+                <div class="sp-flex sp-meta">
+                  <span class="sp-source" :class="'sp-'+item.source">{{sources[item.source]}}</span>
+                  <b>{{reference(item)}}</b>
+                  <span>{{originName(item)}}</span>
+                  <i></i>
+                  <a v-if="safeUrl(detail.story_url)" :href="safeUrl(detail.story_url)" target="_blank" rel="noopener noreferrer">查看禅道原文 ↗</a>
+                  <template v-if="detail.can_link">
+                    <button v-if="detail.link_key" @click="ctrl.prepareLink()">{{detail.stale_link?'解除失效关联':'解除关联'}}</button>
+                    <button v-else-if="!s.picker" @click="ctrl.candidates()">关联禅道</button>
+                  </template>
+                </div>
+                <section class="sp-picker" v-if="s.picker">
+                  <small>请选择同一条{{kinds[item.kind]}}，编号相同的需求也需要手动确认。</small>
+                  <form class="sp-flex sp-query" @submit.prevent="ctrl.candidates()">
+                    <input v-model="s.picker.q" placeholder="禅道需求标题或编号" maxlength="160"/>
+                    <button type="submit" class="sp-primary">搜索</button>
+                    <button type="button" @click="s.picker=null">取消</button>
+                  </form>
+                  <p v-if="s.picker.busy">正在查询…</p>
+                  <p v-else-if="s.picker.error" role="alert">{{s.picker.error}}</p>
+                  <p v-else-if="!s.picker.items.length">未找到可关联的同类需求，请更换关键词。</p>
+                  <button v-for="r in s.picker.items" :key="r.key" class="sp-record" @click="ctrl.prepareLink(r)">
+                    <span><small>禅道 #{{r.external}} · {{originName(r)}}</small><b>{{r.title}}</b></span>
+                    <span>{{status(r.status)}}　选择 →</span>
+                  </button>
+                  <pager :offset="s.picker.offset" :total="s.picker.total" @page="ctrl.candidates"/>
+                </section>
+                <p v-if="detail.stale_link" class="sp-dim">原禅道需求已不可用。</p>
+                <p v-else-if="item.source==='linked'&&(detail.external_title||item.external_status)">
+                  <b>禅道需求</b>　{{[detail.external_title,status(item.external_status)].filter(Boolean).join(' · ')}}
+                </p>
+                <p v-if="detail.description"><b>需求说明</b>　{{detail.description}}</p>
+                <p v-if="detail.external_description"><b>禅道说明</b>　{{detail.external_description}}</p>
+                <p v-if="detail.acceptance"><b>验收标准</b>　{{detail.acceptance}}</p>
+                <p v-if="detail.external_acceptance"><b>禅道验收标准</b>　{{detail.external_acceptance}}</p>
+                <template v-if="detail.children?.length">
+                  <h4>关联研发需求 · {{detail.children.length}}</h4>
+                  <button class="sp-record" v-for="r in detail.children" :key="r.key" @click="ctrl.load(r,'overview')">
+                    <span><small>{{reference(r)}}</small><b>{{r.title}}</b></span>
+                    <span>{{status(r.status)}}　→</span>
+                  </button>
+                </template>
+                <h4>关联资料</h4>
+                <div class="sp-files">
+                  <template v-if="detail.can_qa">
+                    <button class="sp-record" v-for="r in detail.jobs" :key="'job'+r.id" :disabled="jobBusy"
+                      @click="openJob({job_id:r.id,worker_id:r.worker_id})">
+                      <span>AI 分析 #{{r.id}} · {{statusLabels?.[r.status]||status(r.status)}}</span><span>{{stamp(r.updated_at)}}　→</span>
+                    </button>
+                  </template>
+                  <div v-for="(d,i) in detail.documents" :key="i">
+                    <details v-if="d.text">
+                      <summary>{{d.kind}} · {{d.title}}</summary>
+                      <p>{{d.text}}</p>
+                      <a v-if="safeUrl(d.url)" :href="safeUrl(d.url)" target="_blank" rel="noopener noreferrer">查看原文 ↗</a>
+                    </details>
+                    <p v-else><span class="sp-tag">{{d.kind}}</span>
+                      <a v-if="safeUrl(d.url)" :href="safeUrl(d.url)" target="_blank" rel="noopener noreferrer">{{d.title}} ↗</a>
+                      <span v-else>{{d.title}}</span>
+                    </p>
+                  </div>
+                  <template v-if="detail.can_qa">
+                    <button class="sp-record" v-for="r in detail.cases" :key="'case'+r.id" @click="openCase(r.id)">
+                      <span>用例 #{{r.id}} · {{r.title}}</span><span>{{r.revision?'修订 '+r.revision:''}}　→</span>
+                    </button>
+                  </template>
+                  <small v-if="!detail.documents?.length&&!(detail.can_qa&&(detail.jobs?.length||detail.cases?.length))">暂无可见的关联资料。</small>
+                </div>
+                <template v-if="detail.tasks?.length">
+                  <h4>关联任务{{item.release?.startsWith('任务 ')?' · '+item.release:''}}</h4>
+                  <p v-for="r in detail.tasks" :key="r.id"><span class="sp-tag">{{status(r.status)}}</span>
+                    <a v-if="safeUrl(r.url)" :href="safeUrl(r.url)" target="_blank" rel="noopener noreferrer">{{r.name}} ↗</a>
+                    <span v-else>{{r.name}}</span>
+                  </p>
+                </template>
+                <template v-if="detail.releases?.length||(item.release&&!item.release.startsWith('任务 '))">
+                  <h4>发版进度</h4>
+                  <p v-if="detail.releases?.length&&item.external_released">禅道已发布，以下为本地版本进度。</p>
+                  <p v-for="(r,i) in detail.releases" :key="i"><span class="sp-tag">{{status(r.status)}}</span>{{r.title}}　{{r.date}}</p>
+                  <p v-if="!detail.releases?.length">{{item.release}}</p>
+                </template>
+              </section>
+              <p v-else class="sp-dim">关联资料暂不可用，可刷新重试。</p>
+              <template v-for="(label,kind) in info?labels:{}" :key="kind">
                 <h4>{{label}}</h4>
                 <button class="sp-record" v-for="r in info.links.filter(i=>i.kind===kind)" :key="r.id" @click="ctrl.jump(r)">
                   <span><small>#{{r.id}} {{r.mine?' · 我负责':''}}</small><b>{{r.title}}</b></span>
@@ -228,7 +470,7 @@ window.StoryDesk = (() => {
                 </button>
                 <small v-if="!info.links.some(i=>i.kind===kind)">暂无关联记录</small>
               </template>
-              <details v-if="info.risk" :open="s.role==='发版'">
+              <details v-if="info?.risk" :open="s.role==='发版'">
                 <summary>整个版本 · {{info.risk.level}}（{{info.risk.issues.length}} 类提醒）</summary>
                 <p v-for="i in info.risk.issues" :key="i.code">{{i.bad?'阻断':'关注'}} · {{i.title}}（{{i.ids.length}}）　{{i.advice}}</p>
               </details>
@@ -342,7 +584,7 @@ window.StoryDesk = (() => {
                 <small>{{stamp(h.created_at)}} · {{h.creator}} {{h.stale?' · 依据已变化，仅供追溯':''}}</small>
                 <p><b>{{h.note}}</b></p>
                 <div v-for="r in h.items" :key="r.key" class="sp-reply">
-                  <b>{{r.role}} · {{r.owner}}</b>　{{r.status}}
+                  <b>{{r.role}} · {{r.owner}}</b>　{{status(r.status)}}
                   <p v-if="r.result">{{r.result}}</p>
                   <template v-if="r.can_reply">
                     <textarea aria-label="复核结论" maxlength="500" rows="2" placeholder="填写核实结果、依据或待解决的问题" v-model="s.replies[h.id+':'+r.key]"></textarea>
