@@ -175,3 +175,17 @@ def test_standard_learning_is_read_only_and_separate_from_product(client, source
     assert "product" not in client.get("/api/platform", headers=auth).json()["agents"]
     with SessionLocal() as db:
         assert not db.query(WorkEvent).filter_by(actor="product_learner").first()
+
+
+def test_product_attachment_preview(client, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from app.services import doc_parser
+    url = ASK + "/attachment"
+    assert client.post(url, files={"file": ("rules.txt", "会员卡续期".encode())}).json()["text"] == "会员卡续期"
+    assert client.post(url, files={"file": ("fake.png", b"invalid")}).status_code == 422
+    img = BytesIO()
+    Image.new("RGB", (60, 60)).save(img, "PNG")
+    monkeypatch.setattr(doc_parser, "ocr_image", lambda path: "会员卡续期")
+    assert client.post(url, files={"file": ("screen.png", img.getvalue())}).json()["text"] == "会员卡续期"
+    assert client.post(ASK, json={"question":"如何续期", "attachment_text":"x"*12001}).status_code == 422

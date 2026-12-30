@@ -5,7 +5,7 @@ from threading import Event
 from time import monotonic
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import UploadFile, APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func
@@ -56,6 +56,7 @@ def model_modes(user: User = Depends(require_admin)):
 class Question(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     space_id: str = Field(default="*", min_length=1, max_length=32)
+    attachment_text: str = Field(default="", max_length=12000)
     question: str = Field(min_length=1, max_length=1600)
     conversation: str = Field(default="", max_length=32)
     project: Label = ""
@@ -143,7 +144,7 @@ def _check_product_access(body, user, db, standard_only):
         if user.role != "admin" and not registry.roles(db, user):
             record_event(user.username, "product", "denied", "permission")
             raise HTTPException(403, "需要授权岗位才能访问标准产品知识")
-        if body.space_id != "*" or any(body.model_dump(exclude={"space_id", "question", "conversation"}).values()):
+        if body.space_id != "*" or any(body.model_dump(exclude={"space_id", "question", "conversation", "attachment_text"}).values()):
             raise HTTPException(422, "标准产品学习仅查询公开给员工的产品资料，不支持指定空间或筛选条件")
         return
     if registry.visible(db, user).get("product", {}).get("planned", True):
@@ -217,13 +218,37 @@ async def _product_events(body, uid, bind, state, standard_only):
 
 def _respond_product(request, body, user, db, *, standard_only):
     _check_product_access(body, user, db, standard_only)
-    check_request(user.username, "product", body.question)
+    check_request(user.username, "product", (body.question + "\n" + body.attachment_text).strip())
     if "text/event-stream" not in request.headers.get("accept", ""):
         return _product_answer(body, user, db, standard_only)
     events = _product_events(body, user.id, db.get_bind(), request.state, standard_only)
     db.close()  # 等待模型期间不占用鉴权连接。
     return StreamingResponse(events, media_type="text/event-stream",
                              headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"})
+
+
+@router.post("/product/attachment")
+def preview_attachment(file: UploadFile, response: Response, learning: bool = False,
+                       user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Extract text locally without creating a knowledge source or retaining the original."""
+    from pathlib import Path
+    from tempfile import NamedTemporaryFile
+    from ..services import doc_parser, home_documents, uploads
+
+    _check_product_access(Question(question="附件预览"), user, db, learning)
+    response.headers["Cache-Control"] = "private, no-store"
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix in {".png", ".jpg", ".jpeg", ".webp"}:
+        data, mime = uploads.read_screenshot(file, min(10, uploads.max_upload_mb()))
+        with NamedTemporaryFile(suffix="." + mime.split("/")[-1]) as tmp:
+            tmp.write(data)
+            tmp.flush()
+            text = doc_parser.ocr_image(tmp.name).strip()
+        if not text:
+            raise HTTPException(422, "本机未识别到图片文字，请换一张清晰截图或粘贴文字。")
+    else:
+        _, _, text = home_documents.read_document(file)
+    return {"text": text[:12000], "length": len(text)}
 
 
 @router.post("/product")

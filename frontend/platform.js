@@ -556,13 +556,45 @@ window.PlatformPanel = {
       savedOpen.value=false;
       nextTick(()=>productInput.value?.focus());
     }
-    const productInput=ref(null);
+    const productInput=ref(null), picker=ref(null), files=ref([]), reading=ref(false);
+    const contextText=computed(()=>files.value.map(f=>f.text.trim()).join('\n\n'));
+    const ready=computed(()=>!busy.value && !reading.value && spaces.value &&
+      (question.value.trim() || files.value.length) && files.value.every(f=>f.text.trim()) && contextText.value.length<=12000);
+    function discard(f){
+      if(f.url) URL.revokeObjectURL(f.url);
+      files.value=files.value.filter(item=>item!==f);
+    }
+    function clearFiles(){files.value.forEach(discard)}
+    Vue.onBeforeUnmount(clearFiles);
+    async function attach(list){
+      if(reading.value || busy.value || !list?.length)return;
+      const batch=Array.from(list), id=ticket;
+      error.value='';
+      reading.value=true;
+      try{
+        for(const file of batch){
+          if(files.value.length>=5)throw Error('每轮最多添加 5 个附件。');
+          if(file.size>10*1024*1024)throw Error(file.name+' 超过 10 MB。');
+          const body=new FormData();
+          body.append('file',file);
+          const data=await props.api('/api/platform/product/attachment?learning='+!!props.learning,{method:'POST',body,quiet:true});
+          if(id!==ticket)return;
+          files.value.push({name:file.name,text:data.text,length:data.length,
+            url:/\.(png|jpe?g|webp)$/i.test(file.name)?URL.createObjectURL(file):''});
+        }
+      }catch(e){if(id===ticket)error.value=e.message}
+      finally{reading.value=false}
+    }
+    function pasteFiles(e){
+      if(e.clipboardData?.files.length){e.preventDefault();attach(e.clipboardData.files)}
+    }
     Vue.watch(savedKey,()=>{reset(true);saved.value=[];question.value='';storageError.value=false});
     const conversations=new Map();
     let ticket=0, request;
     Vue.onBeforeUnmount(()=>{ticket++;request?.abort()});
     function reset(clear=false) {
       request?.abort();
+      clearFiles();
       savedOpen.value=false;
       ticket++; conversations.clear(); turns.value=[]; error.value=''; busy.value=false;
       if(clear) Object.keys(fields).forEach(k=>filters[k]='');
@@ -637,21 +669,23 @@ window.PlatformPanel = {
       finally {searching.value=false;}
     }
     async function ask(){
-      const q=question.value.trim();
-      if(!q || !spaces.value || busy.value) return;
+      if(!ready.value)return;
+      const q=question.value.trim()||'请根据附件查找相关产品规则并说明适用范围。';
       savedOpen.value=false;
       const id=++ticket, mode=modelMode.value;
       busy.value=true; error.value='';
       const turn=window.ProductAnswer.start(q);
       request=new AbortController();
+      turn.attachments=files.value.map(f=>f.name);
       turns.value.push(turn);
       question.value='';
       const scroll=()=>nextTick(()=>{if(id===ticket)history.value?.lastElementChild?.scrollIntoView({block:'start'})});
       scroll();
       try{
         const result=await window.ProductAnswer.ask(props.api,turn,
-          {question:q,space_id:spaces.value,conversation:conversations.get(mode)||'',...filters},request,props.learning);
+          {question:q,...(files.value.length?{attachment_text:contextText.value}:{}),space_id:spaces.value,conversation:conversations.get(mode)||'',...filters},request,props.learning);
         if(ticket!==id)return;
+        clearFiles();
         conversations.set(mode,result.conversation);
         // 仅保存完成的问答文本，引用原文、会话凭据和处理事件不落盘。
         const answer=String(result.answer||result.text||'');
@@ -665,7 +699,7 @@ window.PlatformPanel = {
         }
       }finally{if(ticket===id)busy.value=false;}
     }
-    return {saved,savedOpen,storageError,toggleSaved,removeSaved,reuse,productInput,menu,groups,current,activePage,needsStaff,usageTabs,cfg,ids,matches,cursor,more,searching,searched,tab,spaces,question,turns,busy,history,staff,error,query,links,
+    return {picker,files,reading,contextText,attach,pasteFiles,discard,ready,saved,savedOpen,storageError,toggleSaved,removeSaved,reuse,productInput,menu,groups,current,activePage,needsStaff,usageTabs,cfg,ids,matches,cursor,more,searching,searched,tab,spaces,question,turns,busy,history,staff,error,query,links,
       fields,form,saving,createUser,saveTransfer,filters,advanced,options,selectedFilters,
       story,canPool,reqTab,reqInput,lookup,reset,show,save,find,ask};
   },
@@ -698,6 +732,7 @@ window.PlatformPanel = {
             <small>请选定一个知识空间和产品以匹配已上线规则。未选项目、模块、版本或环境时只匹配对应维度通用的规则。指定环境时仅查已上线规则，普通文档不含环境信息。更改范围将开启新对话。</small>
           </div>
           <small v-if="storageError" role="alert">浏览器存储不可用或已满，历史对话可能未保存。</small>
+          <div class="pq-feed">
           <section v-if="savedOpen" class="ap-saved" aria-label="本机历史对话">
             <small>本浏览器保留最近 30 轮问答。点击问题回填，按当前范围重新提问。历史回答可能已过期。</small>
             <p v-if="!saved.length">暂无历史对话</p>
@@ -714,15 +749,33 @@ window.PlatformPanel = {
           </div>
           <section v-show="!savedOpen && turns.length" ref="history" class="ap-history" aria-live="polite">
             <article v-for="(t,i) in turns" :key="i">
-              <strong>{{t.q}}</strong>
+              <strong>{{t.q}}</strong><small v-if="t.attachments?.length">附件 · {{t.attachments.join('、')}}</small>
               <product-answer :turn="t" :api="api"></product-answer>
               <small v-if="t.mode==='empty' && learning">仅搜索已向员工公开的标准资料，可联系产品负责人核对公开范围。</small>
               <small v-if="t.mode==='empty' && user.role==='admin'">可在「企业知识中心 → 管理语雀与飞书文档」检查产品助手授权。</small>
             </article>
           </section>
-          <div class="ap-line">
-            <el-input ref="productInput" v-model="question" :disabled="busy" size="large" maxlength="1600" aria-label="产品问题" placeholder="输入产品问题，可继续追问" @keydown.enter="$enter($event, ask)"/>
-            <el-button type="primary" size="large" @click="ask" :disabled="busy || !question.trim() || !spaces">{{busy?'处理中':'提问'}}</el-button>
+          </div>
+          <div class="pq-compose" @dragover.prevent @drop.prevent="attach($event.dataTransfer.files)" @paste="pasteFiles">
+            <div v-if="files.length" class="pq-files">
+              <details v-for="(f,i) in files" :key="i">
+                <summary><img v-if="f.url" :src="f.url" alt="预览">{{f.name}} · {{f.text.length}} 字
+                  {{f.length>12000?'（仅截取前 12000 字）':''}} · 查看或编辑
+                  <el-button text type="danger" :disabled="busy" @click.stop.prevent="discard(f)">移除</el-button>
+                </summary>
+                <textarea v-model="f.text" :disabled="busy" rows="4" aria-label="附件文字"></textarea>
+              </details>
+              <small :style="{color:contextText.length>12000?'#b42318':''}">附件文字 {{contextText.length}} / 12000 字 · 仅本轮使用，可能随问题发送到云端模型。{{contextText.length>12000?'请删减后发送。':''}}</small>
+            </div>
+            <textarea ref="productInput" v-model="question" :disabled="busy" maxlength="1600" rows="3" aria-label="产品问题"
+              placeholder="输入产品问题，或粘贴截图、拖入文档…" @keydown.enter="$enter($event, ask)"></textarea>
+            <div class="pq-tools">
+              <input ref="picker" hidden type="file" multiple accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt,.md" @change="attach($event.target.files);$event.target.value=''">
+              <el-button :disabled="busy || reading || files.length>=5" @click="picker.click()">{{reading?'正在提取文字…':'＋ 图片或文档'}}</el-button>
+              <small>截图识字 · PDF / DOCX / TXT / MD · 最多 5 份，每份 10 MB</small>
+              <span>Shift + Enter 换行</span>
+              <el-button type="primary" size="large" @click="ask" :disabled="!ready">{{busy?'处理中':'提问'}}</el-button>
+            </div>
           </div>
       <p v-if="error" role="alert">{{error}}</p>
     </section>

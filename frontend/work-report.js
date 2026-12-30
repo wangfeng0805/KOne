@@ -478,7 +478,7 @@ window.WorkReport = {
     </template>
     </template>
     <el-dialog v-if="report?.product" v-model="productOpen" append-to-body align-center class="wr-product-dialog"
-               title="产品知识问答" width="min(94vw,720px)" @closed="refresh(true)">
+               title="产品知识问答" width="min(96vw,1120px)" @closed="refresh(true)">
       <platform-panel :api="api" :user="user" :embedded="true"></platform-panel>
     </el-dialog>
     <el-dialog v-if="handoff.item" v-model="handoff.open" append-to-body destroy-on-close class="wr-handoff"

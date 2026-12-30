@@ -242,7 +242,7 @@
       </template>
     </el-dialog>
     <el-dialog :key="'product-qa-'+user.id+'-'+(user.jobs||[]).join(',')" v-model="knowledge.productOpen" class="wr-product-dialog"
-               title="产品知识问答" width="min(94vw,720px)" append-to-body align-center>
+               title="产品知识问答" width="min(96vw,1120px)" append-to-body align-center>
       <platform-panel :api="api" :user="user" :embedded="true" :learning="!user.agents?.product || user.agents.product.planned"></platform-panel>
     </el-dialog>
     <section v-if="area==='knowledge' && !canQA" class="ks-layout">
