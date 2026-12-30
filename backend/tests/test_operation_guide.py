@@ -31,6 +31,12 @@ def test_manual(client):
     assert "数字人管理 → 测试 → 我的待办" in md.text
     assert "「系统操作指引」右侧的「提意见」" in md.text
     assert "预览生效预期" in md.text and "仅模拟退款" in md.text
+    assert "测试执行中心" in md.text and "证据中心" in md.text
+    assert "实际验证覆盖率" in md.text and "修复版本" in md.text
+    for key in ("test_plans", "ratio", "simple_workspace"):
+        assert "execution_center" in guide.BY_ID[key]["related"]
+    assert "execution_evidence" in guide.BY_ID["execution_center"]["related"]
+    assert "execution_center" in guide.BY_ID["execution_evidence"]["related"]
     assert "批量解析" in md.text and "流程覆盖与回归建议" in md.text
     for key in ("prd_editor", "archive_purify"):
         assert "visual_docs" in guide.BY_ID[key]["related"]
@@ -173,6 +179,7 @@ def test_chapter_questions(client):
         ("navigation", "怎么从全部功能打开首页常用操作？", "全部功能"),
         ("guide", "怎么关闭操作指引，回到刚才的页面？", "关闭指引"),
         ("simple_workspace", "全部功能为什么搜不到某个入口？", "权限"),
+        ("simple_workspace", "怎么从全部功能打开测试执行中心？", "测试执行中心"),
         ("simple_workspace", "为什么要先选择产品或项目？", "详情"),
         ("simple_workspace", "怎么按旧名称找功能？", "AI 使用分析"),
         ("simple_workspace", "本地记忆和我的记忆有什么区别？", "长期记忆"),
@@ -403,6 +410,14 @@ def test_chapter_questions(client):
         ("case_reviews", "评审单关闭后如何修改结论？", "重新开启"),
         ("case_reviews", "重新导入用例后要复审吗？", "产生新修订"),
         ("test_plans", "移出测试计划后还能看执行历史吗？", "已移出计划"),
+        ("execution_center", "哪些用例能自动执行？", "次卡转赠"),
+        ("execution_center", "本地执行器的配对码过期了怎么办？", "10 分钟"),
+        ("execution_center", "没有计划怎么演练次卡转赠？", "无需在自己电脑上配对"),
+        ("execution_center", "确认执行结果会自动同步原计划吗？", "默认不写回计划"),
+        ("execution_center", "模拟成功可以算实测通过吗？", "模拟不能同步或提缺陷"),
+        ("execution_center", "为什么执行进度已经满了，实际验证覆盖率还没满？", "本批全部用例"),
+        ("execution_evidence", "可以直接把失败结果提交给禅道吗？", "人工确认"),
+        ("execution_evidence", "修复后怎么复测原用例？", "修复版本"),
         ("test_plans", "测试计划没填版本怎么按版本统计？", "未指定版本"),
         ("match", "保存并重新匹配是干嘛的？", "按新内容再找候选用例"),
         ("quality", "质量提示里的预期数值是什么意思？", "UUID"),
@@ -1066,6 +1081,10 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("测试计划没填版本怎么按版本统计？", "test_plans"),
         ("如何给用例设置定制预期？", "case_expectations"),
         ("怎么创建测试计划并查看按版本模块执行人的多维统计报告？", "test_plans"),
+        ("怎么从测试计划创建执行批次？", "execution_center"),
+        ("怎么配对本地执行器？", "execution_center"),
+        ("怎么按批次查看用例证据？", "execution_evidence"),
+        ("怎么从失败证据生成禅道缺陷草稿？", "execution_evidence"),
         ("怎么在用例库发起在线评审并自动复核长期未使用的用例？", "case_reviews"),
     ]
     # New chapters must be discoverable from a user's question, not just their exact title.
@@ -1433,6 +1452,9 @@ def test_guide_current_paths_and_discovery():
     ("怎么核对 AI 效能评估的统计周期？", "ai_efficiency", "北京时间"),
     ("如何上传矩阵评测样本？", "ai_efficiency", "开始评测"),
     ("同一条用例被多个测试计划引用时执行结果相互独立吗？", "test_plans", "多维统计报告"),
+    ("怎么计算实际验证覆盖率？", "execution_center", "证据完整"),
+    ("本地执行器如何暂停接管？", "execution_center", "人工登录"),
+    ("证据中心如何关联已有 Bug？", "execution_evidence", "刷新"),
     ("怎么自动复核长期未使用的用例？", "case_reviews", "确认仍有效"),
 ])
 def test_workflow_help(question, key, label):

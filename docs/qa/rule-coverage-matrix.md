@@ -31,7 +31,7 @@
 | `R-WS-22` 协作结束 | `test_collaboration.py`、`test_collaboration_rules.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-135` | 停止与自动完成均不回滚业务、不再催办 |
 | `R-WS-23` 首页快捷入口与岗位提示 | `test_workbench_roles.py` | `simple-workspace.cjs`、`workspace-assistant.cjs`、`navigation.cjs`、`home-files.cjs` | `KONE-REG-149` | 切换账号核对首页入口和空输入框示例，覆盖多岗位、无岗位、权限受限及技能和附件提示 |
 | `R-WS-24` 继续上次、今日待办和进度 | `test_work_report.py`, `test_home_progress.py`, `test_operation_guide.py` | `next-work.cjs`, `ai-work-report.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-150`, `KONE-REG-214` | 个人与委派进度和待办分开，复核跨日、任务归档和权限变化后旧入口失效 |
-| `R-WS-25` 全部功能与快捷键 | `test_workbench_roles.py`, `test_operation_guide.py` | `simple-workspace.cjs`, `navigation.cjs` | `KONE-REG-151`, `KONE-REG-236` | 核对新旧名称、子项、规划项与换号过滤，检查驾驶舱、效能评估、业务规则、产品问答弹窗和测试快捷操作，复核 macOS 与 Windows 的快捷键及编辑器焦点 |
+| `R-WS-25` 全部功能与快捷键 | `test_workbench_roles.py`, `test_operation_guide.py` | `simple-workspace.cjs`, `navigation.cjs` | `KONE-REG-151`, `KONE-REG-236` | 核对新旧名称、子项、规划项与换号过滤，检查驾驶舱、效能评估、业务规则、产品问答弹窗、测试执行中心及其搜索别名，复核 macOS 与 Windows 的快捷键及编辑器焦点 |
 | `R-WS-26` 上下文与补全 | — | `assist-memory.cjs`、`simple-workspace.cjs` | `KONE-REG-152` | 用真实中文输入法核对组合键、选区和长文本滚动 |
 | `R-WS-27` 本地记忆与隔离 | `test_operation_guide.py` | `assist-memory.cjs`, `navigation.cjs` | `KONE-REG-153`, `KONE-REG-233` | 核对个人设置中的两类记忆、共享浏览器换号、存储禁用与过期清理 |
 | `R-WS-28` 本地需求全景 | `test_story_desk.py`, `test_operation_guide.py` | `story-desk.cjs`, `p0-workbench.cjs` | `KONE-REG-168`, `KONE-REG-169` | 真实需求优先，显式切换流程演示。同号禅道、同名跨团队和访问权变更分别核对 |
@@ -69,6 +69,10 @@
 | `R-CASE-20` 推荐缺失归属 | `test_smart_import.py` | `simple-workspace.cjs`、`smart-import.cjs` | `KONE-REG-159` | 验证跨库、切文件、目录被删除和过期预览的处理 |
 | `R-CASE-21` 简化选择与后续操作 | `test_smart_import.py` | `simple-workspace.cjs` | `KONE-REG-160` | 复核多个导入入口、收起前后实际设置与结果跳转 |
 | `R-CASE-22` 计划预填与主动引用 | `test_plans_and_reviews.py` | `plan-defaults.cjs`、`plans-and-reviews.cjs` | `KONE-REG-161` | 核对已执行计划的范围锁定及批量引用的实际条数 |
+| `R-CASE-23` 执行批次与修订快照 | `test_execution_center.py`、`test_operation_guide.py` | `execution-center.cjs` | `KONE-REG-242` | 切账号及计划，核对风险选取、原修订与计划范围 |
+| `R-CASE-24` 手工记录、转赠实测和模拟隔离 | `test_execution_center.py`、`test_execution_runner.py` | `execution-center.cjs`、`../runner/transfer.test.cjs`、`../runner/cli.test.cjs` | `KONE-REG-243`、`KONE-REG-244`、`KONE-REG-245` | 授权测试站校对登录、提交次数、语言、宽度、业务码、刷新回读与截图遮挡 |
+| `R-CASE-25` 证据、进度、实际验证覆盖与按需同步 | `test_execution_center.py`、`test_operation_guide.py` | `execution-center.cjs` | `KONE-REG-243`、`KONE-REG-245` | 核对确认前后统计和计划并发变更，无权账号不可回查 |
+| `R-CASE-26` 失败证据、禅道缺陷与复测 | `test_execution_center.py`、`test_pilot_defects.py`、`test_operation_guide.py` | `execution-center.cjs` | `KONE-REG-246`、`KONE-REG-247` | 隔离禅道产品核对读写账号、超时查重、跨产品拦截与已修复版本 |
 
 ## 03 · 需求分析、覆盖矩阵与五层精简漏斗（`R-MAT-*`）
 
@@ -182,7 +186,7 @@
 | `R-PLAN-02` 非停车业务场景与流程 | `test_ticketing_matrix.py`, `test_operation_guide.py` | `operation-guide.cjs` | `KONE-REG-186`, `KONE-REG-187` | 首批虚构票务样例，仍需脱敏实际需求和人工标注验证。会员次卡、财务报表尚未接入 |
 | `R-PLAN-03` 跨岗位业务接入 | `test_story_desk.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-168`, `KONE-REG-170`, `KONE-REG-180` | 本地需求与演示分开，手动关联见 R-WS-35，未接入写回禅道和双向同步 |
 | `R-PLAN-04` 离线矩阵评测 | `test_evaluate_matrix.py` | — | [L3 退款样例](eval-set-guide.md) | 固定规则对齐、必测及 P0 遗漏、误复用、空分母、回归退出码。仅验证脚本与合成样例，真实黄金集待标注 |
-| `R-PLAN-05` 自动执行禁用预留 | `test_step_files.py`, `test_core.py` | `p0-workbench.cjs` | `KONE-REG-35` | 确认生产无误开放按钮 |
+| `R-PLAN-05` 自动执行试点边界 | `test_execution_center.py`、`test_guide_updates.py`、`test_step_files.py` | `execution-center.cjs`、`step-files.cjs`、`p0-workbench.cjs`、`plans-and-reviews.cjs` | `KONE-REG-35` | 测试工作台开放执行中心，用例详情及批量操作不直接启动实测 |
 | `R-PLAN-06` 独立服务器迁移基线 | `test_isolation.py` | `lan-reader.cjs` | `KONE-REG-36` | Linux OCR / `.doc` 解析、HTTPS + WSS 反代与全量备份恢复演练 |
 | `R-PLAN-07` 研发评审关联指定 PRD 修订 | `test_delivery_review.py`, `test_delivery_delegate.py`, `test_review_dispatch.py` | `delivery-review.cjs`, `delivery-review-http.cjs` | `KONE-REG-89`, `KONE-REG-95`, `KONE-REG-193` | 核对评审快照和委派范围。仅对开启后关联 PRD 的新双审通过轮次自动委派 |
 

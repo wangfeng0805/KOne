@@ -33,7 +33,7 @@ def test_read_and_search_new_topics_without_inference(client,monkeypatch):
         ("怎么填写多个 PRD 文档？","references"),
         ("如何判断相似用例是否重复？","duplicates"),
         ("小卡悬浮图标怎么移动？","layout"),
-        ("能自动执行用例吗？","ratio"),
+        ("能自动执行用例吗？","execution_center"),
     ]:
         assert guide.search(question,"start")[0]["id"] == key
         reply=client.post("/api/guide/ask",data={"question":question})
