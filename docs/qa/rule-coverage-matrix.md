@@ -83,7 +83,7 @@
 | `R-MAT-07` 五层无损可逆精简漏斗 | `test_point_evaluation.py`, `test_refinement_api.py`, `test_business_scenarios.py`, `test_scenarios_api.py`, `test_business_flows.py`, `test_flows_api.py`, `test_risk_scope.py`, `test_risk_api.py`, `test_change_impact.py`, `test_impact_api.py`, `test_ticketing_matrix.py` | `matrix-refine.cjs`, `matrix-scenarios.cjs`, `matrix-flows.cjs`, `matrix-risk.cjs`, `matrix-impact.cjs` | `KONE-REG-20`, `KONE-REG-186`, `KONE-REG-187` | 按已有步骤聚合，区分场次、金额归属和上下限。并发锁座、退票驳回和时间边界单列，原标准中的票务异常和边界不因外围描述暂缓 |
 | `R-MAT-08` 分批生成与采纳追溯 | `test_jobs.py`, `test_p0.py`, `test_batch_regressions.py` | `p0-workbench.cjs` | `KONE-REG-21` | `jobs.py` 会话内存键清理泄漏已修复 |
 | `R-MAT-09` 禅道 Bug 转回归用例 | `test_bugs.py`, `test_bug_regression.py` | `test_bugs_ui.cjs` | `KONE-REG-22` | 真实线上漏测 Bug 端到端验收样本仍为 0 |
-| `R-MAT-10` 辅助设计来源（模拟） | `test_design_assist.py` | `p0-workbench.cjs` | `KONE-REG-18` | 真实代码仓与知识库接入待定 |
+| `R-MAT-10` 辅助设计来源与权限 | `test_design_assist.py`, `test_operation_guide.py` | `p0-workbench.cjs`, `zentao-input.cjs` | `KONE-REG-18` | 核对代码选项禁用、用例库默认勾选、知识库按需授权、无匹配不补样例及重试时复核原资料权限与版本 |
 | `R-MAT-11` 脱敏占位符与 OCR 地址 | `test_self_review.py`, `test_fact_check.py`, `test_zentao_inline.py` | `self-review.cjs` | `KONE-REG-24` | 真实截图 OCR 域名误识拦截抽检 |
 | `R-MAT-12` 单文件上传上限统一 | `test_upload_parameters.py`, `test_batch_regressions.py` | — | `KONE-REG-33` | 三处限额口径已统一至 `max_upload_mb`（默认 10 MiB） |
 | `R-MAT-13` 需求与所选任务中的 Figma 资料 | `test_figma.py`, `test_core.py`, `test_operation_guide.py` | `zentao-input.cjs`（任务选择） | `KONE-REG-88` | 用授权样稿核对文件目录、节点截图与未选任务隔离 |
@@ -145,7 +145,7 @@
 | `R-EK-28` 预检与现行规则来源 | `test_prd_precheck.py`, `test_prd_precheck_engine.py`, `test_operation_guide.py` | `prd-editor.cjs`, `delivery-review-http.cjs` | `KONE-REG-181`, `KONE-REG-182`, `KONE-REG-183`, `KONE-REG-184` | 核实单篇保存、同篇生效版、角色授权、范围隔离与多产品缺少依据时的提示 |
 | `R-EK-29` 业务规则版本与授权 | `test_business_rules.py`, `test_operation_guide.py` | `business-rules.cjs`, `simple-workspace.cjs` | `KONE-REG-201` | 核对草稿隔离、批准设计、上线凭据、修订与停用历史，切换文档和业务规则入口 |
 | `R-EK-30` 规则适用范围与引用 | `test_business_rules.py`, `test_operation_guide.py` | `business-rules.cjs`, `p0-workbench.cjs` | `KONE-REG-202` | 核对客户优先、范围冲突、批准设计与已上线引用分离、敏感范围禁止回退及响应前撤权。真实问答质量另行抽检 |
-| `R-EK-31` 委派测试点引用已批准设计 | `test_business_rules.py`, `test_operation_guide.py` | `business-rules.cjs` | `KONE-REG-206` | 禅道委派须显式勾选知识库。核对同库、AI 授权、客户覆盖、版本、厂商及撤权重检，禁止替换旧引用、模拟或双审读取和自动入库 |
+| `R-EK-31` 委派测试点引用已批准设计 | `test_business_rules.py`, `test_operation_guide.py` | `business-rules.cjs` | `KONE-REG-206` | 禅道委派须显式勾选知识库。核对同库、AI 授权、客户覆盖、版本、厂商及撤权重检，个人和双审任务均不取独立规则，禁止替换旧引用和自动入库 |
 | `R-EK-32` 标准产品学习 | `test_product_stream.py`, `test_product_citations.py`, `test_operation_guide.py` | `product-flows.cjs`, `zentao-input.cjs` | `KONE-REG-216` | 复核岗位、当前修订公开、双重引用授权、标准产品、项目和对话边界、附件提取及历史回填 |
 | `R-EK-33` 问答处理过程 | `test_product_stream.py`, `test_ai_activity.py` | `product-flows.cjs` | `KONE-REG-217` | 本地模拟慢响应，部署后复核代理不缓冲事件 |
 | `R-EK-34` 本地引用与外部参考 | `test_product_citations.py`, `test_prd_publication.py`, `test_operation_guide.py`, `product-document.test.cjs` | `product-flows.cjs` | `KONE-REG-218` | 本地原件和快照、宽表与多行单元格、定位高亮、原文切换、归档与评审版配图、表格内图、流程图缩放与源码、缺图与外链、禅道原链接及语雀飞书参考、仅问答、撤权和换版。真实源站权限另验 |

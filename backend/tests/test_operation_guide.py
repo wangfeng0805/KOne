@@ -492,10 +492,28 @@ def test_chapter_questions(client):
         ("image_storage", "提示「图片存储暂不可用，图片未保存」该怎么办？", "联系管理员"),
         ("image_storage", "对象存储不可用时，图片会改存数据库吗？", "不会自动改存数据库"),
         ("matrix", "范围审核里的矩阵和已完成任务有什么区别？", "正式用例"),
+        ("assist", "为什么不能勾选「获取公司代码辅助设计」？", "代码库对接中。"),
+        ("assist", "辅助设计会读取公司代码吗？", "不会读取代码仓库"),
+        ("assist", "自己测试时怎么使用公司知识库辅助设计？", "已授权 AI 使用"),
+        ("assist", "勾选公司知识库辅助设计后为什么没有匹配资料？", "已发布"),
+        ("assist", "参考公司用例库有什么用？", "默认勾选"),
+        ("assist", "重试时可以更换辅助设计资料吗？", "不再使用"),
+        ("assist", "没勾选知识库还能查找产品规则吗？", "查找产品规则"),
+        ("business_rules", "自己测试时勾选公司知识库能引用独立的已批准设计吗？", "均不引用"),
+        ("grant", "自己测试时勾选的公司知识库会沿用到委派吗？", "单独勾选"),
     ]:
         entry = next((q for q in guide.BY_ID[key]["questions"] if q["text"] == prompt), None)
         assert entry is not None, f"{key} 章节缺少常见问题「{prompt}」"
         assert expected in " ".join(entry["answer"]), (key, prompt, expected)
+
+
+def test_design_assist_guide():
+    assert {"grant", "doc_access", "business_rules"} <= set(guide.BY_ID["assist"]["related"])
+    assert "assist" in guide.BY_ID["grant"]["related"]
+    for key in ("assist", "grant", "business_rules"):
+        chapter = guide.manual().split(f'<a id="{key}"></a>')[1].split('<a id="')[0]
+        assert "模拟" not in chapter and "内置样例" not in chapter
+    assert guide.direct_match("任务 #4482 的辅助设计用了哪些公司知识库资料？") is None
 
 
 def test_image_storage_guide():
@@ -986,6 +1004,8 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("冒烟测试、标准测试和完整测试有什么区别？", "risk"),
         ("本次暂缓和仅完整测试有什么区别？", "impact"),
         ("辅助设计会读取公司真实代码吗？", "assist"),
+        ("获取公司代码辅助设计为什么点不了？", "assist"),
+        ("自己测试时公司知识库辅助设计会读取哪些资料？", "assist"),
         ("小卡自检为什么保留原稿？", "review"),
         ("提示链接尚未读取怎么办？", "materials"),
         ("怎么向产品数字员工追问？", "product"),
@@ -1103,7 +1123,7 @@ def test_guide_current_paths_and_discovery():
         ("capacity", "账号并发"), ("files", "确认本次分析资料"),
         ("work_counts", "待审核用例"), ("output", "复用历史用例"), ("quality", "预期数值"),
         ("roles", "用户与角色"), ("ai_usage", "反馈与采纳率"), ("rule_search", "专用文档"),
-        ("handoff", "用户需求"), ("yuque", "手动补充"), ("assist", "模拟"), ("impact", "原标准范围"),
+        ("handoff", "用户需求"), ("yuque", "手动补充"), ("assist", "代码库对接中"), ("impact", "原标准范围"),
         ("product", "高级筛选"), ("feedback", "关联分析任务"), ("trace", "仅看异常和提醒"),
         ("retention", "保留设置"), ("diagnose", "漏测"),
         ("rd_product", "我的产品"), ("rd_project", "项目交付"), ("rd_overview", "当前迭代"),
@@ -1262,7 +1282,11 @@ def test_guide_current_paths_and_discovery():
     ("补充资料是必填的吗？", "materials", "读取补充资料"),
     ("如何安装语雀助手？", "yuque", "授权并连接"),
     ("语雀附件如何下载？", "files", "上传附件"),
-    ("公司代码辅助设计是模拟的吗？", "assist", "获取公司代码辅助设计"),
+    ("公司代码辅助设计是模拟的吗？", "assist", "代码库对接中。"),
+    ("为什么获取公司代码辅助设计是灰色的？", "assist", "不能勾选"),
+    ("公司知识库辅助设计用的是真实资料吗？", "assist", "获取公司知识库辅助设计"),
+    ("辅助设计的公司知识库还是内置样例吗？", "assist", "已授权 AI 使用"),
+    ("公司知识库未匹配到相关资料，怎么办？", "assist", "原文权限"),
     ("如何查看需求池进度？", "pool", "查看详情"),
     ("本次需求忽略此范围怎么恢复？", "ignore", "确认本次不测试"),
     ("如何拆分测试点？", "edit", "保存并重新匹配"),

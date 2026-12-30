@@ -138,7 +138,7 @@ def test_parallel_submissions_and_deleted_requests(client, queue):
     with ThreadPoolExecutor(4) as pool:
         ids = list(pool.map(lambda _: submit(client, request_id=key), range(4)))
     assert len(set(ids)) == 1 and len(queue) == 1
-    for changes in ({"url": "4483"}, {"note": "另一项任务"}, {"design_sources": ["code"]}):
+    for changes in ({"url": "4483"}, {"note": "另一项任务"}, {"design_sources": ["knowledge"]}):
         assert client.post(URL, json=dict({"url": "4482", "request_id": key}, **changes)).status_code == 409
     queue.pop()()
     assert submit(client, request_id=key) == ids[0] and not queue

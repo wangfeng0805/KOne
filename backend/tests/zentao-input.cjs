@@ -46,7 +46,7 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
         '/api/platform':{agents:{product:{},kasiqa:{}},spaces:[]},'/api/enterprise/sources':{items:[],options:{}},
         '/api/enterprise/features/tree':{products:[]},'/api/libraries':[{id:1}], '/api/libraries/1/modules':[], '/api/integrations/status':{zentao:true},
         '/api/meta':{case_types:[],stages:[],statuses:{active:'正常'},sources:{}},
-        '/api/cases':{items:[],total:0}, '/api/jobs':reads.length ? [job] : [],
+        '/api/cases':{items:[],total:0}, '/api/jobs':reads.length ? [job] : [], '/api/jobs/story-job':job,
         '/api/platform/work-report':{date:'2026-12-20'}
       };
       return route.fulfill({json:data[p]||{}});
@@ -64,6 +64,10 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
     await dialog.waitFor({state:'hidden'});
     await page.locator('.workspace-nav').getByText('首页',{exact:true}).click();
     const materials = page.locator('.material-review');
+    const options=page.getByRole('group',{name:'辅助设计'});
+    const code=options.getByRole('checkbox',{name:'获取公司代码辅助设计',exact:true});
+    const knowledge=options.getByRole('checkbox',{name:'获取公司知识库辅助设计',exact:true});
+    const refCases=options.getByRole('checkbox',{name:'参考公司用例库'});
     const chat = page.locator('.ai-input textarea'), top = page.locator('.zt-row input');
     const confirm = async (label = '确认执行') => {
       const box = page.locator('.write-confirm:visible');
@@ -78,12 +82,12 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
           await page.locator('.ai-native-home textarea').press('Enter');
           await button('自己测试').click();
         } else {
-          await page.getByRole('checkbox',{name:'获取公司知识库辅助设计'}).check();
-          const refCases=page.getByRole('checkbox',{name:'参考公司用例库'});
+          assert.ok(await code.isDisabled() && !(await code.isChecked()));
+          assert.doesNotMatch(await options.innerText(),/内置样例|模拟/);
+          await options.getByText('代码库对接中。',{exact:true}).waitFor();
+          await knowledge.check();
           assert.ok(await refCases.isChecked());
           if(entry==='top') await refCases.uncheck();
-          assert.match(await page.locator('.design-help').innerText(), /仅使用内置样例/);
-          assert.equal(await page.locator('.design-options').getByText('模拟',{exact:true}).count(),0);
           const field = entry === 'chat' ? chat : top;
           await field.fill(text);
           if (entry === 'chat') await page.locator('.ai-input').getByRole('button',{name:'读取需求',exact:true}).waitFor();
@@ -162,7 +166,65 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
     assert.equal(await materials.locator('textarea').inputValue(),goal);
     assert.equal(reads.length,15);
     assert.equal(chats.length,2);
+
+    // A reopened task can still carry the previous code flag. Never forward it on analysis.
+    await button('新对话').click();
+    job.design_sources=['code','no_database'];
+    job.messages=[{role:'bot',cards:[{type:'zentao_story',job_id:job.id,story:{id:4482,title:'邮件对接'},
+      sources:[],tasks:[],attachment_ids:[13],meta:{},_phase:'done'}]}];
+    const row=page.locator('.job-row').filter({hasText:job.title});
+    await row.click();
+    await materials.waitFor();
+    assert.ok(await code.isDisabled() && !(await code.isChecked()));
+    assert.equal(await refCases.isChecked(),false);
+    assert.equal(await knowledge.isChecked(),false);
+    await knowledge.check();
+    const resumed=page.waitForRequest('**/api/chat/stream');
+    await button('资料准备完成，分析测试范围').click();
+    assert.deepEqual((await resumed).postDataJSON().design_sources,['no_database','knowledge']);
+
+    // Legacy sample data must never be counted as matched knowledge.
+    await button('新对话').click();
+    job.status='decision';
+    job.design_sources=['code','knowledge'];
+    const references=[
+      {source:'code',label:'公司代码',mock:true,title:'旧代码示例'},
+      {source:'knowledge',label:'公司知识库',mock:true,title:'旧知识示例'},
+      {id:'doc:1',source:'knowledge',label:'公司知识库',mock:false,title:'发送规则',summary:'仅发给指定收件人'},
+      {id:'doc:2',source:'knowledge',label:'公司知识库',mock:false,title:'抄送规则 ' + 'a'.repeat(90),summary:'须经确认'}
+    ];
+    job.messages=[{role:'bot',cards:[{type:'decision_card',design_references:references}]}];
+    await row.click();
+    const refs=page.locator('.decision-card .design-references');
+    await refs.locator('summary').click();
+    assert.match(await refs.locator('summary').innerText(),/2 条/);
+    assert.doesNotMatch(await refs.innerText(),/旧代码示例|旧知识示例|模拟/);
+    assert.deepEqual(await refs.locator('li div').allTextContents(),['仅发给指定收件人','须经确认']);
+    assert.ok(await code.isDisabled() && !(await code.isChecked()));
+    assert.ok(await knowledge.isDisabled() && await knowledge.isChecked());
+    await page.setViewportSize({width:390,height:830});
+    assert.ok(await refs.evaluate(e=>e.clientWidth>0 && e.clientWidth<=innerWidth && e.scrollWidth<=e.clientWidth+1),
+      'long knowledge titles must fit on mobile');
+    await page.setViewportSize({width:1440,height:920});
+
+    await button('新对话').click();
+    job.design_sources=['knowledge'];
+    job.messages[0].cards[0].design_references=[];
+    await row.click();
+    const decision=page.locator('.decision-card');
+    await decision.getByText(/公司知识库未匹配到/).waitFor();
+    assert.equal(await refs.count(),0);
+
+    for(const previous of [references.filter(item=>item.mock),undefined]){
+      await button('新对话').click();
+      job.design_sources=[];
+      job.messages[0].cards[0].design_references=previous;
+      await row.click();
+      await decision.waitFor();
+      assert.equal(await refs.count(),0);
+      assert.doesNotMatch(await decision.innerText(),/公司知识库未匹配到/);
+    }
     assert.deepEqual(errors,[]);
-    console.log('PASS: home, chat and Story field → read once → optional tasks → confirm materials, including cancel and retry');
+    console.log('PASS: home, chat and Story field → read once → optional tasks → confirm materials, cancel/retry, saved design sources and knowledge references');
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode=1; });

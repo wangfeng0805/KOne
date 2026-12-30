@@ -27,7 +27,7 @@ from ..services.review_groups import groups
 from ..db import SessionLocal, get_db
 from ..services.ai_safety import check_request
 from ..models import GenerationJob, DraftReceipt, RatingImage, User, TestCase
-from ..services import delivery_review, matrix, matrix_batches, refinement
+from ..services import delivery_review, design_assist, matrix, matrix_batches, refinement
 from ..schemas import ChatRequest
 from ..services import jobs, job_process, object_storage, regression_suggestions, yuque_agent
 from ..services.auth import current_user, require_qa
@@ -103,8 +103,8 @@ def running_process(job_id: str, response: Response, user: User = Depends(requir
 def get_job(job_id: str, user: User = Depends(require_qa)):
     with SessionLocal() as db:
         job = jobs.load(db, user.username, job_id)
-        messages = [dict(m, cards=[matrix.display(db,job,c) if c["type"]=="coverage" else c
-                                    for c in m["cards"]]) for m in job.state["messages"]]
+        messages = [dict(m, cards=[jobs.display_card(db, job, c) for c in m["cards"]])
+                    for m in job.state["messages"]]
         checkpoint = jobs.recovery_card(job)
         if checkpoint:
             if not messages or messages[-1]["role"] != "bot":
@@ -136,7 +136,7 @@ def get_job(job_id: str, user: User = Depends(require_qa)):
                     personal_read=bool(job.state.get("personal_story") and not jobs.card_of(job, "zentao_story")),
                     running_process=job_process.running(job),
                     delegation=public, library_id=job.state.get("library_id"), project=job.state.get("project",""), messages=messages,
-                    design_sources=job.state.get("design_sources", []))
+                    design_sources=design_assist.selections(job.state))
 
 
 class InterruptRequest(BaseModel, extra="forbid"):

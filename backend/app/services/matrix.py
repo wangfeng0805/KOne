@@ -19,7 +19,7 @@ from ..domain.text_rules import (
 )
 from . import job_process
 from ..models import GenerationJob, Library, Profile, TestCase, User
-from . import advice, business_rules, coverage, decision_scope, enterprise, regression_suggestions
+from . import advice, business_rules, coverage, decision_scope, design_assist, enterprise, regression_suggestions
 from .auth import require_qa
 from .point_evaluation import _vendors
 
@@ -49,7 +49,7 @@ def _scope(job):
 
 
 def _designs(db, job):
-    """Only an explicit assignment can authorize approved designs. Design hints are simulated."""
+    """Only an explicit assignment can authorize independent approved designs."""
     state = job.state
     assignment = state.get("delegation") or {}
     library = state.get("library_id")
@@ -252,8 +252,8 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
         state["confirmed"],
         state["message"],
     )
-    # Keep the sample hints separate from user-supplied confirmations and source documents.
-    options = {"design_references": state["design_references"]} if state.get("design_references") else {}
+    references = design_assist.references(db, job, for_model=True)
+    options = {"design_references": references} if references else {}
     if not source_allowed(job, "database"):
         options["database"] = False
     if automatic:

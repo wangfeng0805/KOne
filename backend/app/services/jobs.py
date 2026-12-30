@@ -364,18 +364,20 @@ def chat_cards(db, job, action, message, emit):
         action = dict(action, _database=matrix.source_allowed(job, "database"))
         if state.get("delivery_review"):
             action["_review_only"] = True
-    guidance = design_assist.guidance(state.get("design_references"))
+    references = design_assist.references(db, job, for_model=True)
+    guidance = design_assist.guidance(references)
     if guidance:
         message += "\n\n" + guidance
     cards = []
     try:
-        for event in loop.run_chat(db, job.owner, message, sid, state["library_id"], state["module_id"],
-                                   attachment_ids=state["attachment_ids"], card_action=action):
-            interrupts.checkpoint()
-            if event["type"] == "step":
-                emit(event)
-            elif event["type"] == "card":
-                cards.append(event["card"])
+        with gateway.evidence(r["id"] for r in references):
+            for event in loop.run_chat(db, job.owner, message, sid, state["library_id"], state["module_id"],
+                                       attachment_ids=state["attachment_ids"], card_action=action):
+                interrupts.checkpoint()
+                if event["type"] == "step":
+                    emit(event)
+                elif event["type"] == "card":
+                    cards.append(event["card"])
     except gateway.CloudFailure as failure:
         if not any(c["type"] == "case_drafts" for c in cards):
             raise
@@ -387,12 +389,11 @@ def chat_cards(db, job, action, message, emit):
 
 def decision(db, job, emit, files):
     state = job.state
-    sources = [s for s in state.get("design_sources") or [] if s in ("code", "knowledge")]
-    if sources and "design_references" not in state:
-        emit({"type": "step", "label": "匹配辅助设计资料（模拟）"})
-        state["design_references"] = design_assist.retrieve(sources, job.title, state["message"], files)
-        job_process.mark("匹配辅助设计资料（模拟）", f"已选择 {len(sources)} 类模拟来源。")
-        # Pin the same references for retries, matrix expansion and every generation batch.
+    if "knowledge" in design_assist.selections(state) and "design_passage_ids" not in state:
+        emit({"type": "step", "label": "匹配公司知识库"})
+        ids = design_assist.match(db, job, files)
+        job_process.mark("匹配公司知识库", f"已匹配 {len(ids)} 条辅助设计资料。")
+        state["design_passage_ids"] = ids
         save(job)
         db.commit()
     message = state["message"]
@@ -420,9 +421,21 @@ def decision(db, job, emit, files):
     zentao.clean_document_fields(card["meta"])
     card["attachment_ids"] = state["attachment_ids"]
     card["project"] = state.get("project","")
-    if state.get("design_references"):
-        card["design_references"] = state["design_references"]
+    card.pop("design_references", None)
     return "decision", "请核对归属、版本和测试范围。", [card]
+
+
+def display_card(db, job, card):
+    if card["type"] == "coverage":
+        return matrix.display(db, job, card)
+    if card["type"] != "decision_card":
+        return card
+    # Never replay cached excerpts. Recheck the revision and current access before every response.
+    public = dict(card)
+    public.pop("design_references", None)
+    if "design_passage_ids" in job.state and "knowledge" in design_assist.selections(job.state):
+        public["design_references"] = design_assist.references(db, job)
+    return public
 
 
 class MissingPoints(Exception):
@@ -734,13 +747,13 @@ def execute(db, job, emit):
             else:
                 emit({"type": "step", "label": text})
                 card = cards[0]
-                emit({"type": "card", "card": matrix.display(db, job, card) if status == "coverage" else card})
+                emit({"type": "card", "card": display_card(db, job, card)})
                 continue
         interrupts.seal()
         db.commit()
         emit({"type": "token", "text": text})
         for card in cards:
-            emit({"type":"card","card":matrix.display(db,job,card) if card["type"]=="coverage" else card})
+            emit({"type":"card","card":display_card(db, job, card)})
         break
 
 

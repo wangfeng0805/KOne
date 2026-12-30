@@ -1136,8 +1136,8 @@ const workbenchApp = createApp({
     const referenceCases = computed({
       get:()=>!designSources.value.includes('no_database'),
       set:enabled=>{
-        const samples=designSources.value.filter(s=>s!=='no_database');
-        designSources.value=enabled?samples:[...samples,'no_database'];
+        const sources=designSources.value.filter(s=>s!=='no_database');
+        designSources.value=enabled?sources:[...sources,'no_database'];
       }
     });
     const designLocked = computed(() => !!jobId.value && activeJob.value?.status !== 'tasks');
@@ -1616,7 +1616,7 @@ const workbenchApp = createApp({
         jobId.value = job.id;
         assignment.value = job.delegation ? {...job.delegation,libraryId:job.library_id} : null;
         taskProject.value = job.project || '';
-        designSources.value = [...(job.design_sources || [])];
+        designSources.value = (job.design_sources || []).filter(s => s === 'knowledge' || s === 'no_database');
         canRetry.value = !!job.retryable;
         owner.state.personalRead = !!job.personal_read;
         const entry = jobs.value.find(j => j.id === job.id);
@@ -3316,6 +3316,11 @@ const workbenchApp = createApp({
     function hydrateCard(rawCard) {
       const c = reactive(rawCard);
       if (c.type === 'decision_card') {
+        // An explicit empty list means a search found no matches. Old samples are not a search.
+        if (c.design_references?.length) {
+          const matches = c.design_references.filter(item => item.source === 'knowledge' && item.mock === false);
+          c.design_references = matches.length ? matches : null;
+        }
         c._submitted = !!c._submitted;
         c._note ??= '';
         c.hierarchy = c.hierarchy || { product: '', module_name: '', menu_l1: '', menu_l2: '' };

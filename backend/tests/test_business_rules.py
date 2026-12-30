@@ -309,7 +309,7 @@ def test_matrix_only_reads_authorized_qa_design(team, engine, monkeypatch):
         monkeypatch.setattr(business_rules, "resolve", forbidden)
         manual = qa_task()
         manual.state.pop("delegation")
-        manual.state["design_sources"] = ["knowledge"]  # simulated design hints
+        manual.state["design_sources"] = ["knowledge"]  # Personal hints do not grant access to approved designs.
         denied = qa_task()
         denied.state["delegation"]["sources"] = ["database"]
         internal = qa_task()

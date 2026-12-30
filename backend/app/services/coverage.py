@@ -93,6 +93,7 @@ def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on
         payload["design_guidance"] = design_assist.guidance(design_references)
     try:
         response = gateway.complete(client, "kasiqa.coverage",
+            citations=[r["id"] for r in design_references or []],
             model=settings.CHAT_MODEL, temperature=0, max_tokens=4600,
             response_format={"type": "json_object"},
             messages=[{"role": "system", "content": instruction},

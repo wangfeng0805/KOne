@@ -864,11 +864,12 @@
           <div v-else class="design-options" role="group" aria-label="辅助设计">
             <strong>辅助设计</strong>
             <label title="按当前用例库和项目匹配历史用例，供审核复用或补充"><input type="checkbox" v-model="referenceCases" :disabled="busy || designLocked">参考公司用例库</label>
-            <label><input type="checkbox" v-model="designSources" value="code" :disabled="busy || designLocked">获取公司代码辅助设计</label>
-            <label><input type="checkbox" v-model="designSources" value="knowledge" :disabled="busy || designLocked">获取公司知识库辅助设计</label>
-            <span v-if="!designLocked || designSources.some(s=>s!=='no_database')" class="design-help">
-              代码和知识库仅使用内置样例。{{ designLocked ? '新对话可重选。' : '' }}
+            <span class="design-code">
+              <label><input type="checkbox" value="code" disabled aria-describedby="design-code-status">获取公司代码辅助设计</label>
+              <span class="design-help" id="design-code-status">代码库对接中。</span>
             </span>
+            <label title="从公司知识库匹配你有权查看且已授权 AI 使用的文档"><input type="checkbox" v-model="designSources" value="knowledge" :disabled="busy || designLocked">获取公司知识库辅助设计</label>
+            <span v-if="designLocked" class="design-help">新对话可重选。</span>
           </div>
           <div class="task-project">
             <bug-intake ref="bugIntake" :api="api" :library-id="libraryId" :project="taskProject || ''"
@@ -913,15 +914,16 @@
                   已读取 {{card.verification.images}} 张正文图片。主机名、网址和 IP 地址容易识别错，请对照原图核实后再确认。
                 </div>
                 <details v-if="card.design_references?.length" class="design-references">
-                  <summary>辅助设计 · 已匹配 {{ card.design_references.length }} 条模拟参考</summary>
+                  <summary>辅助设计 · 已匹配 {{ card.design_references.length }} 条参考</summary>
                   <ul>
-                    <li v-for="item in card.design_references" :key="item.source">
+                    <li v-for="item in card.design_references" :key="item.id">
                       <b>{{ item.label }} · {{ item.title }}</b>
-                      <div>{{ item.summary }}</div>
+                      <div v-if="item.summary">{{ item.summary }}</div>
                     </li>
                   </ul>
-                  <small>这些提示来自模拟资料，业务规则与预期结果需以需求原文和你的确认为准。</small>
+                  <small>请对照需求原文核实业务规则与预期结果。</small>
                 </details>
+                <p v-else-if="card.design_references?.length === 0" class="muted">公司知识库未匹配到相关资料。</p>
 
                 <!-- 候选路径快捷点选 -->
                 <div v-if="card.candidate_paths && card.candidate_paths.length && !card._submitted" class="cand-row">
