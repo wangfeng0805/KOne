@@ -27,6 +27,7 @@ class ExecutionBatch(Base):
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
     library_id: Mapped[int] = mapped_column(index=True)
     plan_id: Mapped[int | None]
+    execution_key: Mapped[str] = mapped_column(String(32), default="", server_default="")
     name: Mapped[str] = mapped_column(String(256))
     version: Mapped[str] = mapped_column(String(64))
     environment: Mapped[str] = mapped_column(String(96))
@@ -259,6 +260,11 @@ def _baseline(plan, case, pc, scope, version):
 
 def from_plan(db, user, plan_id, name, version, environment, case_ids, parent=None):
     plan = plans._load_plan(db, plan_id, lock=True)
+    if parent:
+        source = db.get(ExecutionBatch, parent.batch_id)
+        if (source.execution_key != plan.execution_key or source.library_id != plan.library_id
+                or source.customer != plan.customer or source.project != plan.project):
+            raise HTTPException(409, "原计划已移除或适用范围已变化，请从当前计划新建批次")
     if plan.status != "active":
         raise HTTPException(409, "请从进行中的测试计划创建批次")
     if len(set(case_ids)) != len(case_ids):
@@ -271,14 +277,15 @@ def from_plan(db, user, plan_id, name, version, environment, case_ids, parent=No
         raise HTTPException(409, "有用例已移除、废弃或不在本计划中")
     scope = SimpleNamespace()
     plans._set_context(scope, plan.customer, plan.project, environment)
-    batch = ExecutionBatch(owner_id=user.id, library_id=plan.library_id, plan_id=plan.id,
+    batch = ExecutionBatch(owner_id=user.id, library_id=plan.library_id, plan_id=plan.id, execution_key=plan.execution_key,
                            name=name, version=version, **plans._context(scope))
     db.add(batch)
     db.flush()
     for pc, case in rows:
         key = parent.baseline["expectation"] if parent else None
         snapshot = plans._snapshot(scope, case, key)
-        if parent and (parent.baseline["pc_id"] != pc.id or snapshot["steps"] != parent.steps):
+        if parent and (parent.baseline["pc_id"] != pc.id or parent.baseline["added"] != pc.added_at.isoformat()
+                       or parent.case_revision != case.revision or snapshot["steps"] != parent.steps):
             raise HTTPException(409, "原计划用例或步骤已变化，请重新创建批次")
         path = case.product + case.module_name + case.menu_l1 + case.menu_l2 + case.title
         pilot = ("会员卡" in path and "次卡" in path and "转赠" in path and "赠" in case.title
@@ -326,7 +333,7 @@ def confirm(db: Session, user, run, sync):
     plan = plans._load_plan(db, batch.plan_id, lock=True)
     pc = db.get(TestPlanCase, run.baseline["pc_id"], with_for_update=True)
     case = db.get(TestCase, run.case_id, with_for_update=True)
-    if (plan.status != "active" or not pc or pc.plan_id != plan.id or pc.case_id != run.case_id or
+    if (plan.execution_key != batch.execution_key or plan.status != "active" or not pc or pc.plan_id != plan.id or pc.case_id != run.case_id or
             not case or case.status in ("deleted", "deprecated") or case.library_id != batch.library_id or
             _baseline(plan, case, pc, plan, run.version) != run.baseline or
             plans._snapshot(plan, case, run.baseline["expectation"])["steps"] != run.steps):

@@ -1,5 +1,6 @@
 """测试计划与独立执行记录、用例在线评审、用例活性复核数据模型。"""
 from datetime import datetime
+from uuid import uuid4
 
 from sqlalchemy import DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
@@ -48,6 +49,9 @@ class TestPlan(Base):
     """测试计划：支持同一用例被多个测试计划引用，各计划执行结果完全独立。"""
     __test__ = False
     __tablename__ = "test_plans"
+    # SQLite can reuse a deleted plan's integer ID. A new plan must never
+    # inherit the previous one's retained evidence, even in the same second.
+    execution_key: Mapped[str] = mapped_column(String(32), default=lambda: uuid4().hex, server_default="")
     id: Mapped[int] = mapped_column(primary_key=True)
     library_id: Mapped[int] = mapped_column(ForeignKey("libraries.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(256))
@@ -87,7 +91,7 @@ class TestPlanCase(Base):
     executed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     execution_count: Mapped[int] = mapped_column(Integer, default=0)
     added_by: Mapped[str] = mapped_column(String(64), default="")
-    added_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    added_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, server_default=func.now())
 
 
 class TestExecutionLog(Base):

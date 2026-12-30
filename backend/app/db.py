@@ -184,6 +184,11 @@ def ensure_schema() -> None:
         if "uq_work_event_job_kind" not in {i["name"] for i in insp.get_indexes("ai_work_events")}:
             alters.append("CREATE UNIQUE INDEX IF NOT EXISTS uq_work_event_job_kind "
                           "ON ai_work_events (actor, job_id, kind)")
+    # Legacy batches and plans share an empty key. Newly created plans get
+    # a distinct generation key even when the database recycles the numeric ID.
+    for table in ("test_plans", "execution_batches"):
+        if table in tables and "execution_key" not in {col["name"] for col in insp.get_columns(table)}:
+            alters.append(f"ALTER TABLE {table} ADD COLUMN execution_key VARCHAR(32) NOT NULL DEFAULT ''")
     if "test_plans" in tables:
         cols = {c["name"] for c in insp.get_columns("test_plans")}
         for col in ("customer", "environment"):
