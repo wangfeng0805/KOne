@@ -77,6 +77,10 @@ class Settings(BaseSettings):
     ZENTAO_BASE_URL: str = ""      # 如 https://lengliwh.chandao.net/ ；粘贴完整需求地址时可自动识别
     ZENTAO_ACCOUNT: str = Field(default="", repr=False)
     ZENTAO_PASSWORD: str = Field(default="", repr=False)
+    # 执行中心按 KOne 产品名匹配禅道产品 ID，写入账号与原只读账号隔离。
+    ZENTAO_BUG_PRODUCTS: dict[str, int] = Field(default_factory=dict)
+    ZENTAO_BUG_ACCOUNT: str = Field(default="", repr=False)
+    ZENTAO_BUG_PASSWORD: str = Field(default="", repr=False)
     # 语雀：个人/团队 Token（设置 → Token，勾选读取权限）；不填时可使用已登录的本机工作台与 Chrome 扩展
     YUQUE_TOKEN: str = Field(default="", repr=False)
     # 飞书：自建应用 App ID / Secret（需开通云文档读取权限，并把应用添加为文档协作者）

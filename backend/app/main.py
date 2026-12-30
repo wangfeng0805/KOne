@@ -13,6 +13,8 @@ from starlette.requests import HTTPConnection
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from .api import execution, execution_runner
+from .services import pilot_defects
 from .api import archive, case_reviews, deletions, features, platform, enterprise, bugs, operations, knowledge, auth, cases, catalog, chat, test_plans, zentao
 from .api import story_impact, collaboration, workspace_assistant, home_documents, home_shelf, delivery, delivery_delegate, export_templates, delegation, support, guide, traces, runtime_logs, memory
 from .ai_platform import activity, dispatch, model_settings, tracing, gateway
@@ -108,6 +110,9 @@ app.include_router(reading.router)
 app.include_router(insights.router)
 app.include_router(ai_safety.router)
 app.include_router(business_rules.router)
+app.include_router(execution.router)
+app.include_router(execution_runner.router)
+app.include_router(pilot_defects.router)
 for r in (deletions.router, platform.router, enterprise.router, archive.router, features.router, test_plans.router, case_reviews.router, bugs.router, operations.router, auth.router, catalog.router, knowledge.router, cases.router, chat.router, zentao.router):
     app.include_router(r)
 app.include_router(export_templates.router)

@@ -21,7 +21,7 @@ from ..models.core import PendingImageDelete
 
 log = logging.getLogger(__name__)
 _KINDS = {FeaturePrdImage: 'prd', RatingImage: 'rating', SupportImage: 'support'}
-_KEY = re.compile(r'kone/v1/(prd|rating|support|attachment|archive|asset)/[0-9a-f]{32}-([0-9a-f]{64})')
+_KEY = re.compile(r'kone/v1/(prd|rating|support|attachment|archive|asset|execution)/[0-9a-f]{32}-([0-9a-f]{64})')
 _MAX = 32 * 1024**2  # The largest permitted diagram upload.
 MAX_FILE = 128 * 1024**2
 _STATE = 'kone.image.transactions'
