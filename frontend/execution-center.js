@@ -1,7 +1,8 @@
 // A paired browser stays on the tester's computer. Only the opaque pairing code
 // is shown here, and only until the first claim or a change of execution.
 window.ExecutionCenter = {
-  components: {ExecutionDefect:window.ExecutionDefect, ExecutionReports:window.ExecutionReports},
+  components: {ExecutionDefect:window.ExecutionDefect, ExecutionReports:window.ExecutionReports,
+    ExecutionAssets:window.ExecutionAssets},
   props: { api: Function, libraryId: Number, initialRun: Object },
   emits: ['plans'],
   setup(props) {
@@ -106,6 +107,9 @@ window.ExecutionCenter = {
       filter.value = ''
       assign(data)
       await refresh(1, data.id)
+    }
+    function reuse(data) {
+      return act('复用', () => created(data, 'runs'))
     }
     function demo(fail) {
       return act(fail ? '异常演练' : '演练', async () => {
@@ -231,7 +235,7 @@ window.ExecutionCenter = {
     onBeforeUnmount(() => { alive = false; clearInterval(timer); close() })
     return {modes,states,results,fmt,page,total,batches,batch,tab,busy,error,filter,creating,plans,scope,form,
       run,choice,code,drawer,manual,sync,note,fix,images,imgList,metrics,rows,origin,act,active,close,select,
-      refresh,demo,loadPlan,start,allowed,choosePage,create,inspect,reload,change,retest,upload,switchTab,trace,reject}
+      refresh,demo,loadPlan,start,allowed,choosePage,create,inspect,reload,change,retest,upload,switchTab,trace,reject,reuse}
   },
   template: `
 <el-main class="ec-main">
@@ -252,7 +256,7 @@ window.ExecutionCenter = {
     </div>
     <nav class="ec-line ec-tabs">
       <div class="ec-actions">
-        <button v-for="(label,k) in {runs:'执行批次',proof:'证据中心',board:'测试看板',reports:'测试报告'}" :key="k" type="button" :class="{on:tab===k}"
+        <button v-for="(label,k) in {runs:'执行批次',proof:'证据中心',board:'测试看板',reports:'测试报告',assets:'测试资产'}" :key="k" type="button" :class="{on:tab===k}"
           :aria-pressed="tab===k" :disabled="!!busy" @click="switchTab(k)">{{label}}</button>
       </div>
       <el-button v-if="tab==='runs'||tab==='proof'" link type="primary" :loading="busy==='刷新'" @click="act('刷新',()=>refresh())">刷新</el-button>
@@ -260,6 +264,7 @@ window.ExecutionCenter = {
     <div v-if="error && !creating && !drawer" class="ec-error" role="alert">{{error}}</div>
     <execution-reports v-if="tab==='board'||tab==='reports'" :api="api" :library-id="libraryId"
        :mode="tab" :batch-id="batch?.id" @mode="tab=$event" @trace="trace"/>
+    <execution-assets v-else-if="tab==='assets'" :api="api" :library-id="libraryId" @created="reuse" @trace="trace"/>
     <div v-else-if="!batch" class="ec-empty">
       <h3>{{busy ? '正在加载…' : '暂无执行批次'}}</h3>
       <p>可以从进行中的测试计划挑选用例，或先演练一次次卡转赠。</p>
@@ -460,6 +465,7 @@ window.ExecutionCenter = {
           <el-button type="primary" plain :disabled="!!busy||!fix.trim()" @click="retest(fix.trim())">复测原用例</el-button>
         </div>
       </template>
+      <execution-assets :api="api" :library-id="libraryId" :key="run.id" :run="run" @created="reuse" @trace="trace"/>
       <details class="ec-steps">
         <summary>执行记录 · {{run.timeline.length}} 条</summary>
         <p v-for="(e,i) in run.timeline" :key="i">{{fmt(e.at)}} · {{e.actor}} · {{e.message}}</p>
