@@ -29,7 +29,7 @@
 | `R-WS-20` 任务执行 | `test_collaboration.py`、`test_collaboration_rules.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-130`、`KONE-REG-131` | 真实业务页回读，核对越权、旧版本和重复提交 |
 | `R-WS-21` 站内消息和催办 | `test_collaboration.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-132`、`KONE-REG-133`、`KONE-REG-134` | 团队动态摘要与个人消息权限，同项目跨协作手动和定时催办去重、跨日和重启 |
 | `R-WS-22` 协作结束 | `test_collaboration.py`、`test_collaboration_rules.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-135` | 停止与自动完成均不回滚业务、不再催办 |
-| `R-WS-23` 按权限显示快捷入口 | `test_workbench_roles.py` | `simple-workspace.cjs` | `KONE-REG-149` | 用不同岗位核对首页入口与菜单权限一致 |
+| `R-WS-23` 首页快捷入口与岗位提示 | `test_workbench_roles.py` | `simple-workspace.cjs`、`workspace-assistant.cjs`、`navigation.cjs`、`home-files.cjs` | `KONE-REG-149` | 切换账号核对首页入口和空输入框示例，覆盖多岗位、无岗位、权限受限及技能和附件提示 |
 | `R-WS-24` 继续上次、今日待办和进度 | `test_work_report.py`, `test_home_progress.py`, `test_operation_guide.py` | `next-work.cjs`, `ai-work-report.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-150`, `KONE-REG-214` | 个人与委派进度和待办分开，复核跨日、任务归档和权限变化后旧入口失效 |
 | `R-WS-25` 全部功能与快捷键 | `test_workbench_roles.py`, `test_operation_guide.py` | `simple-workspace.cjs`, `navigation.cjs` | `KONE-REG-151`, `KONE-REG-236` | 核对新旧名称、子项、规划项与换号过滤，检查驾驶舱、效能评估、业务规则、产品问答弹窗和测试快捷操作，复核 macOS 与 Windows 的快捷键及编辑器焦点 |
 | `R-WS-26` 上下文与补全 | — | `assist-memory.cjs`、`simple-workspace.cjs` | `KONE-REG-152` | 用真实中文输入法核对组合键、选区和长文本滚动 |

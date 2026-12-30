@@ -5,6 +5,26 @@ window.WorkspaceAssistant = (() => {
     tickets:'today', iterations:'today', versions:'readiness', prd:'prd', review:'review'};
   const names = {bugs:'缺陷', stories:'研发需求', requests:'用户需求', tasks:'任务',
     tickets:'工单', iterations:'迭代', versions:'版本', prd:'PRD', review:'评审单'};
+  const examplesByJob = {
+    QA:['test','review','bugs'], PM:['prd','product','progress'], DEV:['bugs','today','progress'],
+    PROJECT_MANAGER:['progress','release','today'], DEVOPS:['release','readiness','bugs'],
+    BA:['product','panorama','progress'], ARCHITECT:['readiness','progress','bugs'],
+    OPERATOR:['today','release','progress'], SUPPORT:['bugs','progress','today']
+  };
+  function homePlaceholder(jobs, actions) {
+    const labels = new Map(actions.map(a=>[a.intent,a.label]));
+    const groups = (jobs || []).map(job=>examplesByJob[job]).filter(Array.isArray);
+    // 先取各岗位首选，再补充其他示例。岗位只决定排序，可用操作以服务端为准。
+    const examples = new Set();
+    for (let i=0; i<3; i++) {
+      for (const group of groups) {
+        const intent = group[i];
+        if (labels.get(intent)) examples.add(intent==='test'?'生成测试用例':labels.get(intent));
+      }
+    }
+    const prefix = [...examples].slice(0,3).join('、');
+    return (prefix ? prefix+'，或' : '')+'描述你想完成的工作…';
+  }
   function scopeFor(item) {
     const {kind,id,project_id} = item || {};
     if (!id && (kind==='review' || kind==='prd')) return {intent:byKind[kind]};
@@ -16,6 +36,7 @@ window.WorkspaceAssistant = (() => {
     let generation = 0;
     const s = reactive({visible:false, collapsed:false, input:'', context:{}, focus:'', navigating:false});
     const actions = computed(()=>user.value?.workspace_actions || []);
+    const placeholder = computed(()=>homePlaceholder(user.value?.jobs, actions.value));
     const shortcuts = computed(()=>actions.value.filter(a=>!['product','test','collaboration','panorama'].includes(a.intent)));
     const hint = computed(()=>{
       const last = home.turns.at(-1)?.result;
@@ -141,7 +162,7 @@ window.WorkspaceAssistant = (() => {
         if(generation===seq) home.busy=false;
       }
     }
-    return reactive({s,home,actions,shortcuts,hint,collab,story,ask,open,reset,changeScope,goHome,
+    return reactive({s,home,actions,shortcuts,placeholder,hint,collab,story,ask,open,reset,changeScope,goHome,
       clearScope(){s.context={};s.focus='';home.error='';},
       clear(){reset();home.turns=[];home.conversation='';home.input='';home.error='';goHome();},
       get busy(){return home.busy || s.navigating;}});

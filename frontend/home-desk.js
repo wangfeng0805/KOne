@@ -295,7 +295,7 @@ window.HomeDesk = (() => {
         <el-input v-model="h.input" ref="box"
           v-ghost="{channel:'home',hint:desk.hint,context:desk.s.focus||h.turns.length||h.conversation,disabled:!!doc||!!active||busy||!!h.error}" @keydown.enter="$enter($event,submit)" enterkeyhint="send" @input="h.error=''"
            type="textarea" :autosize="{minRows:2,maxRows:8}" :disabled="busy"
-           :placeholder="doc?'继续追问这份文档，或选择上面的选项…':active?'可补充分析要求，也可以直接上传文件':'查需求进度、发版风险、我的 Bug，或描述你想完成的工作…'"/>
+           :placeholder="doc?'继续追问这份文档，或选择上面的选项…':active?'可补充分析要求，也可以直接上传文件':desk.placeholder"/>
         <div v-if="doc" class="hc-model"><label><input type="checkbox" v-model="consent" :disabled="busy">用模型深入分析</label>
           <span>{{consent?'本次追问会提交文档节选和确认项，按平台模式可能使用云端模型。':'默认在本机分析，历史只保留摘要。'}}</span>
         </div>

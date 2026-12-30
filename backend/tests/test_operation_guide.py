@@ -113,6 +113,8 @@ def test_navigation_paths_in_manual(client):
     manual = client.get("/api/guide/manual.md").text
     for key, paths in {
         "navigation": ("首页", "首页概览", "返回首页", "传统风格", "AI Native 风格", "退出登录"),
+        "routing": ("最多三项", "生成测试用例", "组织用例评审", "我的 Bug", "写 PRD", "查产品规则",
+                    "查研发进度", "研发人员", "多个岗位", "通用提示", "文档技能"),
         "simple_workspace": ("个人设置 → 本地记忆", "个人设置 → 我的记忆", "Ctrl+K", "⌘K", "业务规则",
                              "新建测试计划", "多维统计报告", "长期未使用自动复核", "上传文档（含 Figma）"),
         "rd_cockpit": ("需求中心 → 决策与度量 → 研发决策驾驶舱", "需求池权限"),
@@ -141,6 +143,7 @@ def test_navigation_paths_in_manual(client):
                      "平台管理 → 组织与权限", "平台管理 → AI 安全治理", "平台管理 → Agent 管理", "平台管理 → AI 使用分析", "AI 使用分析 →"):
         assert obsolete not in manual
     assert {"admin", "simple_workspace", "feedback", "product", "desk_assistant", "home_files"} <= set(guide.BY_ID["navigation"]["related"])
+    assert {"simple_workspace", "home_files", "home_shortcuts", "roles"} <= set(guide.BY_ID["routing"]["related"])
     assert {"roles", "ai_security", "modes", "ai_usage", "ai_efficiency", "trace", "limits", "feedback", "undo", "runtime"} <= set(guide.BY_ID["admin"]["related"])
 
 
@@ -173,6 +176,7 @@ def test_chapter_questions(client):
         ("simple_workspace", "为什么要先选择产品或项目？", "详情"),
         ("simple_workspace", "怎么按旧名称找功能？", "AI 使用分析"),
         ("simple_workspace", "本地记忆和我的记忆有什么区别？", "长期记忆"),
+        ("simple_workspace", "首页输入框的岗位示例能用 Tab 补齐吗？", "不能用 Tab 补齐"),
         ("admin", "为什么我的平台管理菜单比管理员少？", "测试权限"),
         ("admin", "在哪里查看 Agent 列表？", "AI 服务"),
         ("admin", "成员与权限里有哪些功能？", "安全事件"),
@@ -203,6 +207,8 @@ def test_chapter_questions(client):
         ("job_process", "为什么后台任务还在排队，追问却已结束？", "各自显示进度"),
         ("roles", "从首页写 PRD 和组织用例评审分别需要什么权限？", "平台「测试」角色"),
         ("routing", "首页只输入编号为什么还要选择？", "查研发进度"),
+        ("routing", "为什么测试和产品看到的首页输入框提示不一样？", "查产品规则"),
+        ("routing", "有多个岗位或没分配岗位时，首页输入框提示什么？", "通用提示"),
         ("routing", "首页如何区分查研发进度和查需求全景？", "查看禅道需求"),
         ("routing", "首页提交测试问题前要先添加助手吗？", "空白助手"),
         ("tabs", "小卡还在回复，能从首页再提一个测试问题吗？", "新建独立助手"),
@@ -642,6 +648,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("如何修改文档密级？", "knowledge_access"),
         ("如何查看常见问题？", "guide"),
         ("怎么切换到 AI Native 风格？", "navigation"),
+        ("首页输入框会按岗位显示提示吗？", "routing"),
         ("个人设置在哪？", "navigation"),
         ("我的工作台在哪里？", "navigation"),
         ("怎么打开全部功能？", "simple_workspace"),
@@ -1126,6 +1133,7 @@ def test_guide_current_paths_and_discovery():
 
 @pytest.mark.parametrize("question, key, label", [
     ("首页在哪里？", "navigation", "返回首页"),
+    ("首页对话框的提示为什么随角色变化？", "routing", "业务岗位"),
     ("怎么切换风格？", "navigation", "个人设置"),
     ("如何返回工作台？", "navigation", "返回首页"),
     ("传统工作台哪些功能是演示？", "story_desk", "查看流程演示"),

@@ -181,6 +181,8 @@ const {once}=require('node:events');
     await personal('退出登录');
     const pm=await login('nav_pm');
     await home.waitFor();
+    const prompt=home.locator('.hc-composer textarea');
+    assert.match(await prompt.getAttribute('placeholder'),/^写 PRD、/);
     const member=await audit(pm.user);
     for(const label of ['用户与角色','新建用户','系统参数配置','意见管理','操作日志','导入用例','写用例','测试用例库','模型配置'])
       assert.ok(!member.includes(label),'unexpected '+label);
@@ -193,6 +195,8 @@ const {once}=require('node:events');
       await personal('退出登录');
       const current=await login(username);
       await home.waitFor();
+      assert.match(await prompt.getAttribute('placeholder'),job==='QA' ? /^生成测试用例、/ : /^我的 Bug、/);
+      assert.equal(await prompt.inputValue(),'');
       const labels=await audit(current.user);
       const qa=job==='QA';
       for(const title of ['上传文件','常用提问','技能','历史对话','操作日志','新建测试计划','长期未使用自动复核','多维统计报告','业务规则','上传文档（含 Figma）'])
