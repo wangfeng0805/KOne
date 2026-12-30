@@ -12,6 +12,8 @@
 
 ## 隔离测试安全运行命令
 
+独立演示站回归覆盖 `R-GOV-19` 和 `KONE-REG-241`。在仓库根目录执行 `KASIQA_TEST_MODE=1 .venv/bin/python -B -m pytest -q backend/tests/test_demo*.py`，再用 `node backend/tests/demo-workspace.cjs` 验证两个独立会话。浏览器测试会启动仅本机可访问的随机端口，核对五个角色、三个首页入口、管理员取消和确认清理、重新启动及前一场口令失效。每个会话均使用新建临时目录。
+
 > 严禁在设置业务 `DATABASE_URL` 的环境下运行自动化测试（`config.py` 与 `db.py` 已内置硬拦截）。
 
 ```bash

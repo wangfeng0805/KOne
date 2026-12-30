@@ -173,6 +173,7 @@
 | `R-GOV-16` 对话与工具授权 | `test_ai_safety.py`, `test_core.py`, `test_delegated_sources.py` | `workspace-assistant.cjs`, `job-process.cjs` | `KONE-REG-224`, `KONE-REG-225`, `KONE-REG-226` | 使用脱敏业务语料复核误拦及漏检 |
 | `R-GOV-17` 模型传输和脱敏 | `test_gateway_safety.py`, `test_operation_guide.py`, `test_execution_trace.py` | `operation-guide.cjs`, `p0-workbench.cjs` | `KONE-REG-227`, `KONE-REG-228` | 模拟模型及切换授权，部署前另用虚构资料核对实际出口 |
 | `R-GOV-18` 安全事件 | `test_ai_safety.py`, `test_transfer_permissions.py`, `test_knowledge_acl.py` | `ai-security.cjs` | `KONE-REG-229`, `KONE-REG-234` | 事件含固定原因，不含对话原文。核对筛选、分页及配置入口 |
+| `R-GOV-19` 独立演示站和整场清理 | `test_demo_server.py`, `test_demo_delivery.py`, `test_demo_product.py`, `test_demo_testing.py` | `demo-workspace.cjs` | `KONE-REG-241` | 核对五种账号、首页查询与驾驶舱，验证普通成员、未确认或过期批次无法清理，确认后只清除本场 |
 
 ## 07 · 预留边界与部署验收（`R-PLAN-*`）
 

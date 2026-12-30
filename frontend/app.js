@@ -1119,7 +1119,7 @@ const workbenchApp = createApp({
       await nextTick();
       return deliveryRef.value?.openEntry(label);
     }
-    const {reader, header:readerHeader} = useYuqueReader(computed(()=>canQA.value ? user.value : null), token);
+    const {reader, header:readerHeader} = useYuqueReader(computed(()=>canQA.value && !window.KOneDemo ? user.value : null), token);
     const loginForm = reactive({ username: '', password: '' });
     const loggingIn = ref(false);
     const meta = ref({ case_types: [], stages: [], statuses: {}, sources: {} });
@@ -3854,6 +3854,7 @@ const workbenchApp = createApp({
     });
 
     return {
+      demo: window.KOneDemo,
       simple, planScope, caseScope, knowledgeDirectory, showCases, viewDirectory, onArchiveScopeChange, widenKnowledge, desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
       employees, employeeId, employee, employeeLocked, liveTasks, openAssistant, switchEmployee, addEmployee, renameEmployee, deleteEmployee,
       mainNav,canPool,clientExcel,personalItems,platformTab,rolePage,activityRef,templatesRef,homeActionsRef,enterpriseRef,prdListRef,

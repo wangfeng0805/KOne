@@ -2,7 +2,7 @@
 from sqlalchemy.orm import Session
 
 from app.models import EnterpriseSource
-from app.services import enterprise
+from app.services import delivery_patrol, enterprise
 from test_delivery_bugs import engine, project
 from test_delivery_review import materials, ref
 from test_prd_publication import another, approve, edit, no_embeddings, submit
@@ -12,7 +12,7 @@ def compare(get, revision_id=1, **kwargs):
     return get('review-diff', library_id=1, feature_id=1, revision_id=revision_id, **kwargs)
 
 
-def test_compare_selection_and_frozen_round(engine, project, materials):
+def test_compare_selection_and_frozen_round(engine, project, materials, monkeypatch):
     _, post, snapshot = project
     story, get, client, auth = materials
     assert not compare(get)['available']
@@ -23,6 +23,10 @@ def test_compare_selection_and_frozen_round(engine, project, materials):
     next_story = another(post)
     submit(post, next_story, chosen)
     latest = edit(engine, '草稿不应展示')
+    # Both workspace reads compute a fresh patrol.checked_at. Compare the full
+    # workspace at one instant, even if the two requests cross a second boundary.
+    checked_at = delivery_patrol.now()
+    monkeypatch.setattr(delivery_patrol, 'now', lambda: checked_at)
     before = snapshot()
     result = compare(get, chosen['revision_id'])
     assert result['available'] and not result['same']

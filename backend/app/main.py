@@ -191,6 +191,9 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 @app.get("/")
 def home():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
+    if instance := getattr(app.state, "demo_id", None):
+        html = html.replace('<!-- demo-tools -->',
+                            f'<script src="/static/demo.js" data-instance="{instance}"></script>')
     for name in ("ai-security.js", "ai-security.css", "ai-activity.js", "ai-activity.css", "job-process.js", "job-process.css", "business-rules.css", "business-rules.js", "insights.css", "insights.js", "workspace-assistant.js", "assist-memory.js", "assist-memory.css", "next-work.css", "simple-workspace.js", "simple-workspace.css",
                  "delivery-patrol.js", "delivery-patrol.css", "delivery-overview.js", "delivery-overview.css",
                  "home-desk.css", "home-actions.js", "home-desk.js", "product-media.js", "product-document.js", "product-answer.js", "smart-import.css", "smart-import.js",

@@ -94,7 +94,7 @@ def running_tests() -> bool:
             or "PYTEST_CURRENT_TEST" in os.environ or "KASIQA_TEST_MODE" in os.environ)
 
 
-class _TestSettings(Settings):
+class _IsolatedSettings(Settings):
     @classmethod
     def settings_customise_sources(cls, settings_cls, init_settings, **kwargs):
         # No credentials, model endpoints, remote vector stores or other inherited settings.
@@ -102,11 +102,12 @@ class _TestSettings(Settings):
 
 
 _test_dir = None
+demo_dir = None
 if running_tests():
     if os.environ.get("DATABASE_URL"):
         raise RuntimeError("自动化测试禁止指定 DATABASE_URL，请移除该环境变量后重试")
     _test_dir = TemporaryDirectory(prefix="kasiqa-test-")
-    settings = _TestSettings(
+    settings = _IsolatedSettings(
         _env_file=None,
         LOCAL_CHAT_MODEL="",  # Tests must opt in with an explicit fixture.
         DATA_DIR=_test_dir.name,
@@ -115,6 +116,14 @@ if running_tests():
         ADMIN_PASSWORD=os.environ.get("KASIQA_TEST_PASSWORD", "admin123"),
         JWT_SECRET=secrets.token_hex(32),
         EMBED_PROVIDER="local" if "pytest" in sys.modules else "off",
+    )
+elif os.environ.get("KONE_DEMO") == "1":
+    # A rehearsal can never point at an existing DB, an object store or real API keys.
+    demo_dir = TemporaryDirectory(prefix="kone-demo-")
+    settings = _IsolatedSettings(
+        _env_file=None, DATA_DIR=demo_dir.name, DATABASE_URL=f"sqlite:///{demo_dir.name}/demo.db",
+        ADMIN_PASSWORD=secrets.token_urlsafe(16), JWT_SECRET=secrets.token_hex(32),
+        EMBED_PROVIDER="off", LOCAL_CHAT_MODEL="", AI_ALLOW_CLOUD_DATA=False,
     )
 else:
     settings = Settings()

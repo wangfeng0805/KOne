@@ -33,6 +33,7 @@
     <el-card class="login-card">
       <h2 class="login-title"><span class="login-badge">K</span>KASI ONE · AI NATIVE WORKSPACE</h2>
       <p class="login-sub">项目 · 产品 · 研发 · 测试 · 运维</p>
+      <p v-if="demo" class="login-sub" style="color:#91500a">独立演示站 · 仅限模拟资料<br>请使用主持人分发的演示账号和临时口令</p>
       <el-form @submit.prevent="login">
         <el-form-item><el-input v-model="loginForm.username" placeholder="用户名" /></el-form-item>
         <el-form-item><el-input v-model="loginForm.password" type="password" placeholder="密码" show-password /></el-form-item>
@@ -47,6 +48,7 @@
       <button class="brand home-brand" type="button" title="返回首页" aria-label="KASI ONE 首页" @click="goHome">
         <span class="brand-badge">K</span><span>KASI ONE</span>
       </button>
+      <component v-if="demo" :is="demo" :user="user" :api="api"></component>
       <nav class="workspace-nav" aria-label="工作区">
         <button v-for="item in mainNav" :key="item.id" type="button"
           :class="{current:area===item.id}" :aria-current="area===item.id?'page':null" @click="navigate(item.id)">{{item.label}}</button>
@@ -2047,6 +2049,7 @@
 <script src="/static/home-actions.js"></script>
 <script src="/static/home-desk.js"></script>
 <script src="/static/smart-import.js"></script>
+<!-- demo-tools -->
 <script src="/static/app.js"></script>
 </body>
 </html>

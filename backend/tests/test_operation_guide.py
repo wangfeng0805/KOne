@@ -88,7 +88,8 @@ def test_manual(client):
         ("story_desk", ("desk_assistant", "rd_matrix", "routing")),
         ("story_links", ("story_desk", "pool")),
         ("group_decisions", ("decision", "edit", "matrix")),
-        ("rd_cockpit", ("navigation", "story_desk", "rd_dashboard", "rd_patrol", "rd_risk")),
+        ("rd_cockpit", ("navigation", "story_desk", "rd_dashboard", "rd_patrol", "rd_risk", "demo_workspace")),
+        ("demo_workspace", ("rd_cockpit", "desk_assistant")),
         ("ai_efficiency", ("ai_usage", "costs", "review", "rd_cockpit")),
         ("story_impact", ("story_desk", "rd_review", "scene_models")),
         ("prd_precheck", ("rd_story", "rd_review", "rd_iteration", "prd_editor", "prd_publish",
@@ -176,6 +177,8 @@ def test_chapter_questions(client):
         ("admin", "在哪里查看 Agent 列表？", "AI 服务"),
         ("admin", "成员与权限里有哪些功能？", "安全事件"),
         ("pool", "如何进入需求中心？", "研发决策驾驶舱"),
+        ("demo_workspace", "怎么一键删除演示数据？", "确认删除"),
+        ("demo_workspace", "独立演示站的账号和口令在哪里？", "主持人"),
         ("rd_cockpit", "为什么打开需求中心直接进入驾驶舱？", "需求池权限"),
         ("ai_efficiency", "在哪里查看 AI 效能评估？", "平台管理 → AI 服务"),
         ("roles", "权限管理在哪里？", "下载原件"),
@@ -583,7 +586,8 @@ def test_guide_fallback_private(client,monkeypatch):
 def test_manual_intents():
     from app.services.operation_guide import search
     for q, key in [("如何委派禅道需求？","delegate"), ("什么是测试点","point"), ("虚拟数字员工","worker"),
-                   ("测试点覆盖矩阵","matrix"), ("确认按钮是灰色的","disabled"), ("保存并重新分配","match")]:
+                   ("测试点覆盖矩阵","matrix"), ("确认按钮是灰色的","disabled"), ("保存并重新分配","match"),
+                   ("怎么一键删除演示数据？", "demo_workspace")]:
         assert search(q,"start")[0]["id"] == key
 
 
@@ -630,6 +634,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         monkeypatch.setattr(obj, name, unexpected)
 
     queries = [
+        ("怎么一键删除演示数据？", "demo_workspace"),
         ("怎么查看安全事件？", "ai_security"),
         ("如何修改文档密级？", "knowledge_access"),
         ("如何查看常见问题？", "guide"),
