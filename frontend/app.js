@@ -440,9 +440,15 @@ const workbenchApp = createApp({
     const chatExpanded=ref(false);
     const uiStyle=ref(localStorage.getItem('kasi.uiStyle')==='ai'?'ai':'traditional');
     function setUiStyle(value){uiStyle.value=value;localStorage.setItem('kasi.uiStyle',value);goHome();}
+    const newTestOptions=()=>({
+      sources:[], includeTasks:false, workerId:'', priority:1,
+      requestId:Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')
+    });
     const newHome=()=>({input:'',conversation:'',busy:false,turns:[],error:'',keepDraft:false,optionsOpen:false,step:'',pendingText:'',pendingSource:null,
-      sources:[],includeTasks:false,workerId:'',priority:1,workers:[],requestId:'',reportVersion:0,personalVersion:0});
+      storyInput:'',storyHint:'',fromChat:false,
+      ...newTestOptions(),workers:[],reportVersion:0,personalVersion:0});
     const aiHome=reactive(newHome());
+    const storyField=ref(null);
     const aiCapabilities=computed(()=>Object.entries(user.value?.agents||{})
       .filter(([,agent])=>!agent.planned).map(([key])=>key));
     function dispatchEmployee(text,enabled,source){
@@ -555,24 +561,9 @@ const workbenchApp = createApp({
         finally{if(user.value===owner)aiHome.busy=false;}
         return;
       }
-      if(source){
+      if(source || needsStory(text)){
         if(text.length>4000){aiHome.error='任务说明请控制在 4000 字以内。';return;}
-        // Bug intake has its own fact-checking dialog. Only Story work can be delegated.
-        aiHome.keepDraft=false;
-        aiHome.pendingSource=source;
-        aiHome.pendingText=text;
-        aiHome.sources=[];
-        aiHome.includeTasks=false;
-        aiHome.workerId='';
-        aiHome.priority=1;
-        aiHome.step=source.kind==='bug'?'bug':'choose';
-        aiHome.requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
-        aiHome.optionsOpen=true;
-        return;
-      }
-      if(needsStory(text)){
-        aiHome.error='生成用例请提供禅道需求编号或链接，例如「分析禅道需求 #4482，生成测试用例」。';
-        return;
+        return openTestPrompt(text,source);
       }
       const member=reserveHomeChat();
       aiHome.input='';
@@ -580,6 +571,40 @@ const workbenchApp = createApp({
       else ElMessage.info('已交给'+member.name+'，可在首页查看进度。');
       // 只等待提交，不占用首页输入框直到整个回复结束。
       void askAssistant(member,text).catch(()=>ElMessage.warning('暂时无法刷新助手状态，请查看原会话。'));
+    }
+    // 追问只补充来源，不重发原指令。首页和测试对话各自保留原有的确认步骤。
+    function openTestPrompt(text,source,fromChat=false){
+      if(!canQA.value || aiHome.busy || aiHome.optionsOpen)return;
+      Object.assign(aiHome,{
+        keepDraft:false, pendingText:text, pendingSource:source, fromChat,
+        storyInput:'', storyHint:'', error:'', ...newTestOptions(),
+        step:!source?'source':source.kind==='bug'?'bug':'choose',
+        optionsOpen:true
+      });
+    }
+    function continueStory(){
+      if(!canQA.value || aiHome.busy || !aiHome.optionsOpen || aiHome.step!=='source' || !aiHome.storyInput.trim())return;
+      const source=parseTestSource(aiHome.storyInput);
+      if(source?.kind!=='story'){
+        aiHome.storyHint='请填写禅道研发需求号（如 4482）或需求详情链接，不能使用任务号或缺陷号。';
+        storyField.value?.focus();
+        return;
+      }
+      source.note=aiHome.pendingText;
+      if(aiHome.fromChat){
+        aiHome.optionsOpen=false;
+        return readZentaoStory(source);
+      }
+      // 换需求后重新确认资料授权，避免将上一条需求的勾选带到新任务。
+      if(aiHome.pendingSource && aiHome.pendingSource.url!==source.url)Object.assign(aiHome,newTestOptions());
+      aiHome.pendingSource=source;
+      aiHome.step='choose';
+    }
+    function editStory(){
+      if(!aiHome.storyInput){aiHome.optionsOpen=false;return;}
+      aiHome.error='';
+      aiHome.step='source';
+      nextTick(()=>storyField.value?.focus());
     }
     // 首页和助手共用识别规则，确保「禅道号4482」先确认处理方式，避免误入即时提问队列。
     function parseTestSource(text) {
@@ -601,13 +626,16 @@ const workbenchApp = createApp({
           return story(url);
       }
       text = text.replace(/[０-９]/g, digit => digit.normalize('NFKC'));
-      if (/^[#＃]?[1-9]\d*$/.test(text)) return story(text.replace('＃','#'));
+      if (/^[#＃]?\s*[1-9]\d*$/.test(text)) return story(text.replace('＃','#').replace(/\s+/g,''));
       const defect = text.match(/\bBUG-\d+\b/i);
       if (defect) return bug(defect[0]);
       const id = text.match(/(?:禅道|chandao|zentao)\s*(?:研发需求|需求|story)?\s*(?:编号|号|ID)?\s*[:：]?\s*[#＃]?\s*([1-9]\d*)/i);
       if (id) return story(id[1]);
-      const ref = text.match(/(?:需求|story)\s*(?:编号|ID)?\s*[:：]?\s*[#＃]?\s*([1-9]\d*)/i);
-      if (ref && (/[#＃]|编号|ID/i.test(ref[0]) || /用例|测试|分析需求|测试点/.test(text))) return story(ref[1]);
+      const ref = text.match(/(?:需求|story)\s*(?:编号|号|ID)?\s*[:：]?\s*[#＃]?\s*([1-9]\d*)/i);
+      if (ref && (/[#＃号]|ID/i.test(ref[0]) || /用例|测试|分析需求|测试点/.test(text))) return story(ref[1]);
+      // 只对完整的简短创建指令识别尾号。「参考用例 #23」等仍然是用例引用。
+      const command = text.match(/^(?:请)?(?:帮我)?(?:编写|生成|创建|写)(?:测试)?用例\s*[#＃]\s*([1-9]\d*)$/);
+      if (command) return story(command[1]);
       const number = text.match(/[#＃]([1-9]\d*)/);
       if (number && /(?:创建|生成|设计|编写|写).{0,14}(?:用例|测试点)/.test(text)
           && !/(?:用例|缺陷|任务|bug)\s*(?:编号|号|ID)?\s*[:：]?\s*$/i.test(text.slice(0, number.index)))
@@ -3433,17 +3461,15 @@ const workbenchApp = createApp({
     }
 
     function needsStory(text){
-      return /(?:创建|生成|编写|设计|新增|写).{0,20}(?:用例|测试点)|^需求[：:]/.test(text);
+      if(/(?:如何|怎么|怎样|教我).{0,12}(?:用例|测试点)/.test(text))return false;
+      return /(?:创建|生成|编写|设计|新增|补充|输出|写).{0,20}(?:用例|测试点)|^(?:测试)?用例(?:编写|生成)|^需求[：:]/.test(text);
     }
     const chatSource = computed(() => parseTestSource(chatInput.value));
     async function sendChat() {
       const text = chatInput.value.trim();
       if (!text || busy.value || ztUrl.value.trim() || activeJob.value?.status === 'tasks') return;
       if (chatSource.value) return readZentaoStory(chatSource.value);
-      if (!jobId.value && needsStory(text)) {
-        ztInput.value?.focus();
-        return ElMessage.warning(storyRequired);
-      }
+      if (!jobId.value && needsStory(text)) return openTestPrompt(text,null,true);
       chatInput.value = '';
       await askAssistant(employee.value,text);
     }
@@ -3853,6 +3879,7 @@ const workbenchApp = createApp({
       triggerCaseUpload, onCaseFilesSelected, onEditorPaste, deleteAttachment, editorStep, uploadingCase,
       importOpen, importFile, confirmWrite, openImport, closeImport, finishImport, homeDesk,
       messages, runningProcess, chatInput, chatSource, chatting, pendingFiles, uploadingChat, chatFileInput,
+      storyField, continueStory, editStory,
       ztUrl, ztLoading, ztInput, integrations, reader, yuque, openYuque, syncYuque, saveYuque, canFill, missingYuque, readZentaoStory, confirmZentaoTasks, skipZentaoTasks,
       readSupplementLink, confirmMaterials, materialBlocker, showReviewFiles, srcIcon, okCount, taskBusy, fileGroups, openFile,
       pendingDownloads, hasPending, pickedFiles, selectedSize, reviewFiles, processingFiles,

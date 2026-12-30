@@ -58,13 +58,19 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
     const button=name=>page.getByRole('button',{name,exact:true});
     await page.goto(origin);
     const home=page.locator('.ai-native-home'), report=home.locator('.work-report');
-    const entry=async sid=>{
+    const entry=async (sid,goal)=>{
       const field=home.locator('textarea').first();
-      await field.fill('用例编写 禅道号'+sid);
+      await field.fill(goal || '用例编写 禅道号'+sid);
       await field.press('Enter');
+      if(goal){
+        const prompt=page.locator('.assign-story:visible');
+        await prompt.getByLabel('禅道需求号或链接').fill(String(sid));
+        await prompt.getByRole('button',{name:'下一步'}).click();
+      }
       const req=page.waitForResponse(origin+'/api/zentao/story');
       await button('自己测试').click();
       const receipt=await req;
+      if(goal)assert.equal(receipt.request().postDataJSON().note,goal);
       assert.equal(receipt.status(),202);
       const result=await receipt.json();
       if(result.status==='reading'){
@@ -73,17 +79,22 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       }
       return result;
     };
-    const a=await entry(4482), b=await entry(4483), c=await entry(4484);
+    const goal='编写用例，重点验证退款';
+    const a=await entry(4482), b=await entry(4483), c=await entry(4484,goal);
     assert.deepEqual([a.status,b.status,c.status],['reading','reading','queued']);
     const progress=report.locator('.nw-progress');
     await progress.getByText(/等待全局并发额度/).waitFor();
     await page.locator('.assign-story:visible').waitFor({state:'hidden'});
-    await home.locator('textarea').first().fill('分析禅道需求 #4485，编写测试用例');
+    await home.locator('textarea').first().fill('编写用例，覆盖退票');
     await home.locator('textarea').first().press('Enter');
+    await page.locator('.assign-story:visible').getByLabel('禅道需求号或链接').fill('#4485');
+    await page.locator('.assign-story:visible').getByRole('button',{name:'下一步'}).click();
     await button('交给数字员工').click();
     const req=page.waitForResponse(origin+'/api/zentao/delegate');
     await button('确认委派').click();
-    const assigned=await (await req).json();
+    const response=await req;
+    assert.equal(response.request().postDataJSON().note,'编写用例，覆盖退票');
+    const assigned=await response.json();
     assert.equal(assigned.status,'queued');
     await progress.getByText('排队中 2',{exact:true}).waitFor();
     await page.locator('.assign-story:visible').waitFor({state:'hidden'});
@@ -106,7 +117,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
     if(await more.count())await more.click();
     await report.locator('button').filter({hasText:'#4484 查看场次'}).click();
     await page.locator('.material-review textarea').waitFor();
-    assert.equal(await page.locator('.material-review textarea').inputValue(),'用例编写 禅道号4484');
+    assert.equal(await page.locator('.material-review textarea').inputValue(),goal);
     assert.equal((await readJob(a)).status,'tasks');
     assert.deepEqual(errors,[]);
     console.log('PASS: isolated Chrome + actual HTTP/worker queue, refreshed while 2 active and 2 queued; personal and delegated auto-resume');

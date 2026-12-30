@@ -447,7 +447,13 @@
 .assign-story .assign-path{padding:12px 0;display:grid;grid-template-columns:74px 1fr;gap:6px;border-top:1px solid #e3eaf4}
 .assign-story .assign-source{display:flex;align-items:flex-start;gap:12px;padding:11px 14px;margin:8px 0;border:1px solid #dae4f2;border-radius:9px;cursor:pointer}
 .assign-story .assign-source:has(input:checked){border-color:#5c85e6;background:#f3f7ff}
-:is(.assign-story,.wr-handoff) input{accent-color:#2657ce;width:16px;height:16px;margin:4px 0 0;flex:none}
+:is(.assign-story,.wr-handoff) input:is([type=checkbox],[type=radio]){accent-color:#2657ce;width:16px;height:16px;margin:4px 0 0;flex:none}
+.assign-story .story-link{display:block;overflow-wrap:anywhere;margin-top:8px}
+.story-prompt{margin-top:18px;display:grid;gap:7px}
+.story-prompt label{font-weight:600}
+.story-prompt input{box-sizing:border-box;min-width:0;width:100%;padding:10px 12px;border:1px solid #bacbe3;border-radius:8px;font:inherit;color:inherit}
+.story-prompt input:focus{outline:3px solid #e3edff;border-color:#2657ce}
+.story-prompt small[role=alert]{color:#95500c}
 :is(.assign-story,.wr-handoff) small{display:block;color:#566d8b;font-size:13px}
 .assign-story .assign-actions{justify-content:flex-end;margin-top:0}
 .assign-story .assign-actions .el-button{margin:0}

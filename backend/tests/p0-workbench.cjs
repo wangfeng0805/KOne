@@ -238,7 +238,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await page.keyboard.press('Escape');
       await button('首页').click();
       await button('产品 Agent').click();
-      const input=page.getByPlaceholder('输入产品问题，可继续追问');
+      const input=page.getByRole('textbox',{name:'产品问题',exact:true});
       await page.getByText('全部已授权产品知识',{exact:true}).waitFor();
       assert.equal(await page.locator('.ap-product .el-select:visible').count(),0);
       await button('高级筛选').click();
@@ -485,9 +485,9 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       assert.equal(await page.locator('.ai-footer input[type=file]').count(),0);
       await page.locator('.ai-input textarea').fill('请生成测试用例');
       await page.locator('.ai-footer button').click();
-      await page.getByText(/请先在上方读取禅道研发需求/).first().waitFor();
-      await page.locator('.zt-row input').fill('4482');
-      await button('读取内容').click();
+      const storyPrompt=page.locator('.assign-story:visible');
+      await storyPrompt.getByLabel('禅道需求号或链接').fill('4482');
+      await storyPrompt.getByRole('button',{name:'下一步'}).click();
       await button('确认执行').click();
       await button('补充 UI 截图').waitFor();
       assert.equal(await page.locator('.ai-footer:visible').count(),0);

@@ -74,6 +74,7 @@ def test_clarify_and_access(client):
     assert post(pm,'我要写PRD').is_success
     assert post(pm,'我要写PRD',library_id=42).status_code==403
     for h in [dev,pm]:
+        assert post(h,'编写用例').status_code==403
         assert post(h,'用例编写 禅道号4482').status_code==403
         assert post(h,'组织用例评审').status_code==403
         assert post(h,'测试',choice='review').status_code==403

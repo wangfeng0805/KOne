@@ -137,11 +137,23 @@
       <work-report :simple="true" :active-job-id="jobId" @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" :patrol-only="!aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="employeeLocked" :version="aiHome.reportVersion" :personal-version="aiHome.personalVersion" :live-tasks="liveTasks" @assistant="openAssistant" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </main>
     <el-dialog v-model="aiHome.optionsOpen" class="assign-story" width="min(94vw,580px)" append-to-body
-      :title="aiHome.step==='assign'?'确认委派给小卡':aiHome.step==='bug'?'确认缺陷来源':'这次测试由谁来做？'"
+      :title="aiHome.step==='source'?'这次要测试哪条禅道需求？':aiHome.step==='assign'?'确认委派给小卡':aiHome.step==='bug'?'确认缺陷来源':'这次测试由谁来做？'"
+      @opened="storyField?.focus()"
       :close-on-click-modal="false" :show-close="!aiHome.busy" :close-on-press-escape="!aiHome.busy">
       <div class="assign-goal">{{aiHome.pendingText}}</div>
-      <strong v-if="aiHome.pendingSource?.kind==='story' && /^#?\d+$/.test(aiHome.pendingSource.url)">已识别禅道研发需求 #{{aiHome.pendingSource.url.replace(/^#/,'')}}</strong>
-      <template v-if="aiHome.step==='choose'">
+      <template v-if="aiHome.step!=='source' && aiHome.pendingSource?.kind==='story'">
+        <strong v-if="/^#?\d+$/.test(aiHome.pendingSource.url)">已识别禅道研发需求 #{{aiHome.pendingSource.url.replace(/^#/,'')}}</strong>
+        <strong v-else-if="aiHome.storyInput" class="story-link">{{aiHome.pendingSource.url}}</strong>
+      </template>
+      <div v-if="aiHome.step==='source'" class="story-prompt">
+        <label for="story-number">禅道需求号或链接</label>
+        <input ref="storyField" id="story-number" v-model="aiHome.storyInput" type="text" maxlength="2048"
+          autocomplete="off" placeholder="例如 4482、#4482 或粘贴需求链接" aria-describedby="story-help"
+          :aria-invalid="!!aiHome.storyHint" @input="aiHome.storyHint=''" @keydown.enter="$enter($event,continueStory)">
+        <small v-if="aiHome.storyHint" id="story-help" role="alert">{{aiHome.storyHint}}</small>
+        <small v-else id="story-help">{{aiHome.fromChat?'下一步确认读取需求，原来的测试要求会一起保留。':'下一步可以选择自己测试，或交给测试数字员工小卡。'}}</small>
+      </div>
+      <template v-else-if="aiHome.step==='choose'">
         <p>已识别到你具有测试身份。你想自己测试，还是交给测试数字员工小卡？</p>
         <div class="assign-path"><strong>自己测试</strong><span>后台读取禅道需求，繁忙时自动排队。读完由你确认资料和测试范围。</span></div>
         <div class="assign-path"><strong>交给小卡</strong><span>小卡会根据资料分析需求、生成并自检草稿。需要你决策或审核时，任务会出现在「我的待办」。</span></div>
@@ -181,12 +193,16 @@
       <p v-else>已识别到禅道缺陷，请进入测试工作台核对缺陷事实和回归范围。</p>
       <el-alert v-if="aiHome.error" :title="aiHome.error" type="error" :closable="false"/>
       <template #footer>
-        <div class="assign-actions" v-if="aiHome.step==='assign'">
+        <div class="assign-actions" v-if="aiHome.step==='source'">
+          <el-button @click="aiHome.optionsOpen=false">取消</el-button>
+          <el-button type="primary" :disabled="!aiHome.storyInput.trim()" @click="continueStory">下一步</el-button>
+        </div>
+        <div class="assign-actions" v-else-if="aiHome.step==='assign'">
           <el-button @click="aiHome.step='choose';aiHome.error=''" :disabled="aiHome.busy">上一步</el-button>
           <el-button type="primary" :loading="aiHome.busy" @click="delegateStory()">确认委派</el-button>
         </div>
         <div class="assign-actions" v-else>
-          <el-button text :disabled="aiHome.busy" @click="aiHome.optionsOpen=false">返回修改</el-button>
+          <el-button text :disabled="aiHome.busy" @click="editStory">{{aiHome.storyInput?'上一步':'返回修改'}}</el-button>
           <el-button @click="selfTest" :loading="aiHome.busy" :disabled="aiHome.step==='bug' && employeeLocked" :type="aiHome.step==='bug'?'primary':'default'">{{aiHome.step==='bug'?'核对缺陷':'自己测试'}}</el-button>
           <el-button type="primary" v-if="aiHome.step==='choose'" :disabled="aiHome.busy" @click="chooseWorker">交给数字员工</el-button>
         </div>

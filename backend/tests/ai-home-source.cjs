@@ -2,6 +2,13 @@ const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
 const source=fs.readFileSync(require('node:path').join(__dirname,'../../frontend/app.js'),'utf8');
 const context={URL};vm.createContext(context);
 vm.runInContext(source.match(/function parseTestSource\(text\) \{[\s\S]*?\n    \}/)[0],context);
+vm.runInContext(source.match(/function needsStory\(text\)\s*\{[\s\S]*?\n    \}/)[0],context);
+for (const text of ['编写用例','帮我写一份退款测试用例','补充测试用例','用例编写','生成测试点','需求：新增退款']) {
+  assert.equal(context.needsStory(text),true,text);
+}
+for (const text of ['如何编写测试用例？','怎么写用例','查询用例 #23','评审用例','查看测试点覆盖矩阵']) {
+  assert.equal(context.needsStory(text),false,text);
+}
 const sourceOf=text=>context.parseTestSource(text)?.url || '';
 for (const text of ['用例编写 禅道号4482', '禅道号：＃4482', '禅道 号 # 4482', '禅道需求号 4482，重点测退款', '禅道研发需求号:4482',
   '用例编写 禅道号４４８２', '用例编写 禅道号\u200b44\u206082', '禅\u200d道号44８２', '禅道号44\ufeff82']) {
@@ -32,6 +39,10 @@ assert.equal(sourceOf('（'+link+'），重点测试退款'),link);
 assert.equal(sourceOf('https://test.chandao.net/index.php?m=task&taskID=12&storyID=19'),'');
 assert.equal(sourceOf('https://test.chandao.net/product-view-4482.html'),'');
 assert.equal(sourceOf('参考用例 #23 编写测试用例'),'');
+assert.equal(sourceOf('编写用例 #4482'),'4482');
+assert.equal(sourceOf('请帮我编写测试用例 ＃４４８２'),'4482');
+assert.equal(sourceOf('需求号4482'),'4482');
+assert.equal(sourceOf('# 4482'),'#4482');
 assert.equal(context.parseTestSource('BUG-19').kind,'bug');
 assert.equal(context.parseTestSource(link).note,'');
 assert.equal(context.parseTestSource(link+' 编写测试用例').note,link+' 编写测试用例');

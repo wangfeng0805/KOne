@@ -37,7 +37,7 @@
 | `R-WS-28` 本地需求全景 | `test_story_desk.py`, `test_operation_guide.py` | `story-desk.cjs`, `p0-workbench.cjs` | `KONE-REG-168`, `KONE-REG-169` | 真实需求优先，显式切换流程演示。同号禅道、同名跨团队和访问权变更分别核对 |
 | `R-WS-29` 岗位视角与原单 | `test_story_desk.py`, `test_operation_guide.py` | `story-desk.cjs` | `KONE-REG-170` | 切换七个岗位视角，核对原单、发布范围和授权 |
 | `R-WS-30` 研发决策驾驶舱 | `test_insights.py`, `test_operation_guide.py` | `insights.cjs` | `KONE-REG-203`, `KONE-REG-233` | 核对团队筛选、版本风险、证据缺口和原单跳转，个人委派待办与团队筛选独立 |
-| `R-WS-31` 首页写用例 | `test_home_prd_job.py`, `test_home_documents.py`, `test_operation_guide.py` | `home-prd-upload.cjs`, `workspace-assistant.cjs` | `KONE-REG-219` | 验证禅道分流、单份 PRD 提交和任务确认，真实禅道权限另验 |
+| `R-WS-31` 首页写用例 | `test_home_prd_job.py`, `test_home_documents.py`, `test_operation_guide.py` | `ai-home-source.cjs`, `home-prd-upload.cjs`, `workspace-assistant.cjs` | `KONE-REG-219` | 核对缺号弹窗、取消留稿、补号后保留原要求、已有编号直接选择处理方式及单份 PRD 提交确认，真实禅道权限另验 |
 | `R-WS-32` 首页写 PRD 与查版本状态 | `test_home_requests.py`, `test_workspace_assistant.py`, `test_operation_guide.py` | `product-flows.cjs`, `workspace-assistant.cjs` | `KONE-REG-220` | 核对可见项目、选材、取消、空白创建、跨周版本和评估跳转 |
 | `R-WS-33` 岗位及文件授权 | `test_transfer_permissions.py`, `test_platform.py`, `test_operation_guide.py` | `transfer-permissions.cjs`, `step-files.cjs`, `archive-knowledge.cjs`, `client-excel.cjs` | `KONE-REG-221`, `KONE-REG-222`, `KONE-REG-223`, `KONE-REG-234`, `KONE-REG-236` | 升级前清点无岗位账号及旧的下载链接。移除测试岗位后重新分配，核对下载和导出权限均未恢复 |
 
@@ -72,7 +72,7 @@
 
 | PRD 规则 | 后端自动化（`backend/tests/`） | 浏览器自动化（`backend/tests/`） | L2 回归用例 | 真实联调 / 覆盖缺口 |
 |---|---|---|---|---|
-| `R-MAT-01` 禅道号识别、旧页恢复、需求读取与任务去重 | `test_workspace_assistant.py`, `test_jobs.py`, `test_doc_links.py`, `test_zentao_inline.py`, `test_operation_guide.py`, `test_personal_story.py` | `ai-home-source.cjs`, `workspace-assistant.cjs`, `zentao-input.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs` | `KONE-REG-15`, `KONE-REG-212` | 首页后台读取失败重试和资料确认，真实内网禅道权限及内嵌图另验 |
+| `R-MAT-01` 禅道号识别、旧页恢复、需求读取与任务去重 | `test_workspace_assistant.py`, `test_jobs.py`, `test_doc_links.py`, `test_zentao_inline.py`, `test_operation_guide.py`, `test_personal_story.py` | `ai-home-source.cjs`, `workspace-assistant.cjs`, `zentao-input.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs`, `p0-workbench.cjs` | `KONE-REG-15`, `KONE-REG-212` | 核对小卡空白对话补号后直接确认读取、首页后台读取失败重试和资料确认，真实内网禅道权限及内嵌图另验 |
 | `R-MAT-02` Chrome 语雀助手 1.5.1 | `test_yuque_agent.py` | `yuque-approval.cjs`, `yuque-extension.cjs`, `lan-reader.cjs` | `KONE-REG-16` | 同事真实 Chrome 私有语雀文档与跨机局域网连通验收 |
 | `R-MAT-03` 语雀手动上传与显式跳过 | `test_file_review.py` | `yuque-roundtrip.cjs`, `file-review.cjs` | `KONE-REG-17` | 真实大附件（如 40+ MB PDF）解析与超时验收 |
 | `R-MAT-04` 决策确认卡与忽略范围 | `test_decision_exclusions.py`, `test_jobs.py` | `decision-exclusions.cjs` | `KONE-REG-18` | 真实模型对近义忽略词的遵循度需人工抽查 |
