@@ -865,9 +865,8 @@
             <strong>辅助设计</strong>
             <label><input type="checkbox" v-model="designSources" value="code" :disabled="busy || designLocked">获取公司代码辅助设计</label>
             <label><input type="checkbox" v-model="designSources" value="knowledge" :disabled="busy || designLocked">获取公司知识库辅助设计</label>
-            <span class="design-help">
-              <span>模拟</span>
-              {{ designLocked ? '本次选择已固定，新对话可重选' : '仅用于需求分析和用例生成' }}
+            <span v-if="!designLocked || designSources.length" class="design-help">
+              辅助设计仅使用内置样例，不读取真实代码或知识库。{{ designLocked ? '新对话可重选。' : '' }}
             </span>
           </div>
           <div class="task-project">

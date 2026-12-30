@@ -71,6 +71,8 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
           await button('自己测试').click();
         } else {
           await page.getByRole('checkbox',{name:'获取公司知识库辅助设计'}).check();
+          assert.match(await page.locator('.design-help').innerText(), /仅使用内置样例/);
+          assert.equal(await page.locator('.design-options').getByText('模拟',{exact:true}).count(),0);
           const field = entry === 'chat' ? chat : top;
           await field.fill(text);
           if (entry === 'chat') await page.locator('.ai-input').getByRole('button',{name:'读取需求',exact:true}).waitFor();

@@ -178,7 +178,6 @@ a { color: #409eff; cursor: pointer; text-decoration: none; }
 .design-options input { width:15px; height:15px; margin:0; accent-color:#2556ce; cursor:inherit; }
 .design-options label:has(input:disabled) { color:#667995; cursor:default; }
 .design-help { color:#657791; font-size:12px; }
-.design-help span { border-radius:4px; padding:0 6px; color:#8b5307; background:#fff3dc; }
 .design-references { color:#425875; font-size:13px; line-height:1.6; background:#f4f8ff; border-radius:7px; padding:8px 12px; margin:10px 0; }
 .design-references summary { cursor:pointer; color:#2254bb; font-weight:600; }
 .design-references ul { margin:6px 0; padding-left:18px; }
