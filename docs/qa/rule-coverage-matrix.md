@@ -22,7 +22,7 @@
 | `R-WS-13` 首页分流、消歧和模型建议 | `test_workspace_assistant.py` | `workspace-assistant.cjs` | `KONE-REG-116`、`KONE-REG-117` | 真实模型建议的准确性及费用需按当前模式另测 |
 | `R-WS-14` 进度、发版、缺陷和待办 | `test_desk_delivery.py`、`test_workspace_assistant.py` | `desk-delivery.cjs`、`workspace-assistant.cjs` | `KONE-REG-118`、`KONE-REG-119`、`KONE-REG-120`、`KONE-REG-121`、`KONE-REG-122` | 对照同一批隔离数据核实日期边界和跳转对象 |
 | `R-WS-15` 新建 PRD 与组织用例评审 | `test_workspace_assistant.py` | `workspace-assistant.cjs` | `KONE-REG-123` | 分别用产品和测试账号核对目标表单和取消行为 |
-| `R-WS-16` 追问与权限 | `test_workspace_assistant.py`、`test_desk_delivery.py` | `workspace-assistant.cjs`、`desk-delivery.cjs`、`desk-context.cjs` | `KONE-REG-124` | 复核多窗口撤权后的后续查询 |
+| `R-WS-16` 首页卡片关闭、追问与权限 | `test_workspace_assistant.py`、`test_desk_delivery.py` | `workspace-assistant.cjs`、`desk-delivery.cjs`、`desk-context.cjs` | `KONE-REG-124` | 复核多窗口撤权后的后续查询 |
 | `R-WS-17` 预览与启动 | `test_collaboration.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-125`、`KONE-REG-126` | 核对自然语言入口、取消、两窗口同时发起和停止后旧预览失效 |
 | `R-WS-18` 权限与接续 | `test_collaboration.py` | `workspace-collaboration.cjs` | `KONE-REG-127` | 切换成员权限、撤出团队，复核原发起人权限 |
 | `R-WS-19` 跨角色交接 | `test_collaboration_rules.py`、`test_collaboration.py` | `collaboration-live.cjs` | `KONE-REG-128`、`KONE-REG-129`、`KONE-REG-136` | 设计确认、迭代 Bug、测试计划和发布条件 |

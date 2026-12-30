@@ -148,7 +148,7 @@ const root = path.resolve(__dirname, '../../frontend');
     });
     const timeline=page.locator('.ai-msgs .jp-timeline');
     const verify=async label=>{
-      await timeline.getByText('已结束',{exact:true}).waitFor();
+      await timeline.getByText('✓ 本次处理完成',{exact:true}).waitFor();
       await timeline.getByRole('button').click();
       assert.deepEqual(await timeline.locator('.jp-label').allTextContents(),[label]);
     };

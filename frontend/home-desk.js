@@ -36,12 +36,18 @@ window.HomeDesk = (() => {
       const result=ref(null), sending=ref(false), selected=reactive({}), consent=ref(false);
       const panel=ref(''), search=ref(''), items=ref([]), loading=ref(false), problem=ref(''), editing=ref(null);
       const busy=computed(()=>p.desk.busy||sending.value||h.optionsOpen);
+      // 卡片仅在首页隐藏。保留原始顺序和结果，供追问、侧栏和「新对话」使用。
+      const hasVisibleTurns=computed(()=>h.turns.some(turn=>!turn.dismissed));
       const enabled=computed(()=>p.capabilities.length>0||p.desk.actions.length>0);
       const hasChoices=computed(()=>Object.values(selected).some(v=>v.trim()));
       const accept=computed(()=>'.pdf,.docx,.md,.txt'+(p.canQa?',.xlsx,.csv':''));
       let alive=true, serial=0, request;
       onBeforeUnmount(()=>{alive=false; request?.abort(); serial++});
       const focus=()=>nextTick(()=>box.value?.focus());
+      function dismiss(turn,event){
+        turn.dismissed=true;
+        if(event.detail===0)focus();
+      }
       const showLatest=()=>nextTick(()=>document.querySelector('.ai-native-home .hc-result, .ai-native-home .hc-turn:last-child')?.scrollIntoView({block:'nearest'}));
       function detach(){
         request?.abort();
@@ -221,21 +227,27 @@ window.HomeDesk = (() => {
       }
       return {expanded,icons,kinds,presets,labels,panels,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
         busy,enabled,consent,hasChoices,attach,detach,submit,clear,analyze,open,close,panel,search,problem,visible,
-        loading,editing,pick,pin,remove,save,edit,sheet,title,
+        loading,editing,pick,pin,remove,save,edit,sheet,title,dismiss,hasVisibleTurns,
         stamp:s=>s?new Date(s).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'',
         importDoc:()=>sheet(toCSV(doc.value.file.name,result.value.cases))};
     },
     template:`
       <div class="ai-native-conversation" aria-live="polite">
-        <article v-for="(turn,i) in h.turns" :key="i" :class="['hc-turn',turn.role]">
-          <strong>{{turn.role==='user'?'你':turn.label||'产品数字员工'}}</strong>
-          <product-answer v-if="turn.productAnswer" :turn="turn.productAnswer" :api="api"></product-answer>
-          <p v-else>{{turn.text}}</p>
-          <ai-receipt :result="turn.receipt"></ai-receipt>
-          <desk-result v-if="turn.result" :desk="desk" :result="turn.result"/>
-          <span v-if="turn.archived" class="muted">历史摘要 · 如需继续分析，请重新上传原文件。</span>
-          <button v-if="turn.imported && canQa" class="hc-link" @click="$emit('cases')">查看用例库 →</button>
-        </article>
+        <template v-for="(turn,i) in h.turns" :key="i">
+          <article v-if="!turn.dismissed" :class="['hc-turn',turn.role]">
+            <strong>{{turn.role==='user'?'你':turn.label||'产品数字员工'}}</strong>
+            <button type="button" class="hc-dismiss" :aria-label="turn.role==='user'?'关闭提问卡片':'关闭回复卡片'"
+              title="仅关闭这张卡片，保留对话记录" @click="dismiss(turn,$event)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+            <product-answer v-if="turn.productAnswer" :turn="turn.productAnswer" :api="api"></product-answer>
+            <p v-else>{{turn.text}}</p>
+            <ai-receipt :result="turn.receipt"></ai-receipt>
+            <desk-result v-if="turn.result" :desk="desk" :result="turn.result"/>
+            <span v-if="turn.archived" class="muted">历史摘要 · 如需继续分析，请重新上传原文件。</span>
+            <button v-if="turn.imported && canQa" class="hc-link" @click="$emit('cases')">查看用例库 →</button>
+          </article>
+        </template>
         <article v-if="doc && result" class="hc-result">
           <div class="hc-doc-head"><strong>{{doc.file.name}}</strong>
             <select v-if="doc.kind!=='auto'" aria-label="文档类型" :disabled="busy" :value="doc.kind" @change="analyze($event.target.value,true)">
@@ -312,7 +324,7 @@ window.HomeDesk = (() => {
         </div>
       </form>
       <slot></slot>
-      <nav class="desk-start" v-if="desk.shortcuts.length && !doc && !active && !h.turns.length" aria-label="常用工作">
+      <nav class="desk-start" v-if="desk.shortcuts.length && !doc && !active && !hasVisibleTurns" aria-label="常用工作">
         <button v-for="action in (expanded ? desk.shortcuts : desk.shortcuts.slice(0,2)).filter(a=>a.intent!=='prd')" type="button" :disabled="busy" :key="action.intent"
           @click="expanded=false;desk.ask(action.label,action.intent)">{{action.label}}</button>
         <button type="button" class="desk-more" v-if="desk.shortcuts.length>2" :aria-expanded="expanded" @click="expanded=!expanded">
