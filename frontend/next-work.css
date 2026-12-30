@@ -3,6 +3,12 @@
 .nw-link{font-size:13px;line-height:1.6}
 .nw-link:hover{text-decoration:underline}
 .nw-list{padding:0;margin:6px 0 0;list-style:none}
+.nw-list li{display:flex;align-items:center;gap:10px}
+.nw-list li>button{min-width:0}
+.nw-list li>.nw-flow{width:auto;flex:none;font-size:13px}
+.nw-filters{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.nw-filters button{border:1px solid #dce6f4;border-radius:6px;padding:4px 10px;font:inherit;font-size:13px;background:white;color:#455f83;cursor:pointer}
+.nw-filters button[aria-pressed=true],.nw-filters button:hover{background:#ebf3ff;color:#174bb6;border-color:#aecaff}
 .nw-list li+li,.nw-foot{border-top:1px solid #e5edf8}
 .nw-list button,.nw-continue{display:flex;width:100%;align-items:center;gap:12px;padding:9px 0;font-size:14px}
 .nw-list button>span,.nw-continue strong{flex:1;min-width:0;color:#213e67}

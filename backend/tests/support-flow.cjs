@@ -155,6 +155,15 @@ async function checkImage(dialog) {
     assert.equal(await button(all, '意见管理').getAttribute('aria-pressed'), 'true');
     await all.getByText(content).first().waitFor();
     await checkImage(all);
+    const claimed = manager.waitForResponse(r => r.request().method()==='PATCH' && r.url().startsWith(origin+'/api/support/'));
+    await all.locator('select[aria-label="处理状态"]').selectOption('processing');
+    await button(all, '保存处理结果').click();
+    assert.equal((await claimed).status(), 200);
+    await manager.goto(origin);
+    const followUp = manager.getByRole('list',{name:'优先待办'}).getByRole('button',{name:/意见反馈 #/});
+    await followUp.click();
+    await button(all, '查看全部意见').waitFor();
+    await all.getByText(content).first().waitFor();
     await all.locator('select[aria-label="处理状态"]').selectOption('resolved');
     await all.locator('textarea[aria-label="回复内容"]').fill(reply);
     await all.locator('.support-summary').first().click();
@@ -166,6 +175,9 @@ async function checkImage(dialog) {
     const saved = manager.waitForResponse(r => r.request().method()==='PATCH' && r.url().startsWith(origin+'/api/support/'));
     await button(all, '保存处理结果').click();
     assert.equal((await saved).status(), 200);
+    await manager.goto(origin);
+    await manager.locator('.work-report[aria-busy=false]').waitFor();
+    assert.equal(await followUp.count(),0);
 
     await user.reload();
     await user.setViewportSize({width:390,height:844});

@@ -1075,8 +1075,9 @@ const workbenchApp = createApp({
       }
       rememberMode(mode);
     }
-    const supportSection = ref('');
+    const supportSection = ref(''), supportTicket = ref(null);
     watch(supportSection, section => {
+      if (!section) supportTicket.value=null;
       if (section === 'new' && canQA.value && !jobs.value.length) loadJobs().catch(()=>{});
     });
     Vue.provide('paneAccount',computed(()=>user.value?.id ?? user.value?.username));
@@ -2357,10 +2358,10 @@ const workbenchApp = createApp({
       nextTick(() => reviewsViewRef.value?.switchTab?.(tabName));
     }
 
-    function jumpToReview(reviewId) {
+    function jumpToReview(reviewId, caseId = null) {
       reviewsInitialTab.value = 'reviews';
       enterQA('reviews');
-      nextTick(() => reviewsViewRef.value?.openReview?.(reviewId));
+      nextTick(() => reviewsViewRef.value?.openReview?.(reviewId,caseId));
     }
 
     async function jumpToProductAsset(target, scope) {
@@ -3807,6 +3808,55 @@ const workbenchApp = createApp({
       user,page:deskPage,home:aiHome,api,libraryId,parse:parseTestSource,
       handoff:handoffHome,openView:openAssistantView,goHome
     });
+    const inboxOpened=computed(()=>!!(desk.story?.s.visible || desk.collab?.s.visible || supportSection.value));
+    // The QA workspace stays mounted behind the homepage. Remount on explicit
+    // deep links, even if the user just viewed another run in the same library.
+    const executionTarget=ref(null), executionVisit=ref(0), governanceVisit=ref(0);
+    async function openInbox(row) {
+      // Open the source in its normal read mode. No acknowledgements or decisions on navigation.
+      const {kind,target_id:id,project_id}=row;
+      const stale=()=>ElMessage.warning('事项已变更或无权访问，请刷新待办。');
+      if(kind==='support' && user.value.role==='admin'){
+        supportTicket.value=id;
+        supportSection.value='all';
+        return;
+      }
+      if(kind==='collaboration') {
+        if(!desk.collab.enabled) return stale();
+        return desk.collab.show({id:row.flow_id,target_id:row.flow_target_id});
+      }
+      if(kind==='recheck' || row.evidence){
+        if(!desk.story?.enabled) return stale();
+        return desk.story.show({project_id,story_id:id},row.evidence?'criteria':'checks');
+      }
+      if(kind==='delivery' && row.retest_plan_id && canQA.value){
+        return jumpToPlan(row.retest_plan_id,row.retest_library_id);
+      }
+      if(kind==='delivery' || kind==='missed_review'){
+        if(!await openAssistantView({project_id,kind:row.target_kind,id})) stale();
+        return;
+      }
+      if(!canQA.value) return stale();
+      if(kind==='review') return jumpToReview(id,row.case_id);
+      if(kind==='governance') {
+        reviewsInitialTab.value='mine-stale';
+        governanceVisit.value++;
+        enterQA('reviews');
+        return;
+      }
+      if(kind==='plan'){
+        enterQA('plans');
+        await nextTick();
+        return plansViewRef.value?.openAssigned(row);
+      }
+      if(kind==='execution'){
+        executionTarget.value=row;
+        executionVisit.value++;
+        enterQA('execution');
+        await nextTick();
+        executionTarget.value=null;
+      }
+    }
     Vue.provide('openRiskCollaboration',flow=>desk.collab.show(flow));
     Vue.provide('storyDesk',desk.story);
     watch(()=>reviewsViewRef.value?.activeReview?.id,id=>{
@@ -3871,6 +3921,7 @@ const workbenchApp = createApp({
 
     return {
       demo: window.KOneDemo,
+      inboxOpened,openInbox,executionTarget,executionVisit,governanceVisit,supportTicket,
       simple, planScope, caseScope, knowledgeDirectory, showCases, viewDirectory, onArchiveScopeChange, widenKnowledge, desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
       employees, employeeId, employee, employeeLocked, liveTasks, openAssistant, switchEmployee, addEmployee, renameEmployee, deleteEmployee,
       mainNav,canPool,clientExcel,personalItems,platformTab,rolePage,activityRef,templatesRef,homeActionsRef,enterpriseRef,prdListRef,

@@ -4,8 +4,10 @@ import unicodedata
 from collections import Counter, defaultdict
 from datetime import timedelta
 
-from ..models import User
-from . import delivery_patrol as patrol
+from sqlalchemy.orm import defer, selectinload
+
+from ..models import TestPlan, User
+from . import delivery, delivery_patrol as patrol, delivery_review as reviews
 from .delivery import DEV, Entry, Project
 from .delivery_bugs import _VERIFY
 from .delivery_risk import assess
@@ -60,12 +62,26 @@ def _scope(teams, text, context):
     return [p for p in teams if not pid or p["id"] == pid]
 
 
-def _load(db, teams, intent):
+def _load(db, teams, intent, *, inbox_uid=None):
     """Scope the query to permitted projects before loading any entries."""
     rows = defaultdict(lambda: defaultdict(list))
     ids = [p["id"] for p in teams]
     records = db.query(Entry.project_id, Entry.kind, Entry.id, Entry.fields).filter(
         Entry.project_id.in_(ids), Entry.kind.in_(_KINDS[intent])).order_by(Entry.id)
+    if inbox_uid is not None:
+        # The home page polls repeatedly. Avoid transferring PRDs, designs, ticket
+        # descriptions and bug reports just to identify the next responsible user.
+        fields = Entry.fields
+        names = ("title", "status", "end", "date", "review_due", "type", "category", "criteria", "dispatch_mark")
+        numbers = ("assignee", "fixer", "story_id", "iteration_id", "version_id", "changes",
+                   "plan_id", "tracking_plan_id", "review_round_id")
+        records = records.with_entities(
+            Entry.project_id, Entry.kind, Entry.id,
+            *(fields[k].as_string().label(k) for k in names),
+            *(fields[k].as_integer().label(k) for k in numbers))
+        records = ((r.project_id, r.kind, r.id,
+                    {k: getattr(r, k) for k in (*names, *numbers) if getattr(r, k) is not None})
+                   for r in records)
     plan_ids = set()
     for pid, kind, eid, fields in records:
         # Older ledgers can lack display fields. Keep the record in totals and
@@ -76,9 +92,26 @@ def _load(db, teams, intent):
         rows[pid][kind].append(row)
         if kind in ("stories", "tasks") and intent in ("readiness", "release", "today", "panorama"):
             key = "plan_id" if kind == "stories" else "tracking_plan_id"
-            if fields.get(key):
+            if fields.get(key) and (inbox_uid is None or kind == "stories" and row["status"] == "已验收"):
                 plan_ids.add(fields[key])
-    if intent in ("readiness", "release", "panorama", "today"):
+    if inbox_uid is not None:
+        # Only release owners need cross-story evidence. Testers need the evidence
+        # for their completed test tasks until release, never the entire backlog.
+        scope = {}
+        for p in teams:
+            group = rows[p["id"]]
+            tasks = [t for t in group["tasks"] if t.get("type") == "测试"]
+            mine = {t.get("story_id") for t in tasks if t.get("assignee") == inbox_uid and t["status"] == "已完成"}
+            candidates = [s for s in group["stories"]
+                          if (p.get("release") == inbox_uid and s["status"] == "已验收")
+                          or (s["id"] in mine and s["status"] in ("测试中", "测试完毕", "已验收"))]
+            if candidates:
+                scope[p["id"]] = dict(stories=candidates, tasks=tasks)
+        patrol.delivery_evidence.annotate(db, scope)
+        for pid, group in scope.items():
+            enriched = _index(group["stories"])
+            rows[pid]["stories"] = [enriched.get(s["id"], s) for s in rows[pid]["stories"]]
+    elif intent in ("readiness", "release", "panorama", "today"):
         patrol.delivery_evidence.annotate(db, rows)
     return rows, patrol._plan_counts(db, plan_ids, lock=False)
 
@@ -237,6 +270,11 @@ def _versions(project, risk, focus, start, data, names, show_tasks):
                    tasks=v["tasks"], done=v["done"])
 
 
+def _plan_passed(plans, pid):
+    counts = plans.get(pid, {})
+    return not pid or bool(counts.get("total") and counts["passed"] == counts["total"])
+
+
 def _todos(p, data, uid, risk, plans, today, text, focus):
     """Actionable records in 研发管理. Mirror delivery.js without pending patrol decisions."""
     stories = _index(data["stories"])
@@ -245,12 +283,12 @@ def _todos(p, data, uid, risk, plans, today, text, focus):
     work = _group(data["tasks"], "story_id")
     blocked = {b.get("story_id") for b in data["bugs"] if b.get("category") == "迭代" and b["status"] != "已关闭"}
     roles = p["roles"].get(str(uid), [])
+    lead = uid == p.get("lead") and "研发负责人" in roles
+    pm = uid == p.get("pm") and "产品" in roles
     ready = {v["id"] for v in risk["versions"] if v["level"] != "受阻"}
 
     def accepted(s):
-        plan = plans.get(s.get("plan_id"))
-        passed = not s.get("plan_id") or (plan and plan["total"] and plan["passed"] == plan["total"])
-        return (s["status"] == "已验收" and s["id"] not in blocked and passed and
+        return (s["status"] == "已验收" and s["id"] not in blocked and _plan_passed(plans, s.get("plan_id")) and
                 all(t["status"] == "已完成" for t in work[s["id"]]))
 
     def actionable(kind, row):
@@ -262,16 +300,16 @@ def _todos(p, data, uid, risk, plans, today, text, focus):
             if iterations.get(story.get("iteration_id"), {}).get("status") != "进行中":
                 return None
             if status == "待设计确认":
-                return status if uid == p.get("pm") else None
+                return status if pm else None
             if row.get("type") == "测试" and story["status"] not in ("测试可启动", "测试中"):
                 return None
             if row.get("type") == "产品验收" and (story["status"] != "测试完毕" or story["id"] in blocked):
                 return None
         if kind == "iterations":
-            if uid == p.get("lead") and grouped[row["id"]]:
+            if lead and grouped[row["id"]]:
                 if status == "未开始":
                     return "待启动迭代"
-                if all(map(accepted, grouped[row["id"]])):
+                if status == "进行中" and all(map(accepted, grouped[row["id"]])):
                     return "待完成迭代"
             return None
         if kind == "versions":
@@ -280,18 +318,20 @@ def _todos(p, data, uid, risk, plans, today, text, focus):
             return None
         if kind == "stories":
             if status == "待拆分" and not row.get("iteration_id"):
-                return "待安排迭代" if uid == p.get("pm") else None
+                return "待安排迭代" if pm else None
             if status == "开发中":
                 lanes = {t.get("type") for t in work[row["id"]]}
-                if uid == p.get("lead") and (not lanes.intersection(DEV) or "测试" not in lanes):
+                if lead and (not lanes.intersection(DEV) or "测试" not in lanes):
                     return "待补充任务"
                 return None
             if status in ("测试可启动", "测试中", "测试完毕"):
                 return None
         if kind == "requests" and status == "待认领":
             return status if "产品" in roles else None
-        if kind == "bugs" and uid == row.get("reporter") and status in ("待项目验证", "待线上验证"):
-            return status
+        # Project-origin production bugs must be verified by the designated
+        # shared account. Being the original reporter does not grant this step.
+        if kind == "bugs" and row.get("assignee") == uid and status == "待分流" and row.get("fixer"):
+            return "待指派测试"
         return status if row.get("assignee") == uid else None
 
     lanes = next((types for pattern, types in (("ui|设计任务", {"UI"}), ("开发任务|研发任务", DEV),
@@ -311,7 +351,93 @@ def _todos(p, data, uid, risk, plans, today, text, focus):
             detail = f"{label} · {status}"
             if due:
                 detail += f" · {'逾期' if due < today else '截止'} {due}"
-            yield dict(_card(p, kind, row, detail), due=due)
+            yield dict(_card(p, kind, row, detail), due=due, action=_action(kind, status, row.get("type")))
+
+
+def _action(kind, status, lane):
+    if kind == "tasks" and lane == "产品验收":
+        return "去验收"
+    if kind == "bugs" and status in _VERIFY:
+        return "去验证"
+    return {"待产品评审": "去评审", "待技术评审": "去评审", "待设计确认": "去确认",
+            "待认领": "去认领", "待评估": "去评估", "已通过": "去拆分",
+            "待安排迭代": "去排期", "待拆分": "去拆分", "待补充任务": "去补充",
+            "待发版": "去核对发布", "待指派测试": "去指派"}.get(status, "去处理")
+
+
+def _qa_todos(db, user, teams, rows, plans):
+    """Only the original tester may need to revisit a completed test task."""
+    candidates, retests = {}, {}
+    for p in teams:
+        roles = p["roles"][str(user.id)]
+        if "测试" not in roles or "公共账号" in roles or user.id == p.get("shared"):
+            continue
+        data = rows[p["id"]]
+        mine = {t.get("story_id"): t for t in data["tasks"] if t.get("type") == "测试"
+                and t["status"] == "已完成" and t.get("assignee") == user.id}
+        blocked = {t.get("story_id") for t in data["tasks"] if t["status"] != "已完成"}
+        blocked.update(b.get("story_id") for b in data["bugs"]
+                       if b.get("category") == "迭代" and b["status"] != "已关闭")
+        for s in data["stories"]:
+            task = mine.get(s["id"])
+            if not task:
+                continue
+            pid = s.get("plan_id")
+            if (s["status"] == "已验收" and s["id"] not in blocked and not task.get("dispatch_mark")
+                    and not _plan_passed(plans, pid)):
+                retests[task["id"]] = (p, task, pid)
+            counts = s.get("_evidence", {})
+            if (counts.get("missing") or counts.get("stale")) and patrol.delivery_evidence.lines(s):
+                candidates[s["id"]] = (p, s)
+    if not (candidates or retests) or not delivery.can_qa(db, user):
+        return
+    if retests:
+        # The collaboration ledger uses the task ID too, so a matching step
+        # can share this card while evidence still opens the parent story.
+        ids = {pid for _, _, pid in retests.values()}
+        libraries = dict(db.query(TestPlan.id, TestPlan.library_id).filter(TestPlan.id.in_(ids)).all())
+        for p, task, pid in retests.values():
+            if pid in libraries:
+                yield dict(_card(p, "tasks", task, "正式测试计划未通过校验 · 复核测试结果"),
+                           due="", action="去复核", retest_plan_id=pid, retest_library_id=libraries[pid])
+    # Match the write gates in delivery_evidence.attach, including the current PRD round.
+    pending = {sid for sid, (_, s) in candidates.items() if s.get("review_round_id")}
+    if pending:
+        rr = reviews.ReviewRound
+        rounds = [r for r in db.query(rr).filter(rr.story_id.in_(pending)).options(
+            defer(rr.material), selectinload(rr.documents).defer(reviews.ReviewDocument.snapshot))
+            if r.project_id == candidates[r.story_id][0]["id"]
+            and r.round_id == candidates[r.story_id][1]["review_round_id"]]
+        allowed = reviews._visible_rounds(db, user, _index(teams), rounds)
+        pending.difference_update(r.story_id for r in rounds if r.id in allowed)
+    for sid, (p, story) in candidates.items():
+        if sid not in pending:
+            counts = story["_evidence"]
+            detail = f"验收依据 · 缺失 {counts['missing']} 项 · 失效 {counts['stale']} 项"
+            yield dict(_card(p, "stories", story, detail), due="", action="去补证", evidence=True)
+
+
+def inbox(db, user):
+    """Uncapped personal actions. Admin visibility alone does not confer ownership."""
+    teams = [p for p in projects(db, user) if p["roles"].get(str(user.id))
+             and p.get("project_status") != "已关闭"]
+    if not teams:
+        return []
+    rows, plans = _load(db, teams, "today", inbox_uid=user.id)
+    today = patrol.now().date()
+    cards = []
+    for p in teams:
+        data = rows[p["id"]]
+        risk = {"versions": []}
+        if p.get("release") == user.id and "发版" in p["roles"][str(user.id)]:
+            risk = assess(p, data, plans, today)
+        cards.extend(_todos(p, data, user.id, risk, plans, today.isoformat(), "", None))
+    cards.extend(_qa_todos(db, user, teams, rows, plans))
+    cards.sort(key=lambda card: card["due"] or "9999-12-31")
+    return [dict(key=f"delivery:{c['project_id']}:{c['kind']}:{c['id']}", kind="delivery",
+                 title=f"#{c['id']} {c['title']}", summary=f"{c['project']} · {c['detail']}",
+                 action=c["action"], project_id=c["project_id"], target_kind=c["kind"], target_id=c["id"],
+                 **{k: c[k] for k in ("evidence", "retest_plan_id", "retest_library_id") if k in c}) for c in cards]
 
 
 def _summary(intent, cards, scope, start, today):

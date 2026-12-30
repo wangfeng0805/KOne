@@ -183,11 +183,28 @@ def test_pending_intake_retry_and_reuse(client, monkeypatch):
 
 def test_planned_employees_cannot_receive_work(client,monkeypatch):
     from app.ai_platform import registry
+    from app.services.delivery import Entry, Project
     monkeypatch.setattr(registry,'visible',lambda *args:{
         'kasiqa':dict(planned=True), 'product':dict(planned=True)})
-    assert set(client.get(URL).json())=={'date'}
-    assert client.post('/api/platform/product',json={'question':'退票规则'}).status_code==403
-    assert client.get('/api/jobs').status_code==403
+    # The shared admin may already have outstanding project work in a full run.
+    with SessionLocal() as db:
+        actor = User(username='report_no_agent', password_hash='unused')
+        db.add(actor)
+        db.commit()
+        headers = {'Authorization':'Bearer '+create_token(actor)}
+        assert set(client.get(URL, headers=headers).json()) == {'date'}
+        project = Project(title='本人项目', product='票务', settings={'roles':{str(actor.id):['产品']}})
+        db.add(project)
+        db.flush()
+        ticket = Entry(kind='tickets', project_id=project.id, fields={
+            'status':'待处理', 'assignee':actor.id, 'title':'本人待办'})
+        db.add(ticket)
+        db.commit()
+        report = client.get(URL, headers=headers).json()
+        assert set(report) == {'date','inbox'}
+        assert [row['key'] for row in report['inbox']] == [f'delivery:{project.id}:tickets:{ticket.id}']
+    assert client.post('/api/platform/product',headers=headers,json={'question':'退票规则'}).status_code==403
+    assert client.get('/api/jobs',headers=headers).status_code==403
 
 
 def test_delegated_work_is_isolated_and_actionable(client, monkeypatch):

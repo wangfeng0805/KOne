@@ -60,7 +60,7 @@
     },
     emits: ['open-case', 'changed'],
     setup(props, { emit, expose }) {
-      const tab = ref(props.initialTab || 'reviews'); // 'reviews' | 'stale'
+      const tab = ref(props.initialTab==='mine-stale' ? 'stale' : props.initialTab || 'reviews');
       const users = ref([]);
       const flatModules = computed(() => flattenTree(props.tree));
 
@@ -104,6 +104,7 @@
       // ==================== 活性监测与自动提醒复核（代保络-2） ====================
       const staleLoading = ref(false);
       const staleFilters = reactive({
+        mine: props.initialTab==='mine-stale',
         inactive_days: 90,
         min_executions: 1,
         check_requirements: true,
@@ -366,7 +367,9 @@
       }
 
       // ==================== 长期未使用与关联需求变更自动复核 ====================
+      let staleRequest=0;
       async function loadStaleCases(p) {
+        const seq=++staleRequest;
         if (p) staleFilters.page = p;
         staleLoading.value = true;
         try {
@@ -378,16 +381,18 @@
             page: String(staleFilters.page),
             size: String(staleFilters.size),
           });
+          if (staleFilters.mine) qs.set('mine','true');
           if (staleFilters.reason_filter) qs.set('reason_filter', staleFilters.reason_filter);
           if (staleFilters.module_id) qs.set('module_id', String(staleFilters.module_id));
           if (staleFilters.q.trim()) qs.set('q', staleFilters.q.trim());
           const res = await props.api('/api/case-governance/stale?' + qs.toString());
+          if(seq!==staleRequest) return;
           staleData.total = res.total || 0;
           Object.assign(staleData.summary, res.summary || {});
           staleData.items = res.items || [];
           selectedStale.value = [];
         } finally {
-          staleLoading.value = false;
+          if(seq===staleRequest) staleLoading.value = false;
         }
       }
 
@@ -435,7 +440,8 @@
       }
 
       watch(() => props.initialTab, val => {
-        if (val && val !== tab.value) switchTab(val);
+        staleFilters.mine=val==='mine-stale';
+        if (val && val !== tab.value) switchTab(staleFilters.mine?'stale':val);
       });
 
       watch(() => props.libraryId, () => {
@@ -797,6 +803,7 @@
               <el-input-number v-model="staleFilters.min_executions" size="small" :min="0" :max="20" style="width:104px" @change="loadStaleCases(1)" />
               <span class="tg-sub">次 · 联动禅道需求状态</span>
               <el-switch v-model="staleFilters.check_requirements" @change="loadStaleCases(1)" />
+              <el-checkbox v-model="staleFilters.mine" @change="loadStaleCases(1)">仅看我维护的用例</el-checkbox>
               <div class="spacer"></div>
               <el-select v-model="staleFilters.module_id" size="small" clearable filterable placeholder="按目录筛选" style="width:190px" @change="loadStaleCases(1)">
                 <el-option v-for="m in flatModules" :key="m.id" :value="m.id" :label="m.path" />

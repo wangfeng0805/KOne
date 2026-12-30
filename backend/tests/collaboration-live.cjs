@@ -114,6 +114,13 @@ uvicorn.Server(uvicorn.Config(app,log_level="warning")).run(sockets=[sock])
       const auth=await login(username)
       const unread=username==='dev'?2:1
       await p.locator('.wc-entry strong').filter({hasText:String(unread)}).waitFor()
+      if(username==='dev'){
+        const task=p.locator('.nw-list li').filter({hasText:'退款接口联调'})
+        await task.getByRole('button',{name:/查看协作/}).click()
+        await btn('登记工时').waitFor()
+        await btn('关闭任务协作').click()
+        assert.equal(await task.count(),1)
+      }
       if(username==='tester')await enter('我的协作')
       else await p.locator('.wc-entry').click()
       await dlg().locator('[data-tab=notices]').click()

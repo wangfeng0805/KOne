@@ -299,10 +299,15 @@ def update_scheduler(body: scheduling.ConfigUpdate, user: User = Depends(require
 
 
 @router.get("/work-report")
-def my_work_report(user: User = Depends(current_user), db: Session = Depends(get_db),
+def my_work_report(response: Response, user: User = Depends(current_user), db: Session = Depends(get_db),
                    library_id: int = Query(1, ge=1)):
+    from ..services import home_inbox
     from ..services.delivery_patrol import inbox
+    response.headers["Cache-Control"] = "private, no-store"
     report = work_report.today(db, user, library_id=library_id)
+    assigned = home_inbox.collect(db, user, library_id, can_qa="kasiqa" in report)
+    if assigned:
+        report["inbox"] = assigned
     items = inbox(db, user)
     if items:
         report["patrol"] = items

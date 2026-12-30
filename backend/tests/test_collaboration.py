@@ -82,6 +82,29 @@ def test_preview_start_scope_and_read_receipt(team, engine):
     call("qa2","/read",403,ids=[nid])
 
 
+def test_home_inbox_tracks_live_step_once_even_after_notice_is_read(team, engine):
+    call, target, _ = team
+    flow = start(team)
+    step = flow["steps"][0]
+
+    def assigned(who):
+        with Session(engine) as db:
+            auth = {"Authorization": "Bearer " + create_token(db.query(User).filter_by(username=who).one())}
+        with TestClient(app) as client:
+            res = client.get("/api/platform/work-report", headers=auth)
+            assert res.status_code == 200, res.text
+            return [r for r in res.json().get("inbox", [])
+                    if r.get("project_id") == target["project_id"]
+                    and r.get("target_kind") == step["kind"] and r["target_id"] == step["id"]]
+
+    call("qa2", "/read", ids=[call("qa2")["notices"][0]["id"]])
+    rows = assigned("qa2")
+    assert len(rows) == 1 and rows[0]["flow_id"] == flow["id"]
+    assert not assigned("admin") and not assigned("lead")
+    act(call, "qa2", flow, "task_finish", key=step["key"], result="回归通过")
+    assert not assigned("qa2")
+
+
 def test_execute_handoff_finish_and_replay(team, project, engine):
     call, target, snapshot = team
     flow = start(team)

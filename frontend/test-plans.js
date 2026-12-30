@@ -662,6 +662,10 @@
       });
 
       expose({ reload: loadPlans, openPlan, jumpToPlanStats, openCreatePlan,
+        openAssigned({target_id,assignee,exec_status}){
+          Object.assign(detailFilters, {assignee,exec_status,module_id:null,q:'',page:1});
+          return openPlan(target_id,false);
+        },
         showPlans(){
           if(mode.value!=='plans'||activePlan.value){
             mode.value='plans';

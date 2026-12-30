@@ -98,6 +98,17 @@ node backend/tests/unified-panorama.cjs
 node backend/tests/story-desk.cjs
 ```
 
+## 首页指派与审核
+
+[回归用例](regression-cases.md) `KONE-REG-248` 至 `KONE-REG-256` 覆盖在线评审、两种首页入口和来源筛选、研发交接与协作去重、变更复核、补派与验收依据、计划执行、用例活性、缺陷跟进和意见处理。准备同名不同账号、不同岗位、两个用例库和两个项目。核对跨日保留、已读消息、角色变更、失权、完成退出和旧链接。手动确认前原记录状态不变。缺陷测试仅用模拟响应或隔离测试产品。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_work_report.py tests/test_qa_inbox.py tests/test_personal_inbox.py tests/test_desk_delivery.py tests/test_collaboration.py tests/test_support.py)
+node backend/tests/next-work.cjs
+env -u DATABASE_URL KASIQA_TEST_MODE=1 KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/plans-and-reviews.cjs
+env -u DATABASE_URL KASIQA_TEST_MODE=1 KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/execution-center.cjs
+```
+
 ## 首页多任务与调度
 
 `KONE-REG-211` 至 `KONE-REG-214` 核对空白助手复用、并发回复归属、自己测试后台读取和失败重试、委派分配、排队优先级与本人进度。用隔离测试库、两个账号和模拟禅道、模型响应，保留一项慢请求观察其他任务。区分工作概览「刷新」与重新加载网页，临时提问依赖当前连接。用例详情见[回归库](regression-cases.md)。

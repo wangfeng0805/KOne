@@ -48,6 +48,7 @@ const root=path.join(__dirname,'../../frontend');
         },
         template:`<work-report v-if="!archive" simple ref="work" :api="api" :busy="busy" :active-job-id="active"
                      @resume="(id,worker)=>selected=['resume',id,worker]" @retry-read="id=>selected=['retry',id]"
+                     :patrol-only="admin" @inbox-open="row=>selected=[row.kind,row.target_id]"
                      @patrol="row=>selected=['patrol',row.key]"/>
           <archive-knowledge v-else ref="docs" :api="api" :product="scope.product" :module-name="scope.module"
             :can-manage="admin" @scope-change="scope=$event"/>`
@@ -89,6 +90,26 @@ const root=path.join(__dirname,'../../frontend');
     await btn('收起工作概览').click();
     await page.evaluate(async()=>{demo.report={product:{},patrol:[]};await demo.$refs.work.refresh()});
     assert.doesNotMatch(await page.locator('.work-report').innerText(),/支付超时|测试退款流程/);
+    await page.evaluate(async()=>{
+      demo.report.inbox=['plan','execution','recheck','delivery'].map((kind,i)=>({
+        kind,key:kind+':3',target_id:i,title:'事项'+i,summary:'责任人待处理',action:'查看'
+      }));
+      await demo.$refs.work.refresh();
+    });
+    await btn('查看全部待办（4）').click();
+    await btn(/测试执行 1/).click();
+    assert.equal(await list.getByRole('listitem').count(),1);
+    await btn(/事项1/).click();
+    assert.deepEqual(await page.evaluate(()=>demo.selected),['execution',1]);
+    await page.evaluate(async()=>{
+      demo.admin=true;
+      demo.report={inbox:Vue.toRaw(demo.report.inbox).slice(-1)};
+      await demo.$refs.work.refresh();
+    });
+    await btn(/事项3/).click();
+    assert.deepEqual(await page.evaluate(()=>demo.selected),['delivery',3]);
+    assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+    await page.evaluate(()=>demo.admin=false);
     await page.setViewportSize({width:1280,height:800});
     await page.evaluate(()=>demo.archive=true);
     await btn('扩大到所有产品').click();

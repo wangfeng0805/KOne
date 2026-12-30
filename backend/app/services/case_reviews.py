@@ -719,6 +719,8 @@ def inspect_stale_cases(
     db: Session,
     *,
     library_id: int = 1,
+    owner: str | None = None,
+    summary_only: bool = False,
     inactive_days: int = 90,
     min_executions: int = 1,
     check_requirements: bool = True,
@@ -731,12 +733,22 @@ def inspect_stale_cases(
     """根据最后执行时间、近期执行频率、关联禅道需求状态自动识别待复核的长期未使用/过期用例。"""
     now = datetime.now()
     cutoff = now - timedelta(days=max(1, inactive_days))
-    paths = module_paths(db, library_id)
-
-    case_q = db.query(TestCase).filter(
+    # The homepage uses the same signals as the governance page. Keep the
+    # projection narrow: no case steps, embeddings or select-in attachments.
+    case_q = db.query(
+        TestCase.id, TestCase.title, TestCase.priority, TestCase.status, TestCase.version,
+        TestCase.module_id, TestCase.product, TestCase.module_name, TestCase.menu_l1,
+        TestCase.menu_l2, TestCase.owner, TestCase.requirement_ids, TestCase.created_at,
+    ).filter(
         TestCase.library_id == library_id,
         TestCase.status.notin_(["deleted", "deprecated"]),
     )
+    if summary_only:
+        case_q = case_q.with_entities(TestCase.id, TestCase.requirement_ids, TestCase.created_at)
+    if owner is not None:
+        case_q = case_q.filter(TestCase.owner == owner, TestCase.owner != "")
+        # Younger cases without linked requirements cannot produce any signal.
+        case_q = case_q.filter((TestCase.created_at < cutoff) | (TestCase.requirement_ids != ""))
     if module_id is not None:
         case_q = case_q.filter(TestCase.module_id.in_(subtree_ids(db, module_id)))
     if q.strip():
@@ -765,6 +777,7 @@ def inspect_stale_cases(
             "size": size,
         }
 
+    paths = {} if summary_only else module_paths(db, library_id)
     case_ids = [c.id for c in cases]
 
     # 1. Execution stats (all-time last_executed_at & total count + recent window count)
@@ -825,6 +838,8 @@ def inspect_stale_cases(
     if all_req_codes:
         for ur in (
             db.query(UserRequirement)
+            .options(load_only(UserRequirement.external, UserRequirement.title, UserRequirement.status,
+                               UserRequirement.stage, UserRequirement.closed_reason, UserRequirement.imported_at))
             .filter(UserRequirement.library_id == library_id, UserRequirement.external.in_(list(all_req_codes)))
             .all()
         ):
@@ -922,10 +937,13 @@ def inspect_stale_cases(
         if reason_filter and reason_filter not in seen_codes:
             continue
 
-        path = paths.get(c.module_id, "")
-        p0, p1, p2, p3 = split_hierarchy(path) if path else (c.product, c.module_name, c.menu_l1, c.menu_l2)
         severity_rank = 0 if "req_cancelled" in seen_codes else (1 if ("req_changing" in seen_codes or "long_unexecuted" in seen_codes or "never_executed" in seen_codes) else 2)
         idle_ref = last_exec_at or c.created_at or now
+        if summary_only:
+            flagged.append((severity_rank, idle_ref, {"case_id": c.id}))
+            continue
+        path = paths.get(c.module_id, "")
+        p0, p1, p2, p3 = split_hierarchy(path) if path else (c.product, c.module_name, c.menu_l1, c.menu_l2)
         flagged.append((
             severity_rank,
             idle_ref,

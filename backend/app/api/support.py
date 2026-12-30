@@ -79,6 +79,7 @@ def submit(content: str = Form(..., max_length=2000), images: list[UploadFile] =
 @router.get("")
 def tickets(response: Response, scope: Literal["mine", "all"] = "mine", status: Status | None = None,
             page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+            ticket_id: int | None = Query(None, ge=1, lt=2**31),
             db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
     query = db.query(SupportTicket)
@@ -86,6 +87,8 @@ def tickets(response: Response, scope: Literal["mine", "all"] = "mine", status: 
         query = query.filter_by(author_id=user.id)
     elif user.role != "admin":
         raise HTTPException(403, "只有管理员可查看全部意见")
+    if ticket_id is not None:
+        query = query.filter_by(id=ticket_id)
     if status:
         query = query.filter_by(status=status)
     total = query.count()

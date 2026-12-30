@@ -29,6 +29,9 @@ def test_manual(client):
     assert "虚拟数字员工" in md.text and "测试点覆盖矩阵" in md.text
     assert "本人工作 → 测试 → 待处理任务" in md.text
     assert "数字人管理 → 测试 → 我的待办" in md.text
+    assert "personal_inbox" in guide.BY_ID["queue"]["related"]
+    assert {"queue", "rd_focus", "story_checks", "rd_delegate", "collaboration", "case_reviews",
+            "test_plans", "execution_center", "rd_patrol", "feedback"} <= set(guide.BY_ID["personal_inbox"]["related"])
     assert "「系统操作指引」右侧的「提意见」" in md.text
     assert "预览生效预期" in md.text and "仅模拟退款" in md.text
     assert "测试执行中心" in md.text and "证据中心" in md.text
@@ -945,6 +948,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("为什么没有追踪明细？", "retention"),
         ("生成的用例漏测了怎么排查？", "diagnose"),
         ("在哪里切换测试和产品角色？", "queue"),
+        ("如何查看首页指派与审核？", "personal_inbox"),
         ("为什么小卡空闲还有待办？", "work_counts"),
         ("待办数和待澄清数为什么不一样？", "work_counts"),
         ("如何分配历史未分配的任务？", "transfer"),
@@ -1536,6 +1540,18 @@ def test_screenshot_context_with_expanded_handbook(client, monkeypatch):
     ("为什么首页待办看不到分配给我的评审单？", "case_reviews", "当前用例库"),
     ("如何从首页待办进入评审单？", "queue", "查看全部待办"),
     ("本人工作旁边的数字包括评审单吗？", "queue", "每张评审单算一项"),
+    ("首页待办怎么按来源筛选？", "personal_inbox", "查看全部待办"),
+    ("传统风格在哪里看指派与审核？", "personal_inbox", "首页 → 我的待办"),
+    ("研发任务和协作待办为什么只有一条？", "personal_inbox", "合并"),
+    ("为什么首页提醒我补派小卡？", "personal_inbox", "去补派"),
+    ("需求变更复核如何从首页回复？", "personal_inbox", "协同复核"),
+    ("测试计划哪些用例会进首页待办？", "personal_inbox", "待分派"),
+    ("哪些执行记录需要我处理？", "personal_inbox", "缺陷草稿"),
+    ("不是评审人也会收到首页待办吗？", "case_reviews", "意见"),
+    ("哪些长期未用的用例会进首页待办？", "personal_inbox", "用例活性复核"),
+    ("首页待办什么时候消失？", "personal_inbox", "刷新"),
+    ("为什么禅道指派给我的需求没进首页待办？", "personal_inbox", "指派人"),
+    ("管理员首页会看到所有处理中的意见吗？", "feedback", "接手"),
     ("关联研发任务太多了怎么选？", "sources", "最多读取 20 个"),
     ("为什么有的草稿没自动修正？", "review", "保留原稿"),
     ("为什么小卡没有帮我自动决策？", "verification", "待你决策"),

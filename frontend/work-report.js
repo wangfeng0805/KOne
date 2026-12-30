@@ -112,10 +112,56 @@ const WorkerRoster = {
     </div>`
 };
 
+const PendingList = {
+  props:{rows:Array,busy:Boolean,label:String},
+  emits:['open'],
+  setup(props) {
+    const open = Vue.ref(false), selected = Vue.ref('');
+    const sources = {patrol:'巡检决策',review:'用例评审',job:'需求分析',delivery:'研发管理',
+      collaboration:'任务协作',recheck:'变更复核',support:'意见反馈',missed_review:'小卡补派',plan:'测试计划',
+      execution:'测试执行',governance:'用例复核'};
+    const source = row => sources[row.kind==='inbox'?row.item.kind:row.kind] || '其他';
+    const counts = Vue.computed(()=>{
+      const result = new Map();
+      for(const row of props.rows) result.set(source(row),(result.get(source(row))||0)+1);
+      return result;
+    });
+    Vue.watch(counts, value=>{
+      if(!value.has(selected.value) || value.size<2) selected.value='';
+      if(props.rows.length<=3) open.value=false;
+    });
+    const visible = Vue.computed(()=>!open.value ? props.rows.slice(0,3) :
+      selected.value ? props.rows.filter(row=>source(row)===selected.value) : props.rows);
+    return {open,selected,visible,counts};
+  },
+  template:`
+    <div v-if="open && counts.size>1" class="nw-filters" role="group" aria-label="按待办来源筛选">
+      <button type="button" :aria-pressed="!selected" @click="selected=''">全部 {{rows.length}}</button>
+      <button type="button" v-for="[name,count] in counts" :key="name" :aria-pressed="selected===name"
+              @click="selected=name">{{name}} {{count}}</button>
+    </div>
+    <ul class="nw-list" :aria-label="label">
+      <li v-for="row in visible" :key="row.key">
+        <button type="button" :disabled="busy" @click="$emit('open',row)">
+          <span><strong :title="row.title">{{row.title}}</strong><small :title="row.summary">{{row.summary}}</small></span>
+          <b>{{row.action}} →</b>
+        </button>
+        <button v-if="row.item.flow_id && row.item.kind!=='collaboration'" type="button" class="nw-flow"
+                :disabled="busy" :aria-label="'查看协作 · '+row.title"
+                @click="$emit('open',{kind:'inbox',item:{...row.item,kind:'collaboration'}})">看协作</button>
+      </li>
+    </ul>
+    <div v-if="rows.length>3" class="nw-foot">
+      <button class="nw-link" type="button" :aria-expanded="open" @click="open=!open;selected=''">
+        {{open?'收起待办':'查看全部待办（'+rows.length+'）'}}
+      </button>
+    </div>`
+};
+
 window.WorkReport = {
-  components:{WorkerRoster, PlatformPanel:window.PlatformPanel, PatrolInbox:window.PatrolInbox},
-  props: {api: Function, user: Object, libraryId:{type:Number,default:1}, busy: Boolean, patrolOnly: Boolean, simple:Boolean, activeJobId:[String,Number], version: Number, personalVersion:Number, productVersion: Number, liveTasks:Array},
-  emits: ['assistant', 'resume', 'retry-read', 'roster', 'worker-changed', 'patrol-update', 'patrol', 'review'],
+  components:{WorkerRoster, PendingList, PlatformPanel:window.PlatformPanel, PatrolInbox:window.PatrolInbox},
+  props: {api: Function, user: Object, libraryId:{type:Number,default:1}, busy: Boolean, todoOnly:Boolean, inboxOpened:Boolean, patrolOnly: Boolean, simple:Boolean, activeJobId:[String,Number], version: Number, personalVersion:Number, productVersion: Number, liveTasks:Array},
+  emits: ['assistant', 'resume', 'retry-read', 'roster', 'worker-changed', 'patrol-update', 'patrol', 'review','inbox-open'],
   setup(props,{emit}) {
     const {ref, computed, watch, onMounted, onUnmounted} = Vue;
     const report = ref(null), loading = ref(false), error = ref(false);
@@ -129,6 +175,10 @@ window.WorkReport = {
       return {key:'review-'+item.id,kind:'review',item,title:'评审单 #'+item.id+' '+item.title,
         summary:parts.join(' · '),action:'去评审'};
     }));
+    const assignedRows = computed(() => (report.value?.inbox || []).map(item => ({
+      key:'inbox-'+item.key,kind:'inbox',item,title:item.title,summary:item.summary,action:item.action
+    })));
+    const standaloneRows = computed(()=>[...reviewRows.value,...assignedRows.value]);
     // The report supplies separate QA data for each section and one authorized product assistant.
     const selectedRole = Vue.reactive({personal:'kasiqa', delegated:'delegated'});
     const sections = computed(() => [
@@ -294,11 +344,13 @@ window.WorkReport = {
       };
       // Interleave queues so a large job backlog can't bury an assigned review or delivery decision.
       const patrol = data.patrol || [], reviews = reviewRows.value, personal = mine?.tasks || [], delegated = team?.tasks || [];
-      for (let i=0; i<Math.max(patrol.length,reviews.length,personal.length,delegated.length); i++) {
+      const assigned = assignedRows.value;
+      for (let i=0; i<Math.max(patrol.length,reviews.length,personal.length,delegated.length,assigned.length); i++) {
         const item = patrol[i];
         if (item) pending.push({key:'patrol-'+item.key,kind:'patrol',item,title:item.title,
           summary:(item.project_name || '巡检')+' · '+item.reason,action:'去决策'});
         if (reviews[i]) pending.push(reviews[i]);
+        if (assigned[i]) pending.push(assigned[i]);
         addJob(personal[i],'本人');
         addJob(delegated[i],delegated[i]?.worker_name || '小卡');
       }
@@ -308,6 +360,7 @@ window.WorkReport = {
       emit(item.retry_read?'retry-read':'resume',item.id,item.worker_id || '');
     }
     function openPending(row) {
+      if (row.kind==='inbox') return emit('inbox-open',row.item);
       if (row.kind==='review') return emit('review',row.item.id);
       if (row.kind==='patrol') return emit('patrol',row.item);
       openJob(row.item);
@@ -360,6 +413,8 @@ window.WorkReport = {
     watch(() => props.version, () => {section.value='delegated';selectedRole.delegated='delegated';selectedId.value='';refresh();});
     watch(() => props.personalVersion, () => {section.value='personal';selectedRole.personal='kasiqa';selectedId.value='';refresh();});
     watch(() => props.productVersion, () => {section.value='personal';selectedRole.personal='product';refresh();});
+    watch(() => props.inboxOpened, (open,previous) => { if(previous && !open) refresh(); });
+    watch(() => props.todoOnly, () => refresh());
     onMounted(() => {
       refresh();
       document.addEventListener('visibilitychange', onVisible);
@@ -370,16 +425,26 @@ window.WorkReport = {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
     });
-    return {report, expanded, allOpen, progress, showAllProgress, nextWork, openJob, reviewRows, openPending, sections, section, current, selectedRole, active, digitalProduct, productOpen, selectedId, rosterChanged, qa, groups, loading, error, refresh, taskOwner, taskSummary, progressText, phases,
+    return {report, assignedRows, standaloneRows, expanded, allOpen, progress, showAllProgress, nextWork, openJob, reviewRows, openPending, sections, section, current, selectedRole, active, digitalProduct, productOpen, selectedId, rosterChanged, qa, groups, loading, error, refresh, taskOwner, taskSummary, progressText, phases,
       handoff, candidates, workerStatus, chooseOwner, saveOwner};
   },
   template: `
-  <template v-if="patrolOnly">
+  <template v-if="todoOnly || patrolOnly">
+    <div v-if="error" class="wr-note" role="alert">待办加载失败，<button type="button" class="nw-link" @click="refresh()">刷新重试</button></div>
+    <section v-else-if="standaloneRows.length" class="work-report" aria-label="指派与审核">
+      <header class="wr-heading">
+        <strong>指派与审核（{{standaloneRows.length}}）</strong>
+        <el-button link type="primary" :loading="loading" @click="refresh()">刷新</el-button>
+      </header>
+      <pending-list label="指派与审核" :rows="standaloneRows" :busy="busy" @open="openPending"/>
+    </section>
+    <template v-if="!todoOnly">
     <patrol-inbox :items="simple && !allOpen ? report?.patrol?.slice(0,3) : report?.patrol" :busy="busy" @patrol="$emit('patrol',$event)"/>
     <button type="button" v-if="simple && report?.patrol?.length>3" class="nw-link" :aria-expanded="allOpen"
             @click="allOpen=!allOpen">{{allOpen?'收起':'查看全部巡检待办（'+report.patrol.length+'）'}}</button>
+    </template>
   </template>
-  <section v-else-if="sections.length || report?.patrol?.length || liveTasks?.length || loading || error" class="work-report" aria-label="今日工作概览" :aria-busy="loading">
+  <section v-else-if="sections.length || assignedRows.length || report?.patrol?.length || liveTasks?.length || loading || error" class="work-report" aria-label="今日工作概览" :aria-busy="loading">
     <header class="wr-heading">
       <strong>{{simple && !expanded ? '今天需要你处理' : '今日工作概览'}}</strong>
       <el-button link type="primary" :loading="loading" @click="refresh()">刷新</el-button>
@@ -407,22 +472,16 @@ window.WorkReport = {
               @click="openJob(nextWork.previous)">
         <b>继续上次</b><strong :title="nextWork.previous.title">{{nextWork.previous.title}}</strong><span aria-hidden="true">→</span>
       </button>
-      <ul v-if="nextWork.pending.length" class="nw-list" aria-label="优先待办">
-        <li v-for="row in (allOpen ? nextWork.pending : nextWork.pending.slice(0,3))" :key="row.key">
-          <button type="button" :disabled="busy || handoff.saving" @click="openPending(row)">
-            <span><strong :title="row.title">{{row.title}}</strong><small :title="row.summary">{{row.summary}}</small></span>
-            <b>{{row.action}} →</b>
-          </button>
-        </li>
-      </ul>
+      <pending-list v-if="nextWork.pending.length" label="优先待办" :rows="nextWork.pending"
+                    :busy="busy || handoff.saving" @open="openPending"/>
       <div v-else-if="!nextWork.previous && !progress.rows.length" class="wr-note">暂无待处理事项</div>
-      <div v-if="nextWork.pending.length>3" class="nw-foot">
-        <button v-if="nextWork.pending.length>3" class="nw-link" type="button" :aria-expanded="allOpen"
-                @click="allOpen=!allOpen">{{allOpen?'收起待办':'查看全部待办（'+nextWork.pending.length+'）'}}</button>
-      </div>
     </template>
     <template v-else>
     <patrol-inbox :items="report?.patrol" :busy="busy || handoff.saving" @patrol="$emit('patrol',$event)"/>
+    <details v-if="assignedRows.length" class="wr-tasks" open>
+      <summary>指派与审核（{{assignedRows.length}}）</summary>
+      <pending-list label="指派与审核" :rows="assignedRows" :busy="busy || handoff.saving" @open="openPending"/>
+    </details>
     <div v-if="error" class="wr-note" role="alert">暂时无法获取工作概览，请刷新重试。</div>
     <div v-else-if="!report" class="wr-note">正在获取工作概览…</div>
     <template v-else-if="current">

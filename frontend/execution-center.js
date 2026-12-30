@@ -2,7 +2,7 @@
 // is shown here, and only until the first claim or a change of execution.
 window.ExecutionCenter = {
   components: {ExecutionDefect:window.ExecutionDefect},
-  props: { api: Function, libraryId: Number },
+  props: { api: Function, libraryId: Number, initialRun: Object },
   emits: ['plans'],
   setup(props) {
     const {ref, computed, reactive, onMounted, onBeforeUnmount} = Vue
@@ -83,11 +83,18 @@ window.ExecutionCenter = {
       filter.value = ''
       assign(data)
     }
-    async function refresh(n = page.value, selected = batch.value?.id) {
+    async function refresh(n = page.value, selected = batch.value?.id, target = null) {
       const data = await get('/batches?library_id=' + props.libraryId + '&page=' + n)
       page.value = n
       batches.value = data.items
       total.value = data.total
+      if (target) {
+        await select(target.batch_id)
+        if (!batch.value.runs.some(r => r.id === target.target_id)) throw Error('执行记录已变更，请刷新待办。')
+        if (!batches.value.some(b => b.id === batch.value.id)) batches.value.push(batch.value)
+        await inspect(target.target_id)
+        return
+      }
       const id = data.items.find(b => b.id === selected)?.id || data.items[0]?.id
       if (id) await select(id)
       else assign(null)
@@ -220,7 +227,7 @@ window.ExecutionCenter = {
       } catch { if (alive && mark === epoch) error.value = '暂时无法更新执行状态，请刷新核对。' }
       finally { polling = false }
     }
-    onMounted(() => { act('加载', () => refresh()); timer = setInterval(poll, 2500) })
+    onMounted(() => { act('加载', () => refresh(1, null, props.initialRun)); timer = setInterval(poll, 2500) })
     onBeforeUnmount(() => { alive = false; clearInterval(timer); close() })
     return {modes,states,results,fmt,page,total,batches,batch,tab,busy,error,filter,creating,plans,scope,form,
       run,choice,code,drawer,manual,sync,note,fix,images,imgList,metrics,rows,origin,act,active,close,select,

@@ -145,6 +145,16 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     await page.goto(origin);
 
     // 1. Navigate to Test Agent -> 测试计划与执行
+    await page.locator('.ks-menu:visible').getByRole('button',{name:'我的待办'}).click();
+    const planCard = page.getByRole('list',{name:'指派与审核'}).getByRole('button',{name:/预发布冒烟计划/});
+    await planCard.waitFor();
+    const scoped = page.waitForRequest(r=>r.url().includes('/api/test-plans/'+pB.id+'?'));
+    await planCard.click();
+    const query = new URL((await scoped).url()).searchParams;
+    assert.equal(query.get('assignee'),'qa_lead');
+    assert.equal(query.get('exec_status'),'unexecuted');
+    await page.locator('.tg-page').getByText('次卡转赠后原码核销拦截',{exact:true}).waitFor();
+    await page.goto(origin);
     await page.getByRole('button', { name: '测试 Agent', exact: false }).first().click();
     const menu = page.locator('.ks-menu:visible');
     assert.ok(await menu.getByRole('button', { name: '测试执行中心', exact: true }).isEnabled());

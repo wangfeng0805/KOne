@@ -175,3 +175,158 @@ def test_legacy_entry_without_title_or_status_is_still_counted(desk):
     db.commit()
     result = ask("bugs", "我的 Bug")
     assert 91 in ids(result) and "未命名" in str(result) and "状态待核对" in str(result)
+
+
+def test_inbox_only_my_open_work_without_chat_limit(desk):
+    from app.services import desk_delivery
+    _, db = desk
+    me = db.get(User, 1)
+    me.role = "admin"
+    db.add_all(Entry(id=i, kind="tickets", project_id=1, fields=dict(
+        title=f"工单{i}", status="待处理", assignee=1, description="保密")) for i in range(60, 82))
+    db.commit()
+    items = desk_delivery.inbox(db, me)
+    assert {r["target_id"] for r in items} == {12, 31, 41, 50, *range(60, 82)}
+    assert len(items) == len({r["key"] for r in items}) == 26
+    assert items[0]["key"] == "delivery:1:tasks:31"
+    assert "审核交互" in items[0]["title"] and "逾期" in items[0]["summary"]
+    assert all(r["kind"] == "delivery" and r["project_id"] == 1 and r["action"] for r in items)
+    assert all(term not in str(items) for term in ("保密", "禁止回显原文", "1234567"))
+    assert not db.new and not db.dirty and not db.deleted
+    project = db.get(Project, 1)
+    project.settings = dict(project.settings, project_status="已关闭")
+    db.commit()
+    assert desk_delivery.inbox(db, me) == []
+
+
+def test_inbox_review_handoffs_acceptance_and_role_gates(desk):
+    from app.services import desk_delivery
+    _, db = desk
+    def add(kind, eid, stage, owner, **fields):
+        db.add(Entry(id=eid, kind=kind, project_id=1, fields=dict(
+            title=f"交接{eid}", status=stage, assignee=owner, **fields)))
+
+    add("requests", 60, "待认领", 3)
+    add("requests", 61, "已通过", 1)
+    add("stories", 62, "待产品评审", 2)
+    add("stories", 63, "待技术评审", 2)
+    add("stories", 64, "待拆分", 2, iteration_id=0)
+    add("tasks", 65, "待设计确认", 2, story_id=20, type="UI")
+    add("tasks", 66, "未开始", 1, story_id=20, type="产品验收")
+    add("bugs", 67, "待项目验证", 3, reporter=1, source="项目组")
+    add("tickets", 68, "已解决", 1)
+    add("iterations", 69, "未开始", 2)
+    add("stories", 70, "草稿", 1, iteration_id=69)
+    add("tasks", 71, "未开始", 1, story_id=70, type="UI")
+    db.commit()
+
+    def items(uid):
+        return {i["target_id"]: i for i in desk_delivery.inbox(db, db.get(User, uid))}
+    assert set(items(1)) == {12, 31, 41, 50, 60, 61, 64, 65, 70}
+    assert set(items(2)) == {40, 43, 62, 63, 69}
+    assert items(2)[63]["action"] == "去评审"
+    assert "待安排迭代" in items(1)[64]["summary"]
+    story = db.get(Entry, 20)
+    story.fields = dict(story.fields, status="测试完毕")
+    db.commit()
+    assert 66 not in items(1)
+    bug = db.get(Entry, 40)
+    bug.fields = dict(bug.fields, status="已关闭")
+    db.commit()
+    assert items(1)[66]["action"] == "去验收"
+
+
+def test_inbox_missing_evidence_then_ready_for_manual_release(desk, monkeypatch):
+    from app.services import desk_delivery, delivery, delivery_evidence
+    _, db = desk
+    team = db.get(Project, 1)
+    team.settings = dict(team.settings, roles={"1": ["产品", "发版", "测试"], "2": ["研发负责人"]})
+    def change(eid, **fields):
+        row = db.get(Entry, eid)
+        row.fields = dict(row.fields, **fields)
+    change(20, status="已验收", plan_id=0, criteria="不得出现在待办的验收原文")
+    change(31, status="已完成")
+    change(32, status="已完成")
+    change(40, status="已关闭")
+    db.commit()
+    me = db.get(User, 1)
+    def items(uid=1):
+        return {i["target_id"]: i for i in desk_delivery.inbox(db, db.get(User, uid))}
+    monkeypatch.setattr(delivery, "can_qa", lambda db, user: False)
+    assert 20 not in items()
+    assert "待完成迭代" in items(2)[6]["summary"]
+    monkeypatch.setattr(delivery, "can_qa", lambda db, user: True)
+    result = items()
+    assert result[20]["evidence"] and result[20]["action"] == "去补证"
+    assert "验收原文" not in str(result) and 1 not in result
+    change(20, review_round_id=999)
+    db.commit()
+    assert 20 not in items()
+    change(20, review_round_id=0)
+    change(6, status="已完成")
+    db.commit()
+    assert 1 not in items()
+    story = dict(db.get(Entry, 20).fields, id=20)
+    task = dict(db.get(Entry, 32).fields, id=32)
+    baseline = delivery_evidence.evaluate(db, [story], [task])[20]["baseline"]
+    db.add(delivery_evidence.Proof(project_id=1, story_id=20, round_id=0, ordinal=1,
+        criterion=story["criteria"], baseline=baseline, task_id=32, plan_id=0, case_id=0,
+        case_revision=0, execution_id=0, actor_id=me.id, recorded_at="2027-01-01",
+        reference="人工核对", result="确认通过"))
+    db.commit()
+    result = items()
+    assert 20 not in result and result[1]["action"] == "去核对发布"
+    assert db.get(Entry, 1).fields["status"] == "计划中"
+    change(20, criteria="验收变更")
+    db.commit()
+    result = items()
+    assert 1 not in result and "失效" in result[20]["summary"]
+
+
+def test_inbox_recheck_invalid_bound_plan_only_for_original_tester(desk, monkeypatch):
+    from app.models import Library, TestCase, TestPlan, TestPlanCase
+    from app.services import delivery, desk_delivery
+    _, db = desk
+    team = db.get(Project, 1)
+    team.settings = dict(team.settings, roles={"1": ["测试"], "2": ["测试", "研发负责人"]})
+    story = db.get(Entry, 20)
+    story.fields = dict(story.fields, status="已验收", plan_id=88, criteria="退款成功")
+    for eid in (31, 32):
+        task = db.get(Entry, eid)
+        task.fields = dict(task.fields, status="已完成")
+    bug = db.get(Entry, 40)
+    bug.fields = dict(bug.fields, status="已关闭")
+    db.add(Library(id=7, name="退款产品"))
+    db.flush()
+    db.add_all([TestCase(id=75, library_id=7, title="当前正式用例"),
+                TestPlan(id=88, library_id=7, name="受限的正式计划")])
+    db.flush()
+    member = TestPlanCase(plan_id=88, case_id=75, exec_status="failed")
+    db.add(member)
+    db.commit()
+
+    def checks(uid):
+        return [i for i in desk_delivery.inbox(db, db.get(User, uid)) if i.get("retest_plan_id")]
+    monkeypatch.setattr(delivery, "can_qa", lambda db, user: True)
+    assert not checks(2)
+    [item] = checks(1)
+    assert item["target_kind"] == "tasks" and item["target_id"] == 32
+    assert item["retest_plan_id"] == 88 and item["retest_library_id"] == 7
+    assert item["action"] == "去复核" and "受限的正式计划" not in str(item)
+    from app.services import home_inbox
+    monkeypatch.setattr(home_inbox.qa_inbox, 'inbox', lambda *_: [
+        dict(kind="plan", target_id=88, summary="1 条阻塞待处理", assignee="tester", exec_status="")])
+    combined = home_inbox.collect(db, db.get(User, 1), 7, can_qa=True)
+    [merged] = [c for c in combined if c["kind"] == "plan" or c.get("retest_plan_id")]
+    assert "正式测试计划" in merged["summary"] and "阻塞" in merged["summary"]
+    assert not merged["assignee"] and not merged["exec_status"]
+    assert len([i for i in desk_delivery.inbox(db, db.get(User, 1)) if i.get("evidence")]) == 1
+    monkeypatch.setattr(delivery, "can_qa", lambda db, user: False)
+    assert not checks(1)
+    monkeypatch.setattr(delivery, "can_qa", lambda db, user: True)
+    member.exec_status = "passed"
+    db.commit()
+    assert not checks(1)
+    story.fields = dict(story.fields, plan_id=999)
+    db.commit()
+    assert not checks(1)  # A deleted plan cannot be opened.

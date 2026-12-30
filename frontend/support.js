@@ -1,6 +1,6 @@
 // Only the selected analysis ID is sent. The server verifies ownership and derives the Story.
 window.SupportCenter = {
-  props: {api:Function, admin:Boolean, initial:String, jobs:{type:Array,default:()=>[]}, currentJobId:String},
+  props: {api:Function, admin:Boolean, initial:String, ticketId:Number, jobs:{type:Array,default:()=>[]}, currentJobId:String},
   emits: ['close'],
   setup(props) {
     const {ref, computed, onMounted, onUnmounted, watch} = Vue;
@@ -11,6 +11,7 @@ window.SupportCenter = {
     const text=ref(''), picker=ref(null), attachments=ref([]);
     const linkedId=ref(props.jobs.some(j=>j.id===props.currentJobId) ? props.currentJobId : '');
     const rows=ref([]), filter=ref(''), page=ref(1), total=ref(0), pageSize=10;
+    const focused=ref(props.ticketId);
     const selected=ref(null), status=ref(''), reply=ref(''), pictures=ref([]), imageError=ref(false);
     const managing=computed(()=>tab.value==='all');
     const stamp=value=>new Date(value).toLocaleString('zh-CN',{
@@ -84,17 +85,21 @@ window.SupportCenter = {
       total.value=0;
       try {
         const query=new URLSearchParams({scope:tab.value,page:target,page_size:pageSize});
+        if (focused.value) query.set('ticket_id',focused.value);
         if (filter.value) query.set('status',filter.value);
         const data=await props.api('/api/support?'+query,{quiet:true});
         rows.value=data.items;
         total.value=data.total;
-        selected.value=data.items.find(item=>item.id===id) || data.items[0] || null;
+        selected.value=focused.value ? data.items.find(item=>item.id===focused.value) :
+          data.items.find(item=>item.id===id) || data.items[0] || null;
+        if (focused.value && !selected.value) error.value='该意见已变更或不可见，请刷新待办。';
       } catch(e) {error.value=e.message;}
       finally {busy.value=false;}
     }
     function change(next) {
       if (busy.value || next===tab.value) return;
       tab.value=next;
+      focused.value=null;
       error.value='';
       filter.value='';
       selected.value=null;
@@ -145,7 +150,7 @@ window.SupportCenter = {
       await load(rows.value.length===1 ? Math.max(page.value-1,1) : page.value);
     }
     return {visible,tabs,tab,change,managing,busy,error,states,text,attachments,picker,add,pick,paste,remove,submit,
-      rows,filter,page,total,pageSize,selected,status,reply,pictures,imageError,load,save,stamp,linkedId};
+      rows,filter,focused,page,total,pageSize,selected,status,reply,pictures,imageError,load,save,stamp,linkedId};
   },
   template:`
   <el-dialog v-model="visible" title="意见反馈" class="support-center" width="min(94vw,720px)" align-center
@@ -186,8 +191,9 @@ window.SupportCenter = {
     </form>
     <template v-else>
       <div class="support-tools">
-        <span>共 {{total}} 条意见</span>
-        <select aria-label="筛选状态" v-model="filter" :disabled="busy" @change="load()">
+        <el-button v-if="focused" link type="primary" :disabled="busy" @click="focused=null;load()">查看全部意见</el-button>
+        <span v-else>共 {{total}} 条意见</span>
+        <select aria-label="筛选状态" v-model="filter" :disabled="busy" @change="focused=null;load()">
           <option value="">全部状态</option>
           <option v-for="(label,k) in states" :key="k" :value="k">{{label}}</option>
         </select>

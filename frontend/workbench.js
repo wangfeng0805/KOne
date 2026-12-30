@@ -557,7 +557,7 @@ window.AgentHub={
             <div class="kw-stack" aria-hidden="true"><i></i><i></i><i></i><b>K</b></div>
           </div>
         </div>
-        <div v-show="personal==='home'"><slot :inRole="!!active"></slot></div>
+        <div v-show="personal==='home' || personal==='todo'"><slot :inRole="!!active" :todoOnly="personal==='todo'"></slot></div>
         <div v-if="!active" v-show="personal==='home'">
           <div v-if="list.length" class="kw-heading"><h2>研发协作</h2><span>按当前账号的业务角色展示</span></div>
           <div class="kw-grid">

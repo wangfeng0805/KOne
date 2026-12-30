@@ -121,6 +121,12 @@ async function main() {
     assert.match(await page.getByPlaceholder('填写实际结果').inputValue(), /剩余三次/);
     await page.getByPlaceholder('填写脱敏记录编号或链接').fill('QA-TRANSFER-001');
     await button('提交复核').click();
+    await button('确认结果').waitFor();
+    await page.evaluate(() => localStorage.setItem('kasi.uiStyle', 'ai'));
+    await page.goto(origin);
+    const todo = page.getByRole('list',{name:'优先待办'});
+    await todo.getByRole('button',{name:/次卡转赠.*待人工复核/}).click();
+    await page.locator('.ec-detail').getByText('执行与证据',{exact:true}).waitFor();
     await button('确认结果').click();
     await button('确认结果').waitFor({ state: 'hidden' });
     assert.equal(await page.locator('.ec-summary strong').last().innerText(), '100%');
