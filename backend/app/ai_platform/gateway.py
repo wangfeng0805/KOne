@@ -163,7 +163,9 @@ class CloudFailure(RuntimeError):
         names = [type(e).__name__ for e in causes]
         self.chain = " → ".join(names)
         self.retryable = True
-        if self.status == 429:
+        if any(isinstance(e, model_settings.CredentialUnavailable) for e in causes):
+            reason, self.retryable = "模型密钥解密失败，请管理员检查数据目录和密钥文件权限", False
+        elif self.status == 429:
             reason = "云端模型限流"
         elif self.status == 408:
             reason = "云端模型请求超时"
@@ -206,6 +208,43 @@ def _openai_params(model, kwargs, *, evaluation):
         kwargs["reasoning_effort"] = "low"
         if not evaluation and kwargs.get("max_completion_tokens"):
             kwargs["max_completion_tokens"] = min(128000, kwargs["max_completion_tokens"] + 2048)
+
+
+def _cloud_completion(active, provider, kwargs):
+    """Use stateless Responses for Sol/Astra tool turns, including the final synthesis."""
+    from types import SimpleNamespace as NS
+    messages = kwargs["messages"]
+    if (provider != "openai" or kwargs["model"] not in ("gpt-6.2-sol", "gpt-6.3-astra")
+            or not (kwargs.get("tools") or any(m["role"] == "tool" for m in messages))):
+        return active.chat.completions.create(**kwargs)
+    items = []
+    for msg in messages:
+        if msg["role"] == "tool":
+            items.append(dict(type="function_call_output", call_id=msg["tool_call_id"], output=msg["content"]))
+            continue
+        if msg.get("content"):
+            items.append(dict(role=msg["role"], content=msg["content"]))
+        for call in msg.get("tool_calls") or []:
+            items.append(dict(type="function_call", call_id=call["id"], **call["function"]))
+    options = dict(model=kwargs["model"], store=False, input=items,
+                   reasoning={"effort": kwargs["reasoning_effort"]})
+    if kwargs.get("tools"):
+        options["tools"] = [{"type":"function", "strict":False, **t["function"]} for t in kwargs["tools"]]
+        options["tool_choice"] = kwargs.get("tool_choice", "auto")
+    if kwargs.get("max_completion_tokens"):
+        options["max_output_tokens"] = kwargs["max_completion_tokens"]
+    response = active.responses.create(**options)
+    if response.status != "completed":
+        raise RuntimeError("模型未完成工具请求")
+    calls = [NS(id=item.call_id, type="function", function=NS(name=item.name, arguments=item.arguments))
+             for item in response.output if item.type == "function_call"]
+    message = NS(role="assistant", content=response.output_text or "", tool_calls=calls)
+    usage = response.usage
+    if usage:
+        usage = NS(prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens,
+                   total_tokens=usage.total_tokens, prompt_tokens_details=usage.input_tokens_details)
+    return NS(model=response.model, choices=[NS(message=message, finish_reason="tool_calls" if calls else "stop")],
+              usage=usage)
 
 
 def _evaluation_route(state, client, scene, route):
@@ -301,7 +340,7 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
                     if client is MANAGED:
                         try:
                             with llm.cloud_client(provider,state) as active:
-                                response = active.chat.completions.create(**kwargs)
+                                response = _cloud_completion(active, provider, kwargs)
                         except Exception as exc:
                             raise CloudFailure(exc, attempt) from None
                     else:

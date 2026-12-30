@@ -318,3 +318,27 @@ def test_change_preserves_inflight_call(client,monkeypatch):
             release.set()
         assert first.result()==BIG
         assert infer()==SMALL
+
+
+def test_saved_but_unreadable_key_is_not_reported_ready(client, caplog):
+    secret = "sk-" + uuid4().hex
+    change(client, 0, credential="openai", key=secret)
+    from pathlib import Path
+    path = Path(settings.DATA_DIR) / "model-secrets.key"
+    backup = path.with_suffix(".backup")
+    path.rename(backup)
+    try:
+        with SessionLocal() as db:
+            models.load(db)
+        assert "model-secrets.key" in caplog.text and secret not in caplog.text
+        def credential():
+            return next(c for c in client.get(URL).json()["credentials"] if c["id"] == "openai")
+        assert credential()["configured"] and not credential()["readable"]
+        with pytest.raises(models.CredentialUnavailable) as caught:
+            models.snapshot().secret("openai")
+        failure = gateway.CloudFailure(caught.value, 0)
+        assert "解密" in str(failure) and not failure.retryable
+        assert not path.exists()
+    finally:
+        backup.rename(path)
+    assert credential()["readable"]

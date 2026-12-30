@@ -26,6 +26,12 @@ def calls(monkeypatch):
     def send(request):
         body = json.loads(request.content)
         log.append((str(request.url), request.headers['authorization'], body))
+        if request.url.path.endswith("/responses"):
+            return httpx.Response(200, json=dict(
+                id="resp_test", object="response", status="completed", model=body["model"],
+                output=[dict(type="function_call", call_id="call_1", name="propose_cases", arguments="{}")],
+                usage=dict(input_tokens=100, output_tokens=20, total_tokens=120,
+                           input_tokens_details=dict(cached_tokens=12))))
         return httpx.Response(200, json=dict(
             id="test", object="chat.completion", created=1, model=body["model"],
             choices=[dict(index=0, finish_reason="stop", message=dict(
@@ -276,7 +282,7 @@ def test_new_models_support_tools_vision_and_structured_output(calls, monkeypatc
     monkeypatch.setattr(models, "_state", models.State(mode="chatgpt", choices={"chatgpt": profile}))
     tools = [dict(type="function", function=dict(name="propose_cases"))]
     messages = [dict(role="user", content="测试")]
-    gateway.complete(llm.chat_client(), "kasiqa.generate", messages=messages, tools=tools,
+    result = gateway.complete(llm.chat_client(), "kasiqa.generate", messages=messages, tools=tools,
                      tool_choice="auto", max_tokens=8192, temperature=.3)
     gateway.complete(llm.chat_client(), "guide.answer", messages=messages,
                      response_format={"type": "json_object"}, max_tokens=120)
@@ -285,10 +291,18 @@ def test_new_models_support_tools_vision_and_structured_output(calls, monkeypatc
                      messages=[dict(role="user", content=[image])], max_tokens=120)
     assert len(calls) == 3
     for (_, _, body), budget in zip(calls, [8192, 120, 120]):
+        if budget == 8192 and effort == "low":
+            assert calls[0][0].endswith("/responses") and body["store"] is False
+            assert body["reasoning"]["effort"] == effort and body["max_output_tokens"] == 10240
+            assert result.choices[0].message.tool_calls[0].id == "call_1"
+            assert result.usage.prompt_tokens == 100 and result.usage.completion_tokens == 20
+            assert body["tools"][0]["name"] == "propose_cases"
+            continue
         assert body["model"] == model and body["reasoning_effort"] == effort
         assert body["max_completion_tokens"] == budget + (2048 if effort == "low" else 0)
         assert not {"temperature", "max_tokens", "thinking"} & body.keys()
-    assert calls[0][2]["tools"] == tools and calls[0][2]["tool_choice"] == "auto"
+    if effort == "none":
+        assert calls[0][2]["tools"] == tools and calls[0][2]["tool_choice"] == "auto"
     assert calls[1][2]["response_format"] == {"type": "json_object"}
     assert calls[2][2]["messages"][0]["content"] == [image]
 
@@ -337,3 +351,19 @@ def test_evaluation_never_inherits_job_retries(calls, monkeypatch):
             gateway.complete(gateway.MANAGED, "kasiqa.analyze", evaluation_route="openai:gpt-6-luna", messages=[])
     assert len(attempts) == len(rows) == 1
     assert rows[0].status == "error"
+
+
+def test_sol_tool_output_is_paired_without_server_history(calls):
+    messages = [
+        {"role": "user", "content": "查规则"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "已查到规则"},
+    ]
+    gateway.complete(llm.chat_client(), "kasiqa.analyze", messages=messages, max_tokens=512)
+    url, _, body = calls[0]
+    assert url.endswith("/responses") and body["store"] is False
+    assert body["input"][1:] == [
+        dict(type="function_call", call_id="call_1", name="lookup", arguments="{}"),
+        dict(type="function_call_output", call_id="call_1", output="已查到规则"),
+    ]

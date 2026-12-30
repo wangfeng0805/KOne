@@ -1,6 +1,7 @@
 """Single-process model policy. Publish an immutable snapshot only after SQL commit."""
 from dataclasses import dataclass, field
 import json
+import logging
 import os
 from pathlib import Path
 import threading
@@ -53,6 +54,10 @@ LOCAL_NAMES = {"qwen3.8:27b-q4_K_M": "Qwen3.8 27B", "qwen3:8b": "Qwen3 8B"}
 _lock = threading.Lock()
 
 
+class CredentialUnavailable(RuntimeError):
+    """Saved credentials cannot be decrypted with the current data directory."""
+
+
 @dataclass(frozen=True)
 class State:
     revision: int = 0
@@ -63,6 +68,12 @@ class State:
     def configured(self, cid):
         return bool(self.sealed[cid]) if cid in self.sealed else bool(_env(cid))
 
+    def readable(self, cid):
+        try:
+            return bool(self.secret(cid))
+        except CredentialUnavailable:
+            return False
+
     def secret(self, cid):
         if cid not in self.sealed:
             return _env(cid)
@@ -71,7 +82,7 @@ class State:
         try:
             return _cipher(False).decrypt(self.sealed[cid].encode()).decode()
         except (ValueError, OSError, InvalidToken):
-            raise RuntimeError("模型密钥不可用，请联系管理员检查密钥文件") from None
+            raise CredentialUnavailable("模型密钥不可用，解密失败，请管理员检查数据目录中的密钥文件") from None
 
 
 _state = State()
@@ -85,6 +96,9 @@ def load(db):
     global _state
     row = db.get(Policy, 1, populate_existing=True)
     _state = State(row.revision, row.mode, row.choices, row.sealed) if row else State()
+    for cid in CREDENTIALS:
+        if _state.configured(cid) and not _state.readable(cid):
+            logging.getLogger(__name__).error("模型密钥解密失败 (%s)，请检查 DATA_DIR/model-secrets.key 及权限", cid)
 
 
 def _env(cid):
@@ -243,7 +257,7 @@ def public(state, inventory):
                            resolved=routes(state,state.mode,key)[0].partition(":")[2]))
     labels = {"chat":"DeepSeek" if chat_provider()=="deepseek" else "云端对话",
               "vision":"云端视觉", "embed":"云端向量", "openai":"OpenAI"}
-    keys = [dict(id=k,label=labels[k],host=_host(k),configured=state.configured(k),
+    keys = [dict(id=k,label=labels[k],host=_host(k),configured=state.configured(k),readable=state.readable(k),
                  source=("saved" if k in state.sealed else "env") if state.configured(k) else "none")
             for k in CREDENTIALS]
     provider = embedding_provider(state, state.mode)

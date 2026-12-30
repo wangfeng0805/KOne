@@ -435,8 +435,9 @@ window.ModelSettings = {
             <p v-else class="ms-warning" role="alert">{{transportNotice}}。</p>
             <section class="ms-provider" v-for="cred in settings.credentials" :key="cred.id">
               <div class="ms-title"><strong>{{cred.label}}</strong>
-                <span class="ms-status" :class="{online:cred.configured}">{{cred.source==='env'?'环境变量':cred.configured?'已配置':'未配置'}}</span>
+                <span class="ms-status" :class="{online:cred.configured && cred.readable!==false}">{{!cred.configured?'未配置':cred.readable===false?'已配置 · 解密失败':cred.source==='env'?'环境变量 · 本机可用':'已配置 · 本机可用'}}</span>
               </div>
+              <p v-if="cred.configured && cred.readable===false" class="ms-warning" role="alert">请核对服务的 DATA_DIR、原 model-secrets.key 文件及权限，勿清除密钥。修复后刷新配置。</p>
               <span class="ms-caption">{{cred.host}}</span>
               <div v-if="cred.id==='openai'" id="ms-openai-key">
                 <p v-if="keyHelp" role="alert" class="ms-warning">请先添加 OpenAI 密钥，再选择 ChatGPT 模式。{{visionNotice}}{{allowKeys?'':transportNotice+'。'}}</p>

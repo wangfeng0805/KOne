@@ -320,6 +320,7 @@ def test_chapter_questions(client):
         ("modes", "如何一键切换到 ChatGPT 模式？", "GPT-6"),
         ("modes", "点击 ChatGPT 模式没有反应怎么办？", "刷新配置"),
         ("credentials", "云端视觉已配置，为什么还不能切换 ChatGPT 模式？", "独立"),
+        ("credentials", "云端密钥已配置却提示解密失败怎么办？", "model-secrets.key"),
         ("credentials", "OpenAI 密钥能填在 DeepSeek 栏吗？", "拦截"),
         ("guide", "ChatGPT 模式下如何发送指引截图？", "本次"),
         ("scene_models", "选了 GPT 为什么仍然无法识别附件图片？", "附件图片"),
