@@ -332,6 +332,7 @@ const workbenchApp = createApp({
     BugIntake:window.BugIntake, EnterpriseKnowledge:window.EnterpriseKnowledge, ArchiveKnowledge:window.ArchiveKnowledge,
     PrdTemplates:window.PrdTemplates, PrdFiles:window.PrdFiles, FeatureTreeNav:window.FeatureTreeNav, FeatureWorkspace:window.FeatureWorkspace,
     TestPlansView:window.TestPlansView, CaseReviewsView:window.CaseReviewsView,
+    ExecutionCenter:window.ExecutionCenter,
   },
   setup() {
     const employees = reactive([{id: 1, name: '测试助手1', state: {}, progress: '待命'}]);

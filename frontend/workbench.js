@@ -20,10 +20,8 @@ window.TestRail={
     <strong>{{native?'AI 工作空间':'测试 Agent · 小卡'}}</strong>
     <template v-if="native"><button :class="{current:page==='analysis'}" @click="$emit('go','analysis')">AI 对话</button><p style="padding:0 16px;color:#71829a;font-size:12px">需求、用例与覆盖矩阵可从助手快捷入口打开</p></template>
     <template v-else>
-    <button v-for="(label,key) in {overview:'测试工作台',cases:'用例管理',plans:'测试计划与执行',reviews:'用例评审与复核',analysis:'AI对话',matrix:'测试点覆盖矩阵'}" :key="key"
+    <button v-for="(label,key) in {overview:'测试工作台',cases:'用例管理',plans:'测试计划与执行',execution:'测试执行中心',reviews:'用例评审与复核',analysis:'AI对话',matrix:'测试点覆盖矩阵'}" :key="key"
       :class="{current:page===key}" @click="$emit('go',key)">{{label}}</button>
-    <small>规划中</small>
-    <button v-for="name in ['自动化测试']" :key="name" disabled>{{name}}</button>
     </template>
   </nav>`
 };
@@ -602,7 +600,7 @@ window.AgentHub={
           </section>
           <el-button v-if="previewRole && live" link @click="demo=!demo">{{demo?'返回真实需求':'查看流程演示'}}</el-button>
           <div v-if="active.id==='kasiqa'" class="kw-grid kw-qa">
-            <button class="kw-card" v-for="(label,id) in {cases:'用例管理',plans:'测试计划与执行',reviews:'用例评审与复核',analysis:'AI对话',matrix:'测试点覆盖矩阵'}" :key="id" @click="$emit('workspace',id)"><b>{{label}}</b><p>{{({cases:'查找、维护和导出团队测试用例',plans:'管理多测试计划独立执行结果，查看版本/模块/执行人统计',reviews:'在线评审用例并跟踪修改闭环，自动提醒复核长期未执行用例',analysis:'提问、分析需求，从文档或 Bug 生成测试用例',matrix:'查看生成前的范围审核及用例承接记录'})[id]}}</p><strong>进入 →</strong></button>
+            <button class="kw-card" v-for="(label,id) in {cases:'用例管理',plans:'测试计划与执行',execution:'测试执行中心',reviews:'用例评审与复核',analysis:'AI对话',matrix:'测试点覆盖矩阵'}" :key="id" @click="$emit('workspace',id)"><b>{{label}}</b><p>{{({cases:'查找、维护和导出团队测试用例',plans:'管理多测试计划独立执行结果，查看版本/模块/执行人统计',execution:'按风险分批核验用例，查看证据和复测记录',reviews:'在线评审用例并跟踪修改闭环，自动提醒复核长期未执行用例',analysis:'提问、分析需求，从文档或 Bug 生成测试用例',matrix:'查看生成前的范围审核及用例承接记录'})[id]}}</p><strong>进入 →</strong></button>
           </div>
           <project-preview v-if="selected==='project' && !realPage" :stage="stage" :item="projectItem"
             @choose="projectSection(stage,$event)" @select="projectSection"/>

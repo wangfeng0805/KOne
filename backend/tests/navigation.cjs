@@ -153,6 +153,8 @@ const {once}=require('node:events');
     await page.locator('.tg-tabs .active').filter({hasText:'长期未使用自动复核'}).waitFor();
     await command('多维统计报告');
     await page.locator('.tg-tabs .active').filter({hasText:'多维统计报告'}).waitFor();
+    await command('证据中心','测试执行中心');
+    await button('新建执行批次').waitFor();
     await command('测试计划');
     await page.locator('.tg-tabs .active').filter({hasText:'测试计划与执行'}).waitFor();
     await personal('AI Native 风格');
@@ -184,7 +186,7 @@ const {once}=require('node:events');
     const prompt=home.locator('.hc-composer textarea');
     assert.match(await prompt.getAttribute('placeholder'),/^写 PRD、/);
     const member=await audit(pm.user);
-    for(const label of ['用户与角色','新建用户','系统参数配置','意见管理','操作日志','导入用例','写用例','测试用例库','模型配置'])
+    for(const label of ['用户与角色','新建用户','系统参数配置','意见管理','操作日志','导入用例','写用例','测试用例库','测试执行中心','模型配置'])
       assert.ok(!member.includes(label),'unexpected '+label);
     await command('调用统计');
     await page.locator('.ap-usage-tabs [aria-pressed=true]').filter({hasText:'调用统计'}).waitFor();
@@ -199,7 +201,7 @@ const {once}=require('node:events');
       assert.equal(await prompt.inputValue(),'');
       const labels=await audit(current.user);
       const qa=job==='QA';
-      for(const title of ['上传文件','常用提问','技能','历史对话','操作日志','新建测试计划','长期未使用自动复核','多维统计报告','业务规则','上传文档（含 Figma）'])
+      for(const title of ['上传文件','常用提问','技能','历史对话','操作日志','新建测试计划','测试执行中心','长期未使用自动复核','多维统计报告','业务规则','上传文档（含 Figma）'])
         assert.equal(labels.includes(title),qa,username+' '+title);
       for(const title of ['安全事件','权限管理','新建用户','导入链接','知识访问策略','意见管理','模型配置','管理员'])
         assert.ok(!labels.includes(title),'unexpected '+title);

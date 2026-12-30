@@ -1,0 +1,20 @@
+.execution-defect { container-type:inline-size; border-top:1px solid #dce2ed; margin-top:18px; padding:16px 0 8px; min-width:0; font-size:14px; overflow-wrap:anywhere; }
+.execution-defect p { margin:8px 0 12px; color:#52637c; line-height:1.65; font-size:13px; }
+.execution-defect a { color:#2459c1; font-weight:600; }
+.execution-defect .xd-line { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.execution-defect .xd-line > span { color:#52637c; font-size:13px; }
+.execution-defect .xd-line > .el-button { margin-left:0; }
+.execution-defect .xd-fields { display:grid; grid-template-columns:1fr 1fr 1.3fr; gap:0 10px; }
+.execution-defect .xd-form .el-form-item { margin-bottom:12px; }
+.execution-defect .xd-form .el-form-item__label { margin-bottom:4px; }
+.execution-defect .xd-form .el-select { width:100%; }
+.execution-defect .xd-confirm { padding:10px 12px; background:#f2f6ff; border-radius:8px; }
+.execution-defect .xd-confirm p { margin-top:0; color:#243d66; }
+.execution-defect .xd-confirm .xd-line { justify-content:flex-end; margin-top:10px; }
+.execution-defect .xd-warning { color:#8b4d00; background:#fff8e5; padding:8px 10px; border-radius:6px; }
+.execution-defect > textarea { box-sizing:border-box; width:100%; font:inherit; }
+
+@container (max-width:440px) {
+  .execution-defect .xd-fields, .execution-defect .xd-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .execution-defect .xd-fields > :last-child { grid-column:1/-1; }
+}

@@ -123,6 +123,7 @@ def test_draft_step_refers_to_its_clone(client, monkeypatch):
 def test_automation_contract_is_read_only(client):
     capability = client.get("/api/meta").json()["automation"]
     assert capability["enabled"] is False and "规划中" in capability["reason"]
+    assert "测试执行中心" in capability["reason"] and "次卡转赠" in capability["reason"]
     path = create(client, steps=[{"step": "查看"}])
     case = client.get(path).json()
     assert case["execution_reference"] == {"case_id": case["id"], "revision": 1,

@@ -107,9 +107,9 @@
 .ka-page .kw-account,.ka-page .kw-staff{background:#fff;padding:18px;border-radius:9px}
 @media(max-width:900px){.ka-page{padding:16px}.ka-tools{padding:5px 8px;gap:2px}.ka-tools b{display:none}.ka-tools button:not(.el-button){padding:7px;font-size:13px}.ka-tools .copilot-button{padding:4px;font-size:12px}.ka-page .kw-staff{padding:8px}.ka-page .el-tabs__item{padding-inline:10px}}
 @media(min-width:1250px){
- .kw-content .kw-heading+.kw-grid:has(>.kw-card:nth-child(5)){grid-template-columns:repeat(6,minmax(0,1fr))}
- .kw-grid:has(>.kw-card:nth-child(5))>.kw-card{grid-column:span 2}
- .kw-grid:has(>.kw-card:nth-child(5))>.kw-card:nth-child(n+4){grid-column:span 3}
+ .kw-content .kw-heading+.kw-grid:has(>.kw-card:nth-child(5):last-child){grid-template-columns:repeat(6,minmax(0,1fr))}
+ .kw-grid:has(>.kw-card:nth-child(5):last-child)>.kw-card{grid-column:span 2}
+ .kw-grid:has(>.kw-card:nth-child(5):last-child)>.kw-card:nth-child(n+4){grid-column:span 3}
 }
 .ks-layout{display:flex;flex:1;min-height:0;min-width:0;position:relative}
 .ks-layout>.body{flex:1;height:auto;min-width:0;min-height:0}

@@ -51,7 +51,7 @@
       user: { type: Object, default: () => ({}) },
       suggestedScope: { type: Object, default: () => ({}) },
     },
-    emits: ['open-case', 'changed'],
+    emits: ['open-case', 'changed', 'execution'],
     setup(props, { emit, expose }) {
       const mode = ref('plans'); // 'plans' | 'stats'
       const loading = ref(false);
@@ -746,6 +746,12 @@
           <el-button v-if="mode==='plans' && !activePlan" type="primary" :loading="planModal.preparing" @click="openCreatePlan">＋ 新建测试计划</el-button>
         </header>
 
+        <div class="tg-notice">
+          <span>计划执行进度含阻塞和跳过。分批核验、查看实际验证覆盖率和证据，请到测试执行中心。批次结果默认不写回计划。</span>
+          <div class="spacer"></div>
+          <el-button size="small" type="primary" plain @click="$emit('execution')">打开测试执行中心</el-button>
+        </div>
+
         <!-- ==================== 视图 1A：测试计划列表 ==================== -->
         <template v-if="mode==='plans' && !activePlan">
           <div class="tg-card tg-toolbar">
@@ -781,7 +787,7 @@
                 <el-tag size="small" :type="PLAN_STATUS_TYPES[p.status] || 'info'">{{ p.status_label }}</el-tag>
               </div>
 
-              <div class="tg-meter" :title="'通过 '+p.metrics.passed+' / 失败 '+p.metrics.failed+' / 阻塞 '+p.metrics.blocked+' / 未执行 '+p.metrics.unexecuted">
+              <div class="tg-meter" :title="'通过 '+p.metrics.passed+' / 失败 '+p.metrics.failed+' / 阻塞 '+p.metrics.blocked+' / 跳过 '+p.metrics.skipped+' / 未执行 '+p.metrics.unexecuted">
                 <i class="seg-passed" :style="{width: pct(p.metrics.passed, p.metrics.total)}"></i>
                 <i class="seg-failed" :style="{width: pct(p.metrics.failed, p.metrics.total)}"></i>
                 <i class="seg-blocked" :style="{width: pct(p.metrics.blocked, p.metrics.total)}"></i>

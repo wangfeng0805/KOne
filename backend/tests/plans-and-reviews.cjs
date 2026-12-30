@@ -146,12 +146,17 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
 
     // 1. Navigate to Test Agent -> 测试计划与执行
     await page.getByRole('button', { name: '测试 Agent', exact: false }).first().click();
-    // Ensure 自动化测试 remains disabled while 测试计划与执行 and 用例评审与复核 are enabled
-    assert.ok(await page.locator('.ks-menu:visible').getByRole('button', { name: '自动化测试', exact: true }).isDisabled());
-    await page.locator('.ks-menu:visible').getByText('测试计划与执行', { exact: true }).click();
+    const menu = page.locator('.ks-menu:visible');
+    assert.ok(await menu.getByRole('button', { name: '测试执行中心', exact: true }).isEnabled());
+    assert.equal(await menu.getByText('自动化测试', { exact: true }).count(), 0);
+    await menu.getByText('测试计划与执行', { exact: true }).click();
     const tg = page.locator('.tg-page');
     await tg.getByText('V3.2 会员回归计划').waitFor();
     await tg.getByText('V3.3 预发布冒烟计划').waitFor();
+    await tg.getByText(/执行进度含阻塞和跳过/).waitFor();
+    await tg.getByRole('button', { name: '打开测试执行中心', exact: true }).click();
+    await page.getByRole('button', { name: '新建执行批次', exact: true }).waitFor();
+    await menu.getByText('测试计划与执行', { exact: true }).click();
 
     // A scoped plan can reference the same unclassified case and resolve its UAT override.
     await tg.getByText(`#${pA.id} V3.2 会员回归计划`).click();

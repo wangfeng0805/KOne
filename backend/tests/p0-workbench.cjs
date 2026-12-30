@@ -200,9 +200,13 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       }
       await button('测试 Agent').click();
       await side.getByText('测试工作台',{exact:true}).waitFor();
-      assert.deepEqual(await side.locator('button:not(:disabled)').allTextContents(),['返回首页','测试工作台','用例管理','测试计划与执行','用例评审与复核','AI对话','测试点覆盖矩阵']);
-      assert.deepEqual(await side.locator('button:disabled').allTextContents(),['自动化测试']);
-      assert.deepEqual(await page.locator('.kw-qa b').allTextContents(),['用例管理','测试计划与执行','用例评审与复核','AI对话','测试点覆盖矩阵']);
+      const qaPages=['用例管理','测试计划与执行','测试执行中心','用例评审与复核','AI对话','测试点覆盖矩阵'];
+      assert.deepEqual(await side.locator('button:not(:disabled)').allTextContents(),['返回首页','测试工作台',...qaPages]);
+      assert.equal(await side.locator('button:disabled').count(),0);
+      assert.deepEqual(await page.locator('.kw-qa b').allTextContents(),qaPages);
+      await page.locator('.kw-qa .kw-card').filter({hasText:'测试执行中心'}).click();
+      await side.locator('button.current').filter({hasText:'测试执行中心'}).waitFor();
+      await button('新建执行批次').waitFor();
       await side.getByText('测试点覆盖矩阵',{exact:true}).click();
       const demo=page.locator('.matrix-example');
       await demo.getByText('全部 8',{exact:true}).waitFor();

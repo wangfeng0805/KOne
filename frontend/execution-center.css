@@ -1,0 +1,68 @@
+/* Execution center and teleported run drawer share the same type scale. */
+.ec-main.el-main { min-width:0; padding:24px clamp(16px,3vw,48px); background:#f5f7fb; overflow:auto }
+.ec-shell,.ec-detail,.ec-dialog { color:#182f52; font-size:14px; line-height:1.55; overflow-wrap:anywhere }
+.ec-shell { max-width:1220px; margin:auto; container-type:inline-size }
+.ec-shell h2,.ec-shell h3,.ec-detail h3 { margin:0; font-size:18px; line-height:1.45 }
+.ec-shell h2 { font-size:23px }
+.ec-shell p,.ec-dialog p,.ec-detail p,.ec-detail>span { color:#516583; margin:5px 0 0; font-size:13px; line-height:1.65 }
+.ec-line,.ec-actions { display:flex; align-items:center; flex-wrap:wrap; gap:10px; min-width:0 }
+.ec-line { justify-content:space-between }
+.ec-actions>.el-button+.el-button { margin-left:0 }
+.ec-pilot,.ec-pair { margin:18px 0; padding:16px 20px; background:#eef4ff; border-radius:12px; border:1px solid #cedffd }
+.ec-pilot strong { color:#204ead; font-size:16px }
+.ec-tabs { border-bottom:1px solid #d8e1ee; margin-bottom:16px }
+.ec-tabs button:not(.el-button) { font:inherit; font-weight:600; border:0; border-bottom:3px solid transparent; padding:10px 8px; background:none; color:#50627d; cursor:pointer }
+.ec-tabs button.on:not(.el-button) { color:#2359d5; border-color:currentColor }
+.ec-filter .el-select { width:min(100%,480px) }
+.ec-filter span,.ec-item span,.ec-detail .ec-line span { font-size:13px; color:#526483 }
+.ec-summary,.ec-proof { display:grid; gap:14px; grid-template-columns:repeat(2,minmax(0,1fr)); margin:14px 0 }
+.ec-summary article,.ec-card,section.ec-detail,.ec-empty { background:white; border:1px solid #dce4f0; border-radius:12px; padding:18px 20px }
+.ec-summary strong { font-size:22px; color:#2555c5; font-variant-numeric:tabular-nums }
+.ec-summary article+article strong { color:#097366 }
+.ec-summary .el-progress { margin:11px 0 8px }
+.ec-empty { text-align:center; padding:44px 10px }
+.ec-table { margin-top:12px; max-height:46vh; overflow:auto }
+.ec-item { display:grid; align-items:center; grid-template-columns:minmax(0,1fr) 54px 138px 76px 70px; gap:10px; padding:14px 8px; border-top:1px solid #e6ebf4 }
+.ec-item.chosen,.ec-item:hover { background:#f5f8ff }
+.ec-item .el-button { margin:0 }
+.ec-mode { background:#f1f4f8; padding:2px 8px; border-radius:5px; justify-self:start; font-size:13px; font-weight:600 }
+.ec-mode.live,.ec-passed { background:#e5f6f0; color:#0b735d!important }
+.ec-mode.simulation,.ec-blocked,.ec-note { background:#fff6e5; color:#905213!important }
+.ec-failed,.ec-error { background:#fff1f1; color:#b82d36!important }
+.ec-error,.ec-note,.ec-review { border-radius:8px; margin:12px 0!important; padding:10px 14px }
+.ec-fields { display:grid; grid-template-columns:2fr 1fr 1fr; gap:12px; margin:12px 0 20px }
+.ec-dialog label>.el-select,.ec-dialog label>.el-input { display:block; margin-top:4px }
+.ec-dialog label>.el-input .el-input__wrapper { display:flex }
+.ec-checks { max-height:32vh; overflow:auto; margin:12px 0; border-block:1px solid #dce4f0 }
+.ec-checks label { display:block; padding:10px 6px; cursor:pointer }
+.ec-checks label:hover { background:#f2f6fe }
+.ec-checks label span,.ec-checks small { color:#5a7090; margin:0 6px }
+.ec-checks input,.ec-detail input[type=radio] { accent-color:#2454c4; vertical-align:middle }
+section.ec-detail { margin:14px 0 32px }
+.ec-detail.el-drawer { color:#172e52 }
+.ec-detail .el-drawer__header { margin-bottom:0; color:#213656; font-weight:600 }
+.ec-detail .el-drawer__body { padding:18px 24px }
+.ec-detail .ec-steps { border-block:1px solid #e4e9f2; padding:12px 0; margin:16px 0; font-size:14px }
+.ec-detail summary { color:#305991; font-weight:600; cursor:pointer }
+.ec-steps li { margin:6px 0; white-space:pre-wrap }
+.ec-pad { margin:14px 0 }
+.ec-detail .ec-actual { font-size:14px; color:#233959; white-space:pre-wrap }
+.ec-review { background:#f0f5ff }
+.ec-review .ec-actions { margin-top:8px; justify-content:flex-end }
+.ec-pair code { display:block; margin-top:12px; background:white; color:#2b456d; padding:10px; border-radius:6px; user-select:all }
+.ec-code { font-size:16px }
+.ec-proof { grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr)) }
+.ec-proof article { padding:14px; border:1px solid #dce4f0; border-radius:8px; min-width:0 }
+.ec-proof .el-image { display:block; cursor:zoom-in; height:160px; margin-top:10px; border-radius:6px; background:#f4f7fc }
+@container (max-width:700px) {
+  .ec-summary { grid-template-columns:1fr }
+  .ec-item { grid-template-columns:auto 1fr auto auto; gap:5px }
+  .ec-item>div { grid-column:1/-1 }
+  .ec-item>span:nth-child(4) { display:none }
+  .ec-card { padding:12px }
+}
+@media (max-width:600px) {
+  .ec-fields { grid-template-columns:1fr 1fr }
+  .ec-fields>label:first-child { grid-column:1/-1 }
+  .ec-pilot,.ec-detail .el-drawer__body { padding:12px }
+}

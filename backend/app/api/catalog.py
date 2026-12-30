@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api", tags=["catalog"])
 def meta(user: User = Depends(require_qa)):
     return {"case_types": CASE_TYPES, "stages": STAGES, "statuses": STATUSES, "sources": SOURCES,
             "priorities": [1, 2, 3, 4],
-            "automation": {"enabled": False, "reason": "自动执行规划中，当前不会操作业务系统"}}
+            "automation": {"enabled": False, "reason": "通用自动执行规划中。要验证次卡转赠，请从「测试执行中心」创建执行批次。"}}
 
 
 @router.get("/libraries")

@@ -335,7 +335,7 @@ def test_stale_case_detection_and_freshness_acknowledgment(client):
 
 
 def test_permissions_and_automation_boundary_preserved(client):
-    # 自动执行必须仍处于严格禁用预留状态（R-PLAN-05）
+    # 通用用例执行保持禁用。次卡转赠试点只从执行中心发起（R-PLAN-05）。
     meta = client.get("/api/meta").json()
     assert meta["automation"]["enabled"] is False
 

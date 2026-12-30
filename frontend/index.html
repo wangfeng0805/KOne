@@ -456,7 +456,7 @@
               <el-dropdown-item command="req">批量设置研发需求ID…</el-dropdown-item>
               <el-dropdown-item command="move">移动到菜单路径…</el-dropdown-item>
               <el-dropdown-item disabled divided>
-                <span :title="meta.automation?.reason || '当前不会操作业务系统'">自动执行（规划中）</span>
+                <span :title="meta.automation?.reason || '次卡转赠试点请从测试执行中心进入'">自动执行（规划中）</span>
               </el-dropdown-item>
               <el-dropdown-item command="remove" divided style="color:var(--el-color-danger)">删除所选用例…</el-dropdown-item>
             </el-dropdown-menu></template>
@@ -633,8 +633,11 @@
 
       <el-main v-if="workspace==='plans'" class="main" style="padding:0">
         <test-plans-view :suggested-scope="planScope" :token="token" ref="plansViewRef" :api="api" :library-id="libraryId" :tree="tree" :user="user"
-                         @open-case="openCase" @changed="onGovernanceChanged"></test-plans-view>
+                         @open-case="openCase" @changed="onGovernanceChanged" @execution="enterQA('execution')"></test-plans-view>
       </el-main>
+
+      <execution-center v-if="workspace==='execution'" :key="libraryId" :api="api" :library-id="libraryId"
+                        @plans="enterQA('plans')"></execution-center>
 
       <el-main v-if="workspace==='reviews'" class="main" style="padding:0">
         <case-reviews-view :token="token" ref="reviewsViewRef" :api="api" :library-id="libraryId" :tree="tree" :user="user"
@@ -1712,7 +1715,7 @@
               <el-button v-if="editing.id && simple.savedCase===editing.id && !pendingDraft" @click="openQuickPlanModal([editing])">加入测试计划</el-button>
               <el-button type="primary" :loading="accepting || uploadingCase" :disabled="!!pendingDraft && (busy || reviewRequired(draftCard))" @click="saveCase">{{ pendingDraft ? '保存并入库' : '保存' }}</el-button>
               <el-button @click="editorOpen=false">返回</el-button>
-              <el-tooltip v-if="editing.id" :content="meta.automation?.reason || '当前不会操作业务系统'">
+              <el-tooltip v-if="editing.id" :content="meta.automation?.reason || '次卡转赠试点请从测试执行中心进入'">
                 <span class="automation-reserved" tabindex="0"><el-button disabled>自动执行（规划中）</el-button></span>
               </el-tooltip>
               <span v-if="editing.id" class="muted" style="margin-left:12px">来源：{{ meta.sources[editing.source] }} · 创建人：{{ editing.created_by || editing.owner || '—' }} · 更新人：{{ editing.updated_by || '—' }} · 第 {{ editing.revision }} 版</span>
@@ -2008,6 +2011,10 @@
 <link rel="stylesheet" href="/static/case-expectations.css">
 <script src="/static/case-expectations.js"></script>
 <script src="/static/test-plans.js"></script>
+<link rel="stylesheet" href="/static/execution-defect.css">
+<link rel="stylesheet" href="/static/execution-center.css">
+<script src="/static/execution-defect.js"></script>
+<script src="/static/execution-center.js"></script>
 <script src="/static/case-reviews.js"></script>
 <link rel="stylesheet" href="/static/delivery.css">
 <link rel="stylesheet" href="/static/delivery-overview.css">
