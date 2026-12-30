@@ -54,8 +54,8 @@ const frame = file + '?node-id=2-35';
       return {};
     });
     await page.evaluate(() => void Vue.createApp(ArchiveKnowledge, {
-      api: window.archiveApi, libraryId: 2, canManage: true,
-    }).use(ElementPlus).mount('#app'));
+      api: (url,opts) => url.includes('/asset?') ? fetch(url,opts) : window.archiveApi(url,opts), libraryId: 2, canManage: true,
+    }).provide('canDownloadOriginal',Vue.ref(true)).use(ElementPlus).mount('#app'));
     await page.getByRole('button', {name: /上传文档.*Figma/}).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByText(/Figma.*待核验/).first().waitFor();

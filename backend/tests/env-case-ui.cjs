@@ -39,7 +39,7 @@ const root=path.resolve(__dirname,'../../frontend');
         history.unshift({revision:2,snapshot:structuredClone(row)});
       }
       const data={
-        '/api/auth/me':{username:'tester'},'/api/libraries':[{id:1}],
+        '/api/auth/me':{username:'tester',transfer:{export:true}},'/api/libraries':[{id:1}],
         '/api/meta':{case_types:[],stages:[],statuses:{active:'正常'},sources:{}},
         '/api/libraries/1/modules':[],'/api/libraries/1/scope':{projects:['甲客户/移动端'],customers:['甲客户'],environments:['UAT'],tags:[]},
         '/api/cases':{items:[row],total:1},'/api/cases/1':row,'/api/cases/1/history':history,

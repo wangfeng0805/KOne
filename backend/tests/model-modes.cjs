@@ -149,7 +149,7 @@ const root = path.resolve(__dirname,'../../frontend');
     await switchStyle('传统风格');
     assert.equal(await menu.count(),0);
     await page.locator('.ks-menu').getByText('产品 Agent',{exact:true}).click();
-    const product=page.locator('.ap-product input[aria-label="产品问题"]');
+    const product=page.locator('.ap-product [aria-label="产品问题"]');
     const ask=async mode=>{
       await page.locator('.ap-product').getByText('全部已授权产品知识',{exact:true}).waitFor();
       return start('退票条件','/api/platform/product',mode,product);
