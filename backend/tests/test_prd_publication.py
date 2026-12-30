@@ -10,6 +10,48 @@ from app.services import enterprise as ek, feature_prd
 from test_delivery_bugs import engine, project
 from test_delivery_intake import REQUEST, STORY
 from test_delivery_review import materials, ref
+from test_object_images import bucket
+
+
+@pytest.mark.parametrize('migrate', [False, True])
+def test_product_preview_only_uses_exact_reviewed_image(engine, project, materials, bucket, migrate):
+    from app.models import FeaturePrdImage
+    from app.services import object_storage
+    from test_archive_reading import _png
+    _, post, _ = project
+    story, _, client, auth = materials
+    with Session(engine) as db:
+        img = db.get(FeaturePrdImage, '1' * 32)
+        img.data = _png()
+        if migrate:
+            object_storage.store(db, img)
+        db.add(FeaturePrdImage(id='a'*32, feature_id=1, actor='pm', created_at=img.created_at,
+                               media_type='image/png', data=_png("blue")))
+        db.commit()
+    first = feature_prd._image_path(1, 1, '1' * 32)
+    second = feature_prd._image_path(1, 1, 'a' * 32)
+    body = f'# 首节\n![确认]({first})\n\n## 审核\n![确认]({second})'
+    submit(post, story, edit(engine, body))
+    edit(engine, '本次未经批准的草稿')
+    approve(post, story)
+    with Session(engine) as db:
+        src = db.query(EnterpriseSource).one()
+        src.allow_product = True
+        db.commit()
+        pid = f'ek:{src.id}:{src.revision}:2'
+        citation, = ek.resolve(db, 'pm', None, [pid], space_id='*')
+    assert '/images/' not in citation['text'] and '配图说明' in citation['text']
+    page = client.get(citation['local_url'], headers=auth['pm']).json()
+    image, other = page['images']
+    assert image['ref'] != other['ref']
+    assert page['body_text'] == body.replace(first, image['ref']).replace(second, other['ref'])
+    assert page['line'] == 4
+    assert client.get(image['url'], headers=auth['pm']).status_code == 200
+    with Session(engine) as db:
+        db.get(FeaturePrdImage, '1' * 32).attached = False
+        db.commit()
+    assert client.get(image['url'], headers=auth['pm']).status_code == 404
+    assert client.get(other['url'], headers=auth['pm']).status_code == 200
 
 
 @pytest.fixture(autouse=True)

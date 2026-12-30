@@ -90,7 +90,12 @@ window.ProductAnswer=(()=>{
         clearInterval(clock)
         if(running)clock=setInterval(()=>{now.value=Date.now()},1000)
       },{immediate:true})
-      function close(){request?.abort();doc.value=null;opened.value=false}
+      function close(){
+        request?.abort()
+        doc.value?.media.close()
+        doc.value=null
+        opened.value=false
+      }
       onBeforeUnmount(()=>{clearInterval(clock);close()})
       async function read(s){
         if(!/^\/api\/enterprise\/product-citations\/ek:[0-9]+:[0-9]+:[0-9]+(?:\?learn=true)?$/.test(s.local_url))return
@@ -103,7 +108,8 @@ window.ProductAnswer=(()=>{
           if(ctl.signal.aborted)return
           raw.value=false
           const line=Math.max(1,Math.min(data.body_text.split('\n').length,Number(data.line)||1))
-          doc.value={...data,line,links:zentaoLinks(data)}
+          const media=window.ProductMedia.open(p.api,s.local_url,data.images)
+          doc.value={...data,line,links:zentaoLinks(data),media}
           await nextTick()
           locate()
         }catch(e){if(!ctl.signal.aborted)error.value=e.message||'本地资料暂时不可用，请重新提问。'}
@@ -163,7 +169,7 @@ window.ProductAnswer=(()=>{
             <a v-for="z in doc.links" :key="z.url" :href="z.url" :title="z.url" target="_blank" rel="noopener noreferrer">{{z.label}} ↗</a>
           </div>
           <div class="pq-text pq-preview" ref="reader" tabindex="0" aria-label="文档内容">
-            <product-document :text="doc.body_text" :line="doc.line" :raw="raw"></product-document>
+            <product-document :text="doc.body_text" :line="doc.line" :raw="raw" :media="doc.media"></product-document>
           </div>
         </div>
         <p v-else-if="error" role="alert">{{error}}</p>

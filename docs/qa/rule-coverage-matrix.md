@@ -146,7 +146,7 @@
 | `R-EK-31` 委派测试点引用已批准设计 | `test_business_rules.py`, `test_operation_guide.py` | `business-rules.cjs` | `KONE-REG-206` | 禅道委派须显式勾选知识库。核对同库、AI 授权、客户覆盖、版本、厂商及撤权重检，禁止替换旧引用、模拟或双审读取和自动入库 |
 | `R-EK-32` 标准产品学习 | `test_product_stream.py`, `test_product_citations.py`, `test_operation_guide.py` | `product-flows.cjs` | `KONE-REG-216` | 复核岗位、当前修订公开、双重引用授权、标准产品、项目和对话边界、附件提取及历史回填 |
 | `R-EK-33` 问答处理过程 | `test_product_stream.py`, `test_ai_activity.py` | `product-flows.cjs` | `KONE-REG-217` | 本地模拟慢响应，部署后复核代理不缓冲事件 |
-| `R-EK-34` 本地引用与外部参考 | `test_product_citations.py`, `test_operation_guide.py`, `product-document.test.cjs` | `product-flows.cjs` | `KONE-REG-218` | 本地原件和快照、宽表与多行单元格、定位高亮、原文切换、禅道原链接及语雀飞书参考、仅问答、撤权和换版。真实源站权限另验 |
+| `R-EK-34` 本地引用与外部参考 | `test_product_citations.py`, `test_prd_publication.py`, `test_operation_guide.py`, `product-document.test.cjs` | `product-flows.cjs` | `KONE-REG-218` | 本地原件和快照、宽表与多行单元格、定位高亮、原文切换、归档与评审版配图、表格内图、流程图缩放与源码、缺图与外链、禅道原链接及语雀飞书参考、仅问答、撤权和换版。真实源站权限另验 |
 | `R-EK-35` 项目授权和文档分级 | `test_knowledge_acl.py`, `test_product_citations.py`, `test_product_stream.py`, `test_archive_objects.py`, `test_figma.py` | `knowledge-access.cjs`, `product-flows.cjs` | `KONE-REG-230`, `KONE-REG-231`, `KONE-REG-232` | 核对历史客户项目归属、公开学习与云端传输分别按当前修订授权 |
 
 ## 06 · 模型治理、执行追踪与运维反馈（`R-GOV-*`）

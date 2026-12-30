@@ -102,7 +102,37 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[s])
         '| 25 | 延期 | — | — | 1 次 | 2 次 | 按自然月统计 | 人工核对 |  |  |  |',
         '', '## 补充说明','**示例数据**，具体权益以当季会员方案为准。'].join('\n')
       const original=window.workspaceFetch
+      // 模拟私有图片接口。原文中的外部地址、跨修订地址和任意相对路径均不能直接加载。
+      const docPath='/api/enterprise/product-citations/ek:6:1:9'
+      const imagePath=docPath+'/images/'+'a'.repeat(32)
+      const lines=['## 会员卡开通流程','核对购卡条件后，按下图确认会员状态。','```mermaid',
+        'flowchart LR','A[提交申请] --> B{符合条件？}','B -->|是| C[开通会员卡]','B -->|否| D[补充资料]','```',
+        '## 权益示例','![会员卡示例](./img/card.png)','| 项目 | 样式 |','|---|---|',
+        '| 绑定确认 | <img src="./img/card.png" alt="卡片缩略图" onerror="alert(1)"> |',
+        '![外链](https://example.test/tracker) ![越界](other.png) ![缺图](gone.png)',
+        '~~~mermaid','stateDiagram-v2','[*] --> Active','Active --> Expired','~~~',
+        '```mermaid','not a diagram','```',
+        '```mermaid','flowchart TD','%% @kone-diagram {"nodes":[{"id":"A","type":"round","text":"激活"}],"edges":[]}','```']
+      window.imageReads=0
       window.workspaceFetch=(url,opts)=>{
+        if(url===docPath)return Promise.resolve(Response.json({title:'会员卡操作说明',storage:'本地 OSS',revision:1,
+          line:5,location:'开通流程 · 第 5 行',body_text:lines.join('\n'),images:[
+            {ref:'./img/card.png',url:imagePath},{ref:'other.png',url:imagePath.replace(':1:9',':2:9')},
+            {ref:'https://example.test/tracker',url:'https://example.test/tracker'},
+            {ref:'gone.png',url:docPath+'/images/'+'b'.repeat(32)}]}))
+        if(url===imagePath){
+          if(!opts.headers.Authorization || opts.cache!=='no-store')throw Error('图片未携带认证或允许缓存')
+          window.imageReads++
+          const canvas=document.createElement('canvas')
+          canvas.width=1200;canvas.height=360
+          const ctx=canvas.getContext('2d')
+          ctx.fillStyle='#163467';ctx.fillRect(0,0,1200,360)
+          ctx.fillStyle='#87c7ff';ctx.font='bold 28px Arial';ctx.fillText('KASI ONE    /    MEMBER',64,76)
+          ctx.fillStyle='white';ctx.font='bold 54px Arial';ctx.fillText('年度会员卡',64,173)
+          ctx.font='32px Arial';ctx.fillText('已激活   ·   可使用会员权益',64,265)
+          return new Promise(resolve=>canvas.toBlob(b=>resolve(new Response(b))))
+        }
+        if(url.startsWith(docPath+'/images/'))return Promise.resolve(new Response('',{status:404}))
         if(url==='/api/enterprise/product-citations/ek:2:1:9'){
           if(!opts.headers.Authorization)throw Error('引用缺少认证')
           return Promise.resolve(Response.json({title:'退票规则',storage:'本地 OSS',revision:1,line:2,body_text:'会员卡\n核对转赠记录\n结束'}))
@@ -126,7 +156,8 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[s])
               {id:'ek:4:1:9',title:'会员权益方案',revision:1,text:sheet.split('\n').slice(4,8).join('\n'),
                local_url:'/api/enterprise/product-citations/ek:4:1:9',zentao_links:links},
               {id:'ek:5:1:9',title:'保密',revision:1,text:'核准摘要',summary_only:true,
-               zentao_links:links,local_url:'/api/enterprise/product-citations/ek:4:1:9'}
+               zentao_links:links,local_url:'/api/enterprise/product-citations/ek:4:1:9'},
+              {id:'ek:6:1:9',title:'会员卡操作说明',revision:1,text:'会员卡开通流程',local_url:docPath}
             ]}})
             ctrl.close()
           }
@@ -185,6 +216,58 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[s])
     await shot('sheet-small')
     await page.keyboard.press('Escape')
     await local.waitFor({state:'hidden'})
+    await page.setViewportSize({width:1366,height:900})
+    const wrong=[]
+    page.on('request',req=>{if(/example\.test|other\.png|card\.png|ek:6:2:9/.test(req.url()))wrong.push(req.url())})
+    const media=dialog.locator('.pq-source').filter({hasText:'会员卡操作说明'})
+    await media.locator('summary').click()
+    await media.getByRole('button',{name:/查看本地原文/}).click()
+    const flow=local.locator('.pq-hit .pq-figure img')
+    const thumbnail=local.locator('img[alt="会员卡示例"]')
+    await flow.waitFor()
+    await thumbnail.waitFor()
+    await shot('illustrated')
+    for(const picture of [flow,thumbnail]){
+      assert.match(await picture.getAttribute('src'),/^blob:/)
+      await picture.click()
+      const viewer=page.locator('.el-image-viewer__wrapper:visible')
+      await viewer.waitFor()
+      const image=viewer.locator('img').first()
+      await image.evaluate(img=>img.decode())
+      await image.hover()
+      const old=await image.evaluate(el=>el.style.transform)
+      assert.ok((await image.boundingBox()).width>(await picture.boundingBox()).width)
+      if(picture===flow)await shot('enlarged')
+      await page.mouse.wheel(0,-130)
+      await page.waitForFunction(before=>document.querySelector('.el-image-viewer__wrapper img').style.transform!==before,old)
+      await page.keyboard.press('Escape')
+      await viewer.waitFor({state:'hidden'})
+      assert.ok(await local.isVisible())
+    }
+    await local.locator('td .pq-figure').scrollIntoViewIfNeeded()
+    await local.locator('td img[alt="卡片缩略图"]').waitFor()
+    assert.equal(await page.evaluate(()=>window.imageReads),1)
+    await local.getByText(/外链图片未加载/).waitFor()
+    await local.getByText(/缺图.*暂不可用/).waitFor()
+    await local.locator('.pq-text').evaluate(el=>el.scrollTop=el.scrollHeight)
+    await local.getByText('not a diagram').waitFor()
+    await page.waitForFunction(()=>document.querySelectorAll('.pq-local .pq-diagram img').length===3)
+    assert.deepEqual(wrong,[])
+    const blob=await thumbnail.getAttribute('src')
+    await local.getByRole('button',{name:'原文',exact:true}).click()
+    assert.equal(await local.locator('mark').textContent(),'A[提交申请] --> B{符合条件？}')
+    assert.equal(await local.locator('img').count(),0)
+    await local.getByRole('button',{name:'排版预览'}).click()
+    await page.setViewportSize({width:390,height:844})
+    await flow.waitFor()
+    await flow.click()
+    await page.locator('.el-image-viewer__wrapper:visible').waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.el-image-viewer__wrapper:visible').waitFor({state:'hidden'})
+    assert.ok(await local.evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+    await page.keyboard.press('Escape')
+    await local.waitFor({state:'hidden'})
+    assert.equal(await page.evaluate(url=>fetch(url).then(()=>true,()=>false),blob),false)
     await page.setViewportSize({width:1366,height:900})
     await ask('网络异常时的追问')
     await dialog.locator('.pq-progress[open]').waitFor()
@@ -254,7 +337,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[s])
     await staff.locator('.pq-local:visible mark').getByText(/示例转赠时限为 3 天/).waitFor()
     assert.ok(await staff.locator('.pq-local:visible').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
     assert.deepEqual(errors,[])
-    console.log('PASS real product stream, authorized local citation, tables, mobile location, Zentao links, failure and reset')
+    console.log('PASS real product stream, authorized local citation, tables, image and diagram zoom, mobile location, Zentao links, failure and reset')
   }finally{
     await browser?.close()
     proc.kill()

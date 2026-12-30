@@ -39,3 +39,26 @@ test('问答切片重复的 Excel 表头不需要分隔行，普通文字和代�
   const blocks=parse('选项 A | B\n\n```\n|字段|含义|\n|---|---|\n|x|y|\n```')
   assert.ok(!blocks.some(b=>b.type==='table'))
 })
+const {imageParts}=require('../../frontend/product-document.js')
+test('支持 Mermaid 围栏、原生图和独立流程图，跨行引用保留源行号',()=>{
+  const body=['## 会员开卡','```mermaid','flowchart LR','A[开卡] -->|成功| B[生效]','```','',
+    'graph TD','A --> B','','~~~mermaid','flowchart LR','%% @kone-diagram {"nodes":[],"edges":[]}','~~~',
+    '## 说明','```txt','flowchart LR','A-->B','```'].join('\n')
+  const blocks=parse(body,4)
+  const charts=blocks.filter(b=>b.type==='diagram')
+  assert.deepEqual(charts.map(b=>[b.start,b.end]),[[2,5],[7,8],[10,13]])
+  assert.equal(charts[0].text,'flowchart LR\nA[开卡] -->|成功| B[生效]')
+  assert.match(charts[2].text,/@kone-diagram/)
+  assert.equal(blocks.find(b=>b.text==='说明').start,14)
+  assert.equal(blocks.filter(b=>b.type==='table').length,0)
+})
+test('图片按文中顺序拆分，混排、同格多图、HTML 图片及语雀 bin 引用可识别',()=>{
+  const text='步骤 ![表单](./files/a.png "标题")<br><img alt="示例" src="./img/p.bin" width="20" onerror="x"> 完成'
+  const parts=imageParts(text)
+  assert.deepEqual(parts.filter(p=>p.ref),[{ref:'./files/a.png',alt:'表单'},{ref:'./img/p.bin',alt:'示例'}])
+  assert.equal(parts[0].text,'步骤 ')
+  assert.equal(parts.at(-1).text,' 完成')
+  assert.equal(imageParts('`![代码](a.png)` <img data-src="a.png">').some(p=>p.ref),false)
+  assert.equal(imageParts('![图注](citation-media/123)').at(0).ref,'citation-media/123')
+  assert.deepEqual(imageParts('![电话[已脱敏]示例](citation-media/a)'),[{ref:'citation-media/a',alt:'电话[已脱敏]示例'}])
+})

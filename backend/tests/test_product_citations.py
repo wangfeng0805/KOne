@@ -1,7 +1,9 @@
 """产品知识问答引用只打开本次获准的版本，归档对象仍经服务端代理。"""
 from datetime import datetime, timezone
+from io import BytesIO
 
 import pytest
+from PIL import Image, PngImagePlugin
 
 from app.ai_platform.records import Profile
 from app.config import settings
@@ -11,6 +13,7 @@ from app.services import archive_knowledge, enterprise, llm, object_storage
 from app.services.auth import create_token
 from test_feature_specs import client, isolate_features
 from test_object_images import bucket
+from test_archive_reading import _png
 
 BODY = "# 退票规则\n\n## 次卡\n次卡转赠退款按实付金额结算。"
 
@@ -53,6 +56,165 @@ def _reader(role):
             db.add(Profile(user_id=user.id, jobs=[role] if role else []))
         db.commit()
         return {"Authorization": "Bearer " + create_token(user)}
+
+
+def test_image_reference_survives_redaction_of_numeric_filename_and_caption(client, bucket, tmp_path):
+    filename = "diagram-13800000000-1234567812345678.png"
+    (tmp_path / filename).write_bytes(_png())
+    text = f'{BODY}\n![登记13800000000示例]({filename})\n<img src="{filename}">'
+    hit, _, _ = _publish(tmp_path, body=text)
+    data = client.get(hit["local_url"]).json()
+    image, = data["images"]
+    assert "13800000000" not in str(data) and filename not in str(data)
+    assert image["alt"] == "登记[已脱敏]示例"
+    assert data["body_text"].count(image["ref"]) == 2
+    assert client.get(image["url"]).status_code == 200
+
+
+def test_preview_uses_scoped_oss_without_original_or_foreign_resources(client, bucket, tmp_path):
+    pic = tmp_path / "flow chart.png"
+    meta = PngImagePlugin.PngInfo()
+    meta.add_text("Comment", "private metadata")
+    Image.new("RGB", (2500, 500), "red").save(pic, pnginfo=meta)
+    raw = pic.read_bytes()
+    source = "./flow%20chart.png"
+    (tmp_path / "example.png").write_bytes(_png())
+    text = (f"{BODY}\n![流程]({source}?size=1#fragment)\n![重复]({source})"
+            '\n`![示例](example.png)`\n<img data-src="example.png">'
+            '\n~~~md\n![示例](example.png)\n~~~'
+            '\n![外链](https://example.org/image.png)\n![越界](../outside.png)\n![缺失](missing.png)')
+    hit, _, did = _publish(tmp_path, body=text)
+    pic.write_bytes(_png("blue"))
+    auth = _reader("PM")
+    data = client.get(hit["local_url"], headers=auth).json()
+    image, = data["images"]
+    assert image["ref"].startswith("citation-media/") and image["alt"] == "流程"
+    assert f"![流程]({image['ref']})" in data["body_text"] and source not in data["body_text"]
+    assert "archive_id" not in data and "kone/v1" not in str(image)
+    path = image["url"]
+    assert path.startswith(hit["local_url"] + "/images/")
+    assert client.get(path, headers={"Authorization": ""}).status_code == 401
+    assert client.get(path + "x", headers=auth).status_code == 404
+    assert client.get(path.replace(":1:2/", ":1:1/"), headers=auth).status_code == 404
+    assert client.get(path + "?learn=true", headers=auth).status_code == 404
+    preview = client.get(path, headers=auth)
+    assert preview.status_code == 200 and preview.headers["cache-control"] == "private, no-store"
+    assert preview.content != raw and b"private metadata" not in preview.content
+    with Image.open(BytesIO(preview.content)) as out:
+        assert out.size == (2048, 410) and out.getpixel((0, 0))[0] > 240
+    assert client.get(f"/api/enterprise/archive/{did}/asset", params={"ref":source}, headers=auth).status_code == 403
+    assert bucket.reads[-1].startswith("kone/v1/asset/")
+    bucket.files[bucket.reads[-1]] = b"corrupt"
+    assert client.get(path, headers=auth).status_code == 503
+
+
+def test_learning_preview_checks_legacy_local_file_and_current_policy(client, bucket, tmp_path):
+    (tmp_path / "flow.png").write_bytes(_png())
+    hit, _, did = _publish(tmp_path, body=BODY + '\n<img src="flow.png">')
+    with SessionLocal() as db:
+        db.get(ArchiveDocument, did).object_manifest = {}
+        db.commit()
+    _public(client, hit)
+    auth = _reader("DEV")
+    image, = client.get(hit["local_url"] + "?learn=true", headers=auth).json()["images"]
+    path = image["url"]
+    assert path.endswith("?learn=true")
+    assert client.get(path, headers=auth).status_code == 200
+    assert not bucket.reads
+    assert client.get(path.split("?")[0], headers=auth).status_code == 403
+    with SessionLocal() as db:
+        from app.models.knowledge import KnowledgePolicy
+        db.get(KnowledgePolicy, hit["source_id"]).allow_original = False
+        db.commit()
+    assert client.get(path, headers=auth).status_code == 404
+
+
+def test_preview_stops_on_revoke_while_reading_oss(client, bucket, tmp_path, monkeypatch):
+    (tmp_path / "flow.png").write_bytes(_png())
+    hit, _, _ = _publish(tmp_path, body=BODY + "\n![说明](flow.png)")
+    image, = client.get(hit["local_url"]).json()["images"]
+    original = object_storage.read_file
+
+    def revoke(key):
+        with SessionLocal() as db:
+            db.get(EnterpriseSource, hit["source_id"]).allow_ai = False
+            db.commit()
+        return original(key)
+
+    monkeypatch.setattr(object_storage, "read_file", revoke)
+    assert client.get(image["url"]).status_code == 404
+    assert client.get(image["url"]).status_code == 404
+
+
+def test_previews_only_accept_verified_yuque_bin_png_and_current_origin(client, bucket, tmp_path):
+    ref = "img/abcdefghijklmnop/aa11" + "b" * 20 + "-123456.bin"
+    file = tmp_path / ref
+    file.parent.mkdir(parents=True)
+    file.write_bytes(_png())
+    hit, _, did = _publish(tmp_path, body=BODY + f"\n![核验]({ref})")
+    assert client.get(hit["local_url"]).json()["images"] == []
+    with SessionLocal() as db:
+        object_storage.recover_exported_png(db, db.get(ArchiveDocument, did), ref)
+        db.commit()
+    file.unlink()
+    item, = client.get(hit["local_url"]).json()["images"]
+    assert item["ref"].startswith("citation-media/") and client.get(item["url"]).status_code == 200
+    with SessionLocal() as db:
+        db.get(ArchiveDocument, did).body_text += "刚修改的未发布内容"
+        db.commit()
+    assert client.get(hit["local_url"]).json()["images"] == []
+    assert client.get(item["url"]).status_code == 404
+
+
+def test_previews_reject_invalid_images_cross_library_and_new_revision(client, bucket, tmp_path):
+    from app.models import Library
+
+    (tmp_path / "a.png").write_bytes(b"<svg/>")
+    hit, _, did = _publish(tmp_path, body=BODY + "\n![文件](a.png)")
+    item, = client.get(hit["local_url"]).json()["images"]
+    assert client.get(item["url"]).status_code == 404
+    with SessionLocal() as db:
+        library = Library(name="引用隔离测试")
+        db.add(library)
+        db.flush()
+        db.get(ArchiveDocument, did).library_id = library.id
+        db.commit()
+        assert client.get(hit["local_url"]).json()["images"] == []
+        assert client.get(item["url"]).status_code == 404
+        db.get(ArchiveDocument, did).library_id = 1
+        db.get(EnterpriseSource, hit["source_id"]).revision += 1
+        db.commit()
+        db.delete(library)
+        db.commit()
+    assert client.get(item["url"]).status_code == 404
+
+
+def test_svg_preview_never_returns_xml_even_when_renderer_fails(client, bucket, tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from app.services import svg_preview
+
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="50" height="40"/>'
+    (tmp_path / "flow.svg").write_bytes(svg)
+    hit, _, _ = _publish(tmp_path, body=BODY + "\n![流程](flow.svg)")
+    image, = client.get(hit["local_url"]).json()["images"]
+    seen = []
+
+    def render(data):
+        seen.append(data)
+        return _png()
+
+    monkeypatch.setattr(svg_preview, "render", render)
+    result = client.get(image["url"])
+    assert result.status_code == 200 and seen == [svg]
+    assert b"<svg" not in result.content and result.headers["content-type"] == "image/jpeg"
+    monkeypatch.setattr(svg_preview, "render", lambda data: data)
+    assert client.get(image["url"]).status_code == 404
+
+    def unavailable(data):
+        raise HTTPException(503, "不可用")
+
+    monkeypatch.setattr(svg_preview, "render", unavailable)
+    assert client.get(image["url"]).status_code == 503
 
 
 @pytest.mark.parametrize("url", ["", "https://www.yuque.com/example/repo/refund"])

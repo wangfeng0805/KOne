@@ -7,8 +7,8 @@ export function diagram(text){
   if(meta){
     return URL.createObjectURL(new Blob([renderDiagramSVG(meta)],{type:'image/svg+xml'}))
   }
-  if(text.length>6000 || text.split('\n').length>120 ||
-    !/^(graph|flowchart)\s+(TD|TB|LR|RL|BT)\b/.test(text.trim())) throw Error('暂不支持此图')
+  if(text.length>6000 || text.split('\n').length>160 ||
+    !/^(?:(?:graph|flowchart)\s+(?:TD|TB|LR|RL|BT)|stateDiagram(?:-v2)?)\b/i.test(text.trim())) throw Error('暂不支持此图')
   const svg=renderMermaidSVG(text,{font:'sans-serif',bg:'#f7faff',fg:'#183057',
     accent:'#2156d4',border:'#98b8ed',surface:'#fff',padding:20})
     .replace(/@import[^;]*?display=swap'\);/g,'').replace(/@import\s+url\([^)]+\);/g,'')

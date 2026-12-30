@@ -61,10 +61,13 @@ node backend/tests/operation-guide.cjs
 
 `KONE-REG-218` 用宽表格和多行单元格复现原文排版问题。引用落在单元格第二行时，检查「定位引用」能否高亮正确的表格行，并对照「原文」。在引用和本地原文分别检查可用的禅道原链接，另测只有编号、占位链接和仅问答账号。外部链接用模拟页面核对新窗口和目标地址，真实源站的登录与访问权限另验。
 
+为同一引用准备含本地配图的正文与表格，分别核对私有 OSS 和未迁移的存储。用不同图片区分锁定的 PRD 评审版、新草稿和评论，验证只显示所引版本的正文配图。点击图片、原生流程图和支持的 Mermaid 流程图，检查缩放和 Esc 返回。缺图或外链不能妨碍阅读正文，不支持的流程图可回查源码。模拟仅有摘要、撤权和换版，复查旧预览地址无法复用。另用 `KONE-REG-216` 验证上传附件仍只用提取的文字，回填历史问题不带附件。
+
 ```bash
-(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_product_stream.py tests/test_product_citations.py tests/test_home_prd_job.py tests/test_home_requests.py tests/test_operation_guide.py tests/test_guide_updates.py)
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_product_stream.py tests/test_product_citations.py tests/test_prd_publication.py tests/test_home_prd_job.py tests/test_home_requests.py tests/test_operation_guide.py tests/test_guide_updates.py)
 node backend/tests/home-prd-upload.cjs
 node --test backend/tests/product-document.test.cjs
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_svg_preview.py)
 node backend/tests/product-flows.cjs
 node backend/tests/workspace-assistant.cjs
 node backend/tests/operation-guide.cjs

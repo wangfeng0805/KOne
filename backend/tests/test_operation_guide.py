@@ -116,7 +116,7 @@ def test_navigation_paths_in_manual(client):
         "rd_cockpit": ("需求中心 → 决策与度量 → 研发决策驾驶舱", "需求池权限"),
         "ai_efficiency": ("需求中心 → 决策与度量 → AI 效能评估", "平台管理 → AI 服务 → AI 效能评估"),
         "admin": ("成员与权限", "权限管理", "安全事件", "AI 效能评估"),
-        "product": ("首页 → 产品 Agent → 产品知识问答", "标准产品", "查看本地原文", "排版预览", "定位引用", "禅道原链接"),
+        "product": ("首页 → 产品 Agent → 产品知识问答", "标准产品", "查看本地原文", "排版预览", "定位引用", "禅道原链接", "按 Esc 返回文档"),
         "roles": ("平台管理 → 成员与权限 → 用户与角色", "新建用户", "标准产品学习", "平台管理 → 成员与权限 → 权限管理"),
         "ai_security": ("平台管理 → 成员与权限 → 安全事件",),
         "knowledge_access": ("平台管理 → 成员与权限 → 安全事件",),
@@ -237,6 +237,15 @@ def test_chapter_questions(client):
         ("product", "产品问答在哪里打开禅道原链接？", "新窗口"),
         ("product", "为什么有些引用没有禅道原链接？", "不会按编号拼接链接"),
         ("knowledge_access", "仅问答账号能打开引用里的禅道原链接吗？", "只有摘要权限"),
+        ("product", "产品问答里怎么放大查看图片和流程图？", "缩放"),
+        ("product", "查看本地原文时，表格里的图片在哪里？", "表格单元格"),
+        ("product", "本地原文里的流程图没画出来，怎么查源码？", "「原文」核对源码"),
+        ("product", "引用里的图片不显示，会自动从外网加载吗？", "外链图片不会自动加载"),
+        ("product", "看引用配图会把原图发给模型吗？", "不会把原图发送给模型"),
+        ("product", "上传给产品问答的截图和引用配图有什么区别？", "本轮背景"),
+        ("product", "上传给产品问答的截图和引用配图有什么区别？", "PRD 评审版"),
+        ("knowledge_access", "能看产品问答里的配图就能下载原件吗？", "下载原件另需文件授权"),
+        ("image_storage", "产品问答里的配图还没迁到 OSS，能看吗？", "原数据库或磁盘"),
         ("story_desk", "需求全景能用禅道编号查吗？", "本地编号"),
         ("story_desk", "传统风格首页哪些功能是演示？", "查看流程演示"),
         ("story_desk", "产品 Agent 和测试工作台在哪里看真实需求？", "研发需求与验收"),
@@ -467,7 +476,7 @@ def test_chapter_questions(client):
 
 def test_image_storage_guide():
     article = guide.BY_ID["image_storage"]
-    for key in ("prd_editor", "prd_files", "figma", "feedback", "rating", "archive_purify", "files", "case_steps"):
+    for key in ("prd_editor", "prd_files", "figma", "feedback", "rating", "archive_purify", "files", "case_steps", "product"):
         assert "image_storage" in guide.BY_ID[key]["related"]
         assert key in article["related"]
     exported = guide.manual().split('<a id="image_storage"></a>')[1].split('<a id="')[0]
@@ -1247,6 +1256,14 @@ def test_guide_current_paths_and_discovery():
     ("产品问答在哪里打开禅道原链接？", "product", "新窗口"),
     ("为什么有些引用没有禅道原链接？", "product", "没有可用地址"),
     ("仅问答账号能打开引用里的禅道原链接吗？", "knowledge_access", "引用里没有"),
+    ("产品问答里怎么放大查看图片和流程图？", "product", "按 Esc 返回文档"),
+    ("查看本地原文时，表格里的图片在哪里？", "product", "表格单元格"),
+    ("本地原文里的流程图没画出来，怎么查源码？", "product", "Mermaid 流程图"),
+    ("引用里的图片不显示，会自动从外网加载吗？", "product", "外链图片不会自动加载"),
+    ("看引用配图会把原图发给模型吗？", "product", "不会把原图发送给模型"),
+    ("上传给产品问答的截图和引用配图有什么区别？", "product", "本轮背景"),
+    ("能看产品问答里的配图就能下载原件吗？", "knowledge_access", "静态预览图"),
+    ("产品问答里的配图还没迁到 OSS，能看吗？", "image_storage", "本地私有 OSS"),
     ("从首页写用例可以上传 PRD 吗？", "home_files", "确认资料并分析"),
     ("编写用例时忘了填禅道号怎么办？", "sources", "补充禅道需求号"),
     ("首页只输入「编写用例」，怎么补充禅道号？", "sources", "交给数字员工"),

@@ -23,6 +23,16 @@ def product_citation(passage_id: str, response: Response, learn: bool = False,
     return product_citations.read(db, user, passage_id, learn)
 
 
+@router.get("/product-citations/{passage_id}/images/{key}")
+def product_picture(passage_id: str, key: str, learn: bool = False, db: Session = Depends(get_db),
+                    user: User = Depends(current_user)):
+    data, mime = product_citations.image(db, user, passage_id, learn, key)
+    return Response(data, media_type=mime, headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'", "Cross-Origin-Resource-Policy": "same-origin",
+    })
+
+
 class Node(BaseModel):
     id: str = Field(min_length=1, max_length=128, pattern=r"^[\w.-]+$")
     label: str = Field(min_length=1, max_length=500)

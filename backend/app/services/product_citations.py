@@ -6,15 +6,15 @@ from fastapi import HTTPException
 from sqlalchemy.orm import undefer
 
 from ..ai_platform.registry import roles, visible
-from ..models import ArchiveDocument, EnterprisePassage, EnterpriseSource, User
-from . import archive_knowledge, enterprise, knowledge_acl, object_storage
+from ..models import ArchiveDocument, EnterprisePassage, EnterpriseSource, FeaturePrdImage, User
+from . import archive_knowledge, citation_media, enterprise, knowledge_acl, object_storage
 
 
 def _authorized(db, user, pid, learn):
-    if learn and user.role != "admin" and not roles(db, user):
-        raise HTTPException(403, "需要授权岗位才能访问标准产品知识")
-    agents = visible(db, user)
-    if not learn and agents.get("product", {}).get("planned", True):
+    if learn:
+        if user.role != "admin" and not roles(db, user):
+            raise HTTPException(403, "需要授权岗位才能访问标准产品知识")
+    elif visible(db, user).get("product", {}).get("planned", True):
         raise HTTPException(403, "未开放产品知识助手")
     scope = enterprise._scope(None, "", "", "", True, space_id="*", standard_only=learn)
     row = (db.query(EnterpriseSource, EnterprisePassage.location).join(EnterprisePassage)
@@ -22,9 +22,16 @@ def _authorized(db, user, pid, learn):
            .populate_existing().first())
     if not row or not pid.startswith(f"ek:{row[0].id}:{row[0].revision}:"):
         raise HTTPException(404, "该引用已变更或不在授权范围内，请重新提问")
-    from .auth import transfer_flags, TransferGrant
-    can_download = transfer_flags(user, roles(db, user), db.get(TransferGrant, user.id))["download"]
-    return row[0], row[1], can_download and not learn
+    return row
+
+
+def _reload_actor(db, uid):
+    db.expire_all()
+    actor = db.get(User, uid)
+    if not actor:
+        raise HTTPException(401, "登录已失效")
+    knowledge_acl.protect_session(db, actor)
+    return actor
 
 
 def _archive(db, source):
@@ -76,38 +83,61 @@ def read(db, user, pid, learn):
     result, source_url = _read(db, user, pid, learn)
     for key in ("title", "location", "body_text"):
         result[key] = redact(result[key])
+    result["images"] = [p for p in result["images"] if p["ref"] in result["body_text"]]
     result["zentao_links"] = enterprise.zentao_links(source_url, result["body_text"])
     return result
 
 
 def _read(db, user, pid, learn):
-    source, location, can_view_assets = _authorized(db, user, pid, learn)
-    source_url = source.url
+    from .auth import transfer_flags, TransferGrant
+    source, location = _authorized(db, user, pid, learn)
     result = dict(title=source.title, revision=source.revision, location=location, storage="本地知识快照")
     doc, approved = _archive(db, source)
-    if not doc:
-        result["body_text"], result["line"] = _snapshot(db, source, pid)
-        return result, source_url
-
-    match = re.search(r"第 (\d+) 行$", location)
-    result.update(body_text=approved, line=int(match[1]) if match else 1)
-    archive_id, library_id = doc.id, doc.library_id
-    original = doc.object_manifest.get("") if isinstance(doc.object_manifest, dict) else None
+    original = doc.object_manifest.get("") if doc and isinstance(doc.object_manifest, dict) else None
     key = original.get("key") if isinstance(original, dict) else None
     if isinstance(key, str) and key.startswith("kone/v1/archive/"):
         # 对象存储可能较慢，释放读事务，返回前再核对岗位、授权和引用修订。
-        uid, lock_version = user.id, source.lock_version
+        uid, lock_version, archive_id = user.id, source.lock_version, doc.id
         db.commit()
         text = _read_oss(key, doc.title, doc.url, doc.body_text, approved)
-        db.expire_all()
-        actor = db.get(User, uid)
-        if not actor:
-            raise HTTPException(401, "登录已失效")
-        current, _, can_view_assets = _authorized(db, actor, pid, learn)
-        if current.lock_version != lock_version:
+        user = _reload_actor(db, uid)
+        source, _ = _authorized(db, user, pid, learn)
+        if source.lock_version != lock_version:
             raise HTTPException(409, "资料或授权已变化，请重新提问")
-        if text is not None:
-            result.update(body_text=text, storage="本地 OSS")
-    if can_view_assets:
-        result.update(archive_id=archive_id, library_id=library_id)
-    return result, source_url
+        doc, approved = _archive(db, source)
+        if doc and doc.id == archive_id and text is not None and text == approved:
+            approved = text
+            result.update(storage="本地 OSS")
+    body, pictures = citation_media.collect(db, source, pid, learn, doc, approved)
+    result["images"] = [picture.public(pid, learn, key) for key, picture in pictures.items()]
+    if body:
+        match = re.search(r"第 (\d+) 行$", location)
+        result.update(body_text=body, line=int(match[1]) if match else 1)
+    else:
+        result["body_text"], result["line"] = _snapshot(db, source, pid)
+    if doc and not learn and transfer_flags(user, roles(db, user), db.get(TransferGrant, user.id))["download"]:
+        result.update(archive_id=doc.id, library_id=doc.library_id)
+    return result, source.url
+
+
+def _picture(db, user, pid, learn, key):
+    source, _ = _authorized(db, user, pid, learn)
+    doc, approved = _archive(db, source)
+    _, pictures = citation_media.collect(db, source, pid, learn, doc, approved, target=key)
+    if key not in pictures:
+        raise HTTPException(404, "引用配图不存在或已变更")
+    return pictures[key].resource
+
+
+def image(db, user, pid, learn, key):
+    if not re.fullmatch(r"[a-f0-9]{32}", key):
+        raise HTTPException(404, "引用配图不存在")
+    uid = user.id
+    resource = _picture(db, user, pid, learn, key)
+    if isinstance(resource, FeaturePrdImage) and not resource.object_key:
+        db.refresh(resource, ["data"])
+    db.commit()
+    data = citation_media.preview(resource)
+    # OSS 读取、解码期间权限或图片可能已变化。交付前复核同一引用、文件和账号。
+    _picture(db, _reload_actor(db, uid), pid, learn, key)
+    return data
