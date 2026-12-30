@@ -170,24 +170,36 @@ window.ModelSettings = {
     }
     const missing=computed(()=>settings.value.scenes.filter(s=>!current(s)?.available).length);
     const openai=computed(()=>settings.value?.credentials.find(c=>c.id==='openai'));
+    const visionNotice=computed(()=>settings.value?.credentials.some(c=>c.id==='vision'&&c.configured)
+      ? '「云端视觉」的密钥不会自动用于 ChatGPT 模式。' : '');
+    // Check only unambiguous prefixes on the official host. Compatible gateways may use them too.
+    const wrongProvider=computed(()=>editing.value==='chat'&&settings.value?.credentials.some(
+      c=>c.id==='chat'&&c.host==='api.deepseek.com')&&/^sk-(?:proj|svcacct)-/.test(secret.value.trim()));
     const gptModel=computed(()=>settings.value.scenes[0]?.options.find(opt=>opt.id===settings.value.chatgpt_default)?.label
       || settings.value.chatgpt_default?.split(':')[1] || 'OpenAI 默认模型');
     const overrideCount=computed(()=>settings.value.mode==='chatgpt'
       ? settings.value.scenes.filter(s=>s.model!==settings.value.chatgpt_default).length : 0);
     const recommendedActive=computed(()=>settings.value.scenes.every(s=>s.model===settings.value.recommended[s.key]));
     function applyRecommended() {
-      const {scenes,recommended}=settings.value;
-      const groups=new Map();
+      const {scenes,recommended,recommendation_error}=settings.value;
+      if(recommendation_error||!openai.value?.configured||recommendedActive.value)return;
+      const groups=new Map(),deepseek=[];
       for(const scene of scenes) {
         const id=recommended[scene.key];
         const label=scene.options.find(m=>m.id===id)?.label||id;
+        if(id.startsWith('deepseek:'))deepseek.push(scene.label);
         if(!groups.has(label))groups.set(label,[]);
         groups.get(label).push(scene.label);
       }
       const lines=Array.from(groups,([label,names])=>label+' · '+names.join('、'));
+      const notice=deepseek.length
+        ? '「'+deepseek.join('、')+'」的内容将发送到 DeepSeek，其余 '+(scenes.length-deepseek.length)+' 个场景发送到 OpenAI。仅发送获准外发的内容，两家服务均可能收取 API 费用。'
+        : '允许传输的文字和图片将发送到 OpenAI，可能产生 API 费用。';
+      // Bind confirmation to the displayed routes. Older servers only accept the preset flag.
+      const patch={apply_recommended:true};
+      if(typeof recommendation_error==='string')patch.recommended={...recommended};
       change('应用推荐搭配',['将覆盖 ChatGPT 模式下的场景选择，仍可逐项调整。其他模式和向量检索保持不变。',
-        ...lines,'允许传输的文字和图片将发送到 OpenAI，可能产生 API 费用。',policyNote.value].join('\n'),
-        {apply_recommended:true},'应用');
+        ...lines,notice,policyNote.value].join('\n'),patch,'应用');
     }
     function cloudNotice(mode,scene) {
       if(mode==='local')return '';
@@ -213,7 +225,7 @@ window.ModelSettings = {
       await nextTick();
       password.value?.focus();
     }
-    function fail(e,saving) {
+    function fail(e,saving,applyingPreset=false) {
       if(e.status===403 && e.message===transportNotice) {
         allowKeys.value=false; closeKey();
       } else if(e.status===403||e.status===401) {
@@ -221,7 +233,8 @@ window.ModelSettings = {
         error.value='当前账号没有管理模型配置的权限。';
       } else if(e.status===409) {
         stale.value=true; closeKey();
-        error.value='配置已被其他管理员更新，请刷新配置后重试。';
+        error.value=applyingPreset?'模型配置或推荐搭配已更新，请刷新页面后重新核对模型和服务商。':
+          '配置已被其他管理员更新，请刷新配置后重试。';
       } else if(e.status===422||e.status===400) {
         // Request validation errors may echo credential input. Never render them.
         error.value='配置未生效。请检查模型可用性或密钥格式。';
@@ -272,15 +285,18 @@ window.ModelSettings = {
           ElementPlus.ElMessage.success(returnToMode?'密钥已保存，请确认是否切换到 ChatGPT 模式。':'模型配置已生效');
           if(returnToMode)nextTick(()=>document.getElementById('ms-chatgpt')?.focus());
         }
-      } catch(e) { fail(e,true); }
+      } catch(e) { fail(e,true,patch.apply_recommended); }
       finally { pending.value=false; }
     }
     function switchMode(id) {
       const cur=settings.value;
       if(id==='chatgpt'&&!openai.value?.configured){
-        if(allowKeys.value && openai.value)editKey('openai');
+        // Updated static files can be served before the backend has restarted.
+        // A missing OpenAI slot needs an upgrade, not a key in another slot.
+        const target=openai.value?'ms-openai-key':'ms-upgrade';
+        if(allowKeys.value&&openai.value)editKey('openai');
         keyHelp.value=true;
-        nextTick(()=>document.getElementById('ms-openai-key')?.scrollIntoView({block:'center'}));
+        nextTick(()=>document.getElementById(target)?.scrollIntoView({block:'nearest'}));
         return;
       }
       if(cur.mode===id)return;
@@ -314,7 +330,7 @@ window.ModelSettings = {
     function updateKey(credential,remove=false) {
       if(!allowKeys.value)return;
       const key=remove?null:secret.value.trim();
-      if(!remove&&!key)return;
+      if(!remove&&(!key||wrongProvider.value))return;
       const verb=remove?'清除':'保存';
       const impact=remove?'依赖此密钥的调用将停止使用它，环境变量中的密钥也不会自动启用。':
         '仅向 '+credential.host+' 发起相应请求时使用此密钥。';
@@ -322,7 +338,7 @@ window.ModelSettings = {
     }
     return {settings,loading,locked,busy,error,allowKeys,transportNotice,refresh,modes,current,source,missing,embeddingNames,
       switchMode,switchScene,activeMode,editing,secret,password,editKey,closeKey,updateKey,
-      openai,keyHelp,gptModel,overrideCount,resetChatGPT,policyNote,evaluating,applyRecommended,recommendedActive};
+      openai,keyHelp,visionNotice,wrongProvider,gptModel,overrideCount,resetChatGPT,policyNote,evaluating,applyRecommended,recommendedActive};
   },
   template:`
   <section class="model-settings" :aria-busy="busy">
@@ -342,9 +358,10 @@ window.ModelSettings = {
           <span><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path :d="mode.path"/></svg>
             <strong>{{mode.name}}</strong><small v-if="settings.mode===id">平台默认</small></span>
-          <span class="ms-caption">{{mode.hint}}</span>
+          <span class="ms-caption">{{id==='chatgpt'&&!openai?'当前服务需更新，点击查看处理方法。':mode.hint}}</span>
         </button>
       </div>
+      <p v-if="keyHelp&&!openai" id="ms-upgrade" class="ms-warning" role="alert">当前服务版本不支持 ChatGPT 模式。请联系管理员更新并重启后端服务，再点「刷新配置」。{{visionNotice}}</p>
       <model-evaluation v-if="settings.eval_samples?.length" :settings="settings" :api="api"
         :active-mode="activeMode" :locked="locked||!!editing" @busy="evaluating=$event"></model-evaluation>
       <div class="ms-content">
@@ -352,7 +369,7 @@ window.ModelSettings = {
           <h2>场景模型
             <span v-if="settings.mode==='chatgpt'" class="ms-preset">
               <el-button v-if="settings.recommended" size="small" type="primary"
-                :disabled="locked||!!editing||!openai?.configured||recommendedActive"
+                :disabled="locked||!!editing||!openai?.configured||!!settings.recommendation_error||recommendedActive"
                 @click="applyRecommended">{{recommendedActive?'已应用推荐搭配':'应用推荐搭配'}}</el-button>
               <el-button v-if="overrideCount" size="small" type="primary" plain :disabled="locked||!!editing||!openai?.configured"
                 @click="resetChatGPT">全部切回 ChatGPT</el-button>
@@ -361,6 +378,7 @@ window.ModelSettings = {
           <p>各模式独立保存。确认切换后，新请求立即生效。</p>
           <p v-if="settings.mode==='hybrid'">自动选择时，本地任务失败可转云端。固定本地模型后不会转云端。</p>
           <p v-if="settings.mode==='chatgpt'">默认使用 {{gptModel}}。{{overrideCount?'已单独设置 '+overrideCount+' 个场景，切换模式后仍会保留。':'可通过下拉框为单个场景选择其他模型。'}}</p>
+          <p v-if="settings.mode==='chatgpt'&&settings.recommendation_error" class="ms-warning" role="alert">推荐搭配暂不可用。{{settings.recommendation_error}}</p>
           <p v-if="policyNote" :class="{'ms-warning':settings.cloud_data_allowed===false||settings.cloud_images_allowed===false}">{{policyNote}}</p>
           <p v-if="missing" class="ms-warning">{{missing}} 个场景暂不可用，请检查模型或密钥。</p>
           <div class="ms-route" v-for="scene in settings.scenes" :key="scene.key">
@@ -405,16 +423,18 @@ window.ModelSettings = {
               </div>
               <span class="ms-caption">{{cred.host}}</span>
               <div v-if="cred.id==='openai'" id="ms-openai-key">
-                <p v-if="keyHelp" role="alert" class="ms-warning">请先添加 OpenAI 密钥，再选择 ChatGPT 模式。{{allowKeys?'':transportNotice+'。'}}</p>
+                <p v-if="keyHelp" role="alert" class="ms-warning">请先添加 OpenAI 密钥，再选择 ChatGPT 模式。{{visionNotice}}{{allowKeys?'':transportNotice+'。'}}</p>
                 <p><a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">获取 OpenAI API Key ↗</a><br>API 单独计费。符合条件的 Pro 或 Business 用户可在
                   <a href="https://platform.openai.com/settings/organization/billing/overview" target="_blank" rel="noopener noreferrer">Billing ↗</a> 领取 API 额度。</p>
               </div>
               <span class="ms-caption" v-if="cred.id==='embed' && settings.embedding.provider!=='openai'">添加密钥不会切换当前向量索引。</span>
               <form v-if="editing===cred.id" @submit.prevent="updateKey(cred)">
                 <input type="password" :aria-label="cred.label+' API Key'" autocomplete="new-password" spellcheck="false"
+                  :aria-invalid="wrongProvider" :aria-describedby="wrongProvider?'ms-wrong-provider':null"
                   :ref="el=>{if(el)password=el}" v-model="secret" :disabled="locked" placeholder="输入新的 API Key">
+                <p v-if="wrongProvider" id="ms-wrong-provider" class="ms-warning" role="alert">这是 OpenAI 格式的密钥，请在「云端密钥 → OpenAI」中添加。此处仅填写 DeepSeek 密钥。</p>
                 <div class="ms-actions">
-                  <el-button size="small" type="primary" native-type="submit" :disabled="locked||!secret.trim()">保存密钥</el-button>
+                  <el-button size="small" type="primary" native-type="submit" :disabled="locked||!secret.trim()||wrongProvider">保存密钥</el-button>
                   <el-button size="small" :disabled="busy" @click="closeKey">取消</el-button>
                 </div>
               </form>

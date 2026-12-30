@@ -31,11 +31,11 @@ const root = path.resolve(__dirname, '../../frontend');
       'kasiqa.chat':'小卡对话','kasiqa.resolve':'规则澄清','kasiqa.review':'用例自检','kasiqa.repair':'草稿修复',
       'kasiqa.vision':'附件图片识别','product.answer':'产品问答','workspace.intent':'首页意图识别',
       'product.review':'PRD 智能评审','guide.answer':'操作指引问答','guide.image':'操作指引截图'};
-    let revision=0, mode='hybrid', online=true, reads=0, status=200, release;
+    let revision=0, mode='hybrid', online=true, reads=0, status=200, release, legacy=false;
     const policy={};
     const evaluations=[];
     let hold, evalStatus;
-    const recommended=Object.fromEntries(Object.keys(scenes).map(key=>[key,
+    let recommended=Object.fromEntries(Object.keys(scenes).map(key=>[key,
       ['kasiqa.coverage','kasiqa.analyze','kasiqa.review','kasiqa.resolve','product.review'].includes(key)?sol.id:
       ['kasiqa.generate','kasiqa.vision','guide.image'].includes(key)?terra.id:luna.id]));
     const choices={hybrid:{},local:{},cloud:{},chatgpt:{}};
@@ -93,7 +93,14 @@ const root = path.resolve(__dirname, '../../frontend');
           revision++;
         }else reads++;
         if(status===403)return route.fulfill({status,json:{detail:'denied'}});
-        return route.fulfill({json:snapshot()});
+        const config=snapshot();
+        if(legacy){
+          // The still-running backend only knows the three original credential slots.
+          config.credentials=config.credentials.filter(c=>c.id!=='openai');
+          for(const field of ['chatgpt_default','recommended','openai_rates','eval_samples'])delete config[field];
+          for(const scene of config.scenes)scene.options=scene.options.filter(m=>m.provider!=='openai');
+        }
+        return route.fulfill({json:config});
       }
       const responses={
         '/api/auth/me':user,'/api/libraries':[{id:1}],'/api/platform':{spaces:[]},
@@ -210,7 +217,21 @@ const root = path.resolve(__dirname, '../../frontend');
     assert.equal(await coverage.getAttribute('title'),'首选模型 · qwen3.8:27b-q4_K_M');
     const secret='fixture-key-dont-display', password=page.getByLabel('DeepSeek API Key',{exact:true});
     await button('修改 DeepSeek 密钥').click();
+    const wrongKey=panel.getByRole('alert').filter({hasText:/OpenAI 格式.*云端密钥.*OpenAI/});
+    const projectKey='sk-proj-'+secret;
+    for(const candidate of [projectKey,'sk-svcacct-'+secret]){
+      await password.fill('  '+candidate+' ');
+      await wrongKey.waitFor();
+      assert.ok(await button('保存密钥').isDisabled());
+      await password.press('Enter');
+      await password.evaluate(el=>el.form.requestSubmit());
+      assert.equal(await dialog.isVisible(),false);
+      assert.equal(puts.length,5);
+      assert.ok(!(await page.locator('body').innerText()).includes(candidate));
+      assert.ok(!await page.evaluate(key=>JSON.stringify({...localStorage,...sessionStorage}).includes(key),candidate));
+    }
     await password.fill(secret);
+    assert.equal(await wrongKey.count(),0);
     assert.equal(await password.getAttribute('type'),'password');
     await button('保存密钥').click();
     await dialog.waitFor();
@@ -282,21 +303,49 @@ const root = path.resolve(__dirname, '../../frontend');
     assert.ok(await compare.getByLabel('DeepSeek Flash').isChecked());
     await active('混合模式');
     await page.setViewportSize({width:1366,height:860});
-    policy.cloud_images_allowed=false;
-    policy.cloud_data_allowed=true;
+    // A server can still be running the previous release while serving the new JS.
+    legacy=true;
+    mode='cloud';
+    Object.assign(keys[1],{label:'云端视觉',configured:true,source:'saved'});
     await open();
     await entry.click();
+    await active('云端模式');
+    assert.equal(await button('添加 OpenAI 密钥').count(),0);
+    await gpt.click();
+    const upgrade=panel.getByRole('alert').filter({hasText:/当前服务版本不支持 ChatGPT 模式/});
+    await upgrade.waitFor();
+    assert.ok(await upgrade.evaluate(el=>el.getBoundingClientRect().bottom<=window.innerHeight));
+    assert.match(await upgrade.innerText(),/更新并重启.*刷新配置/);
+    assert.match(await upgrade.innerText(),/云端视觉.*不会自动用于 ChatGPT 模式/);
+    assert.equal(await panel.locator('input[type="password"]').count(),0);
+    assert.equal(puts.length,before);
+    assert.equal(await dialog.isVisible(),false);
+    await active('云端模式');
+    legacy=false;
+    policy.cloud_images_allowed=false;
+    policy.cloud_data_allowed=true;
+    await button('刷新配置').click();
+    await button('添加 OpenAI 密钥').waitFor();
+    await active('云端模式');
+    assert.equal(await upgrade.count(),0);
     await gpt.click();
     const gptKey=panel.getByLabel('OpenAI API Key',{exact:true});
     await gptKey.waitFor();
+    await panel.getByRole('alert').filter({hasText:/云端视觉.*不会自动用于 ChatGPT 模式/}).waitFor();
     assert.ok(await gptKey.evaluate(el=>el===document.activeElement));
     assert.equal(puts.length,before);
-    await gptKey.fill(secret);
+    await gptKey.fill(projectKey);
     await button('保存密钥').click();
+    await dialog.waitFor();
+    assert.ok(!(await dialog.innerText()).includes(projectKey));
     await respond('确认保存');
     assert.equal(puts.at(-1).credential,'openai');
     await page.waitForFunction(()=>document.activeElement.id==='ms-chatgpt');
-    await active('混合模式');
+    await active('云端模式');
+    await gpt.click();
+    await respond('取消');
+    await active('云端模式');
+    assert.equal(puts.length,before+1);
     await gpt.click();
     await dialog.waitFor();
     assert.match(await dialog.innerText(),/OpenAI.*费用/);
@@ -346,14 +395,75 @@ const root = path.resolve(__dirname, '../../frontend');
     assert.match(await panel.locator('.ms-index').innerText(),/bge-small-zh/);
     await page.setViewportSize({width:1366,height:925});
     const recommend=button('应用推荐搭配');
+    // The previous release only knows the all-OpenAI preset and the short PUT body.
     await recommend.click();
     assert.match(await dialog.innerText(),/Luna.*|Terra/);
+    assert.doesNotMatch(await dialog.innerText(),/DeepSeek/);
     await respond('取消');
     await allChatGPT();
     const rev=revision;
     await recommend.click();
     await respond('确认应用');
     assert.deepEqual(puts.at(-1),{revision:rev,confirmed:true,apply_recommended:true});
+    for(const [key,label] of Object.entries(scenes))
+      assert.equal(await panel.getByLabel(label+'模型',{exact:true}).inputValue(),recommended[key]);
+    // A server upgrade must not silently apply the new two-provider preset.
+    recommended={...recommended,'kasiqa.chat':cloud.id,'workspace.intent':cloud.id};
+    const checkBlocked=async message=>{
+      policy.recommendation_error=message;
+      await button('刷新配置').click();
+      await panel.getByRole('alert').filter({hasText:message}).waitFor();
+      assert.ok(await recommend.isDisabled());
+    };
+    const beforeUpgrade=puts.length;
+    keys[3].configured=false;
+    await checkBlocked('请先在「云端密钥」添加 OpenAI 密钥');
+    assert.ok(await reset.isDisabled());
+    keys[3].configured=true;
+    await checkBlocked('请在 OpenAI 栏配置 OpenAI 密钥，DeepSeek 需要单独的密钥');
+    await checkBlocked('推荐搭配需要 DeepSeek 官方接口。当前使用自定义对话服务，可逐项选择模型。');
+    keys[0].configured=false;
+    await checkBlocked('请先在「云端密钥」添加 DeepSeek 密钥，或单独选择各场景的模型。');
+    assert.equal(puts.length,beforeUpgrade);
+    assert.equal(await chat.inputValue(),luna.id);
+    assert.ok(await reset.isEnabled());
+    await reset.click();
+    await respond('确认重置');
+    await allChatGPT();
+    assert.ok(await recommend.isDisabled());
+    await panel.getByRole('button',{name:'云端模式',exact:true}).click();
+    await respond('确认切换');
+    await active('云端模式');
+    await gpt.click();
+    await respond('确认切换');
+    await active('ChatGPT 模式');
+    await allChatGPT();
+    assert.ok(await recommend.isDisabled());
+    keys[0].configured=true;
+    policy.recommendation_error='';
+    await button('刷新配置').click();
+    const currentRevision=revision, beforeMixed=puts.length;
+    await recommend.click();
+    const preview=await dialog.innerText();
+    assert.match(preview,/DeepSeek Flash · 小卡对话、首页意图识别/);
+    assert.match(preview,/GPT-6 Luna · 草稿修复、产品问答、操作指引问答/);
+    assert.match(preview,/小卡对话、首页意图识别.*发送到 DeepSeek.*其余.*OpenAI.*费用/);
+    await respond('取消');
+    await allChatGPT();
+    assert.equal(puts.length,beforeMixed);
+    status=409;
+    await recommend.click();
+    await respond('确认应用');
+    await panel.getByRole('alert').filter({hasText:/推荐搭配.*刷新.*核对.*服务商/}).waitFor();
+    await allChatGPT();
+    assert.ok(await recommend.isDisabled());
+    status=200;
+    await button('刷新配置').click();
+    await recommend.click();
+    await respond('确认应用');
+    assert.deepEqual(puts.at(-1),{revision:currentRevision,confirmed:true,apply_recommended:true,recommended});
+    await button('已应用推荐搭配').waitFor();
+    assert.equal(await panel.locator('.ms-route select').count(),13);
     for(const [key,label] of Object.entries(scenes))
       assert.equal(await panel.getByLabel(label+'模型',{exact:true}).inputValue(),recommended[key]);
     await chat.selectOption(astra.id);
@@ -419,6 +529,17 @@ const root = path.resolve(__dirname, '../../frontend');
     await chat.selectOption(cloud.id);
     await dialog.waitFor();
     assert.match(await dialog.innerText(),/关闭云端数据传输/);
+    await respond('取消');
+    // A compatible endpoint may legitimately use an OpenAI-formatted key.
+    keys[0].host='api.deepseek.com.example.invalid';
+    await button('刷新配置').click();
+    await panel.getByText(keys[0].host,{exact:true}).waitFor();
+    await button('修改 DeepSeek 密钥').click();
+    await password.fill(projectKey);
+    assert.equal(await wrongKey.count(),0);
+    await button('保存密钥').click();
+    await dialog.waitFor();
+    assert.ok(!(await dialog.innerText()).includes(projectKey));
     await respond('取消');
     assert.deepEqual(errors,[]);
     console.log('Model settings browser regression passed');

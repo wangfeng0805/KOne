@@ -307,11 +307,16 @@ def test_chapter_questions(client):
         ("routing", "首页点用模型识别会发送哪些内容？", "问题"),
         ("scene_models", "管理员在哪里设置首页意图识别模型？", "首页意图识别"),
         ("modes", "如何一键切换到 ChatGPT 模式？", "GPT-5.4"),
+        ("modes", "点击 ChatGPT 模式没有反应怎么办？", "刷新配置"),
+        ("credentials", "云端视觉已配置，为什么还不能切换 ChatGPT 模式？", "独立"),
+        ("credentials", "OpenAI 密钥能填在 DeepSeek 栏吗？", "拦截"),
         ("guide", "ChatGPT 模式下如何发送指引截图？", "本次"),
         ("scene_models", "选了 GPT 为什么仍然无法识别附件图片？", "附件图片"),
         ("scene_models", "怎么把部分场景改回 DeepSeek？", "下拉"),
         ("scene_models", "如何全部切回 ChatGPT？", "确认重置"),
         ("scene_models", "如何应用推荐搭配？", "确认应用"),
+        ("scene_models", "推荐搭配中哪些场景会用 DeepSeek Flash？", "小卡对话和首页意图识别"),
+        ("scene_models", "为什么无法应用推荐搭配？", "DeepSeek"),
         ("scene_models", "哪些场景用 Luna、Terra 和 Sol？", "GPT-6.2 Sol"),
         ("model_evaluation", "如何开始模型对比评测？", "确认评测"),
         ("model_evaluation", "评测会读取真实需求或切换团队模型吗？", "不会读取"),
@@ -1061,6 +1066,9 @@ def test_guide_current_paths_and_discovery():
     modes = guide.excerpt(guide.BY_ID["modes"])
     assert "平台管理 → AI 服务 → 模型配置" in modes and "管理员" in modes
     assert "在顶栏选择模型模式" not in guide.manual()
+    assert "点击 ChatGPT 模式没有反应怎么办" in guide.manual()
+    assert "云端视觉已配置" in guide.manual()
+    assert "小卡对话和首页意图识别" in guide.manual()
     for phrase in ("模型对比评测", "应用推荐搭配", "GPT-6.3 Astra", "确认评测", "全部切回 ChatGPT"):
         assert phrase in guide.manual()
     for text in ("全部切回 ChatGPT", "platform.openai.com/api-keys", "GPT-5.4 mini"):

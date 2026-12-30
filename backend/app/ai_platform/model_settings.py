@@ -35,6 +35,7 @@ CHATGPT_DEFAULT = "openai:gpt-5.4"
 LUNA = "openai:gpt-6-luna"
 TERRA = "openai:gpt-6.1-terra"
 SOL = "openai:gpt-6.2-sol"
+FLASH = "deepseek:deepseek-flash"
 OPENAI_MODELS = {
     LUNA: "GPT-6 Luna", TERRA: "GPT-6.1 Terra", SOL: "GPT-6.2 Sol",
     "openai:gpt-6.3-astra": "GPT-6.3 Astra", CHATGPT_DEFAULT: "GPT-5.4",
@@ -43,9 +44,9 @@ OPENAI_MODELS = {
 # A preset is a one-time copy. Never silently rewrite an administrator's saved choices.
 RECOMMENDED = {
     "kasiqa.coverage": SOL, "kasiqa.analyze": SOL, "kasiqa.generate": TERRA,
-    "kasiqa.chat": LUNA, "kasiqa.resolve": SOL, "kasiqa.review": SOL,
+    "kasiqa.chat": FLASH, "kasiqa.resolve": SOL, "kasiqa.review": SOL,
     "kasiqa.repair": LUNA, "kasiqa.vision": TERRA, "product.answer": LUNA,
-    "workspace.intent": LUNA, "product.review": SOL, "guide.answer": LUNA, "guide.image": TERRA,
+    "workspace.intent": FLASH, "product.review": SOL, "guide.answer": LUNA, "guide.image": TERRA,
 }
 LOCAL_NAMES = {"qwen3.8:27b-q4_K_M": "Qwen3.8 27B", "qwen3:8b": "Qwen3 8B"}
 _lock = threading.Lock()
@@ -118,6 +119,31 @@ def _cipher(create):
 
 def chat_provider():
     return "deepseek" if _host("chat") == "api.deepseek.com" else "cloud"
+
+
+def credential_error(cid, key):
+    # Check only unambiguous provider prefixes. Custom compatible endpoints
+    # may legitimately use OpenAI credentials, and both vendors use "sk-".
+    if (cid == "chat" and key and key.startswith(("sk-proj-", "sk-svcacct-"))
+            and chat_provider() == "deepseek"):
+        return "请在 OpenAI 栏配置 OpenAI 密钥，DeepSeek 需要单独的密钥"
+    return ""
+
+
+def recommendation_error(state):
+    """Validate both destinations before offering or writing the entire preset."""
+    if not state.configured("openai"):
+        return "请先在「云端密钥」添加 OpenAI 密钥"
+    if chat_provider() != "deepseek":
+        return "推荐搭配需要 DeepSeek 官方接口。当前使用自定义对话服务，可逐项选择模型。"
+    try:
+        state.secret("openai")
+        key = state.secret("chat")
+    except RuntimeError as exc:
+        return str(exc)
+    if not key:
+        return "请先在「云端密钥」添加 DeepSeek 密钥，或单独选择各场景的模型。"
+    return credential_error("chat", key)
 
 
 def _cloud_default(scene):
@@ -195,7 +221,7 @@ def _options(state, scene, installed):
         cid = credential_for(default.partition(":")[0])
         add(default, default.partition(":")[2], state.configured(cid), "未配置密钥")
         if chat_provider() == "deepseek":
-            add("deepseek:deepseek-flash", "DeepSeek Flash", state.configured("chat"), "未配置密钥")
+            add(FLASH, "DeepSeek Flash", state.configured("chat"), "未配置密钥")
             if scene not in VISUAL:
                 add("deepseek:deepseek-v4-pro", "DeepSeek V4 Pro", state.configured("chat"), "未配置密钥")
     return items
@@ -223,7 +249,8 @@ def public(state, inventory):
     embed = {"local":settings.LOCAL_EMBED_MODEL,"openai":settings.EMBED_MODEL,"off":""}[provider]
     return dict(revision=state.revision, mode=state.mode, scenes=scenes, credentials=keys,
                 chatgpt_default=CHATGPT_DEFAULT,
-                recommended=RECOMMENDED.copy(), eval_samples=model_evaluation.samples(),
+                recommended=RECOMMENDED.copy(), recommendation_error=recommendation_error(state),
+                eval_samples=model_evaluation.samples(),
                 usd_cny_rate=settings.AI_USD_CNY_RATE, openai_rates=billing.openai_rates(),
                 cloud_data_allowed=settings.AI_ALLOW_CLOUD_DATA,
                 cloud_images_allowed=settings.AI_ALLOW_CLOUD_DATA and settings.AI_ALLOW_CLOUD_IMAGES,
@@ -239,15 +266,19 @@ def _validate(body):
     fields = body.keys() - {"confirmed", "revision"}
     if fields == {"mode"} and body["mode"] in MODES:
         return "mode"
-    for preset in ("reset_chatgpt", "apply_recommended"):
-        if fields == {preset} and body[preset] is True:
-            return preset
+    if fields == {"reset_chatgpt"} and body["reset_chatgpt"] is True:
+        return "reset_chatgpt"
+    if fields in ({"apply_recommended"}, {"apply_recommended", "recommended"}) and body["apply_recommended"] is True:
+        return "apply_recommended"
     if fields == {"scene","model"} and isinstance(body["scene"],str) and body["scene"] in SCENES and isinstance(body["model"],str):
         return "scene"
     if fields == {"credential","key"} and body["credential"] in CREDENTIALS:
         key = body["key"]
         if key is None or (isinstance(key,str) and 1 <= len(key) <= 4096 and
                            key.isascii() and key.isprintable() and " " not in key):
+            error = credential_error(body["credential"], key)
+            if error:
+                raise HTTPException(422, error)
             return "credential"
     raise invalid
 
@@ -274,9 +305,15 @@ def save(db, actor, body, secure):
             mode = body["mode"]
             summary = f"平台默认模式 {state.mode} → {mode}"
         elif action == "apply_recommended":
-            # Persist every scene in the same revision, just like a single model change.
+            # A deploy can change the preset without changing the DB revision.
+            # Never send data to a provider absent from the administrator's preview.
+            if body.get("recommended") != RECOMMENDED:
+                raise HTTPException(409, "推荐搭配已更新，请刷新页面后重新核对模型和服务商")
+            error = recommendation_error(state)
+            if error:
+                raise HTTPException(422, error)
             choices[mode] = RECOMMENDED.copy()
-            summary = "ChatGPT 模式应用推荐搭配（5 个 Sol、3 个 Terra、5 个 Luna）"
+            summary = "ChatGPT 模式应用推荐搭配（5 个 Sol、3 个 Terra、3 个 Luna，小卡对话和首页意图识别使用 DeepSeek Flash）"
         elif action == "reset_chatgpt":
             choices.pop("chatgpt", None)
             summary = f"ChatGPT 模式全部场景恢复为 {CHATGPT_DEFAULT}"

@@ -3,11 +3,11 @@ from types import SimpleNamespace as NS
 from uuid import uuid4
 
 import pytest
-from app.ai_platform import model_settings as models
+from app.ai_platform import gateway, model_settings as models
 from app.ai_platform.records import Run
 from app.config import settings
 from app.db import SessionLocal
-from app.models import User
+from app.models import Operation, User
 from app.services import llm
 from app.services.auth import create_token
 from test_core import client
@@ -18,6 +18,14 @@ LUNA = "openai:gpt-6-luna"
 SOL = "openai:gpt-6.2-sol"
 TERRA = "openai:gpt-6.1-terra"
 ASTRA = "openai:gpt-6.3-astra"
+FLASH = "deepseek:deepseek-flash"
+EXPECTED = {
+    "kasiqa.coverage": SOL, "kasiqa.analyze": SOL, "kasiqa.resolve": SOL,
+    "kasiqa.review": SOL, "product.review": SOL,
+    "kasiqa.generate": TERRA, "kasiqa.vision": TERRA, "guide.image": TERRA,
+    "kasiqa.repair": LUNA, "product.answer": LUNA, "guide.answer": LUNA,
+    "kasiqa.chat": FLASH, "workspace.intent": FLASH,
+}
 REQUEST = dict(model=LUNA, sample_id="4482", revision=0, confirmed=True)
 
 
@@ -46,17 +54,20 @@ def test_atomic_recommendation_and_reset(client, calls):
     assert len(config["eval_samples"]) == 3
     assert config["usd_cny_rate"] > 0 and len(config["openai_rates"]) == 6
     assert client.put(URL, json=dict(confirmed=True, revision=0, apply_recommended=True)).status_code == 422
-    change(client, 0, mode="chatgpt")
+    initial = change(client, 0, mode="chatgpt")
+    assert initial["recommended"] == EXPECTED and not initial["recommendation_error"]
+    assert all(s["model"] == models.CHATGPT_DEFAULT for s in initial["scenes"])
     for patch, status in [({"revision":0},409), ({"confirmed":False},422), ({"apply_recommended":1},422),
                           ({"reset_chatgpt":True},422)]:
-        body = dict(confirmed=True, revision=1, apply_recommended=True)
+        body = dict(confirmed=True, revision=1, apply_recommended=True, recommended=EXPECTED)
         assert client.put(URL, json=body | patch).status_code == status
-    rec = change(client, 1, apply_recommended=True)
+    rec = change(client, 1, apply_recommended=True, recommended=initial["recommended"])
     choices = {s["key"]: s["model"] for s in rec["scenes"]}
     assert choices == rec["recommended"] and set(choices) == set(models.SCENES)
-    assert choices["product.review"] == choices["kasiqa.analyze"] == SOL
-    assert choices["kasiqa.generate"] == choices["guide.image"] == TERRA
-    assert choices["kasiqa.chat"] == choices["workspace.intent"] == LUNA
+    assert choices == EXPECTED
+    with SessionLocal() as db:
+        audit = db.query(Operation).filter_by(action="修改模型配置").order_by(Operation.id.desc()).first()
+        assert "DeepSeek Flash" in audit.detail and "3 个 Luna" in audit.detail
     assert all({LUNA, TERRA, SOL, ASTRA} <= {o["id"] for o in s["options"] if o["available"]}
                for s in rec["scenes"])
     change(client, 2, scene="kasiqa.review", model=ASTRA)
@@ -67,6 +78,49 @@ def test_atomic_recommendation_and_reset(client, calls):
     change(client, 6, credential="openai", key=None)
     assert client.put(URL, json=dict(confirmed=True, revision=7, apply_recommended=True)).status_code == 422
     assert not calls
+
+
+def test_old_recommendation_never_silently_switches_provider(client, calls):
+    change(client, 0, mode="chatgpt")
+    previous = EXPECTED | {"kasiqa.chat": LUNA, "workspace.intent": LUNA}
+    with SessionLocal() as db:
+        policy = db.get(models.Policy, 1)
+        policy.choices = {"chatgpt": previous}
+        db.commit()
+        models.load(db)
+    before = client.get(URL).json()
+    assert {s["key"]: s["model"] for s in before["scenes"]} == previous
+    # An older tab may have shown an OpenAI-only confirmation at the same revision.
+    for patch in ({}, {"recommended": previous}, {"recommended": EXPECTED | {"product.review": ASTRA}}):
+        res = client.put(URL, json=dict(confirmed=True, revision=1, apply_recommended=True, **patch))
+        assert res.status_code == 409 and "刷新" in res.text
+    assert client.get(URL).json() == before and not calls
+    change(client, 1, apply_recommended=True, recommended=before["recommended"])
+    for scene in ("kasiqa.chat", "workspace.intent", "kasiqa.repair", "kasiqa.analyze", "kasiqa.generate"):
+        gateway.complete(gateway.MANAGED, scene, messages=[{"role": "user", "content": "验证路由"}])
+    assert [(host, data["model"]) for host, data in calls] == [
+        (settings.CHAT_BASE_URL, "deepseek-flash"), (settings.CHAT_BASE_URL, "deepseek-flash"),
+        (models.OPENAI_BASE_URL, "gpt-6-luna"), (models.OPENAI_BASE_URL, "gpt-6.2-sol"),
+        (models.OPENAI_BASE_URL, "gpt-6.1-terra"),
+    ]
+
+
+@pytest.mark.parametrize("url,key", [
+    ("https://api.deepseek.com", ""), ("https://api.deepseek.com/v1", "sk-proj-test-only"),
+    ("https://chat.example.invalid/v1", "fixture-other"),
+])
+def test_recommendation_requires_deepseek_without_blocking_openai(client, calls, monkeypatch, url, key):
+    monkeypatch.setattr(settings, "CHAT_BASE_URL", url)
+    monkeypatch.setattr(settings, "CHAT_API_KEY", key)
+    change(client, 0, mode="chatgpt")
+    before = change(client, 1, scene="kasiqa.chat", model=ASTRA)
+    assert "DeepSeek" in before["recommendation_error"]
+    res = client.put(URL, json=dict(confirmed=True, revision=2, apply_recommended=True, recommended=EXPECTED))
+    assert res.status_code == 422 and "DeepSeek" in res.text
+    assert not key or key not in res.text
+    assert client.get(URL).json() == before and not calls
+    reset = change(client, 2, reset_chatgpt=True)
+    assert all(s["model"] == models.CHATGPT_DEFAULT for s in reset["scenes"])
 
 
 def test_sample_comparison_meters_each_attempt_and_keeps_live_config(client, calls):

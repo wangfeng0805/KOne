@@ -87,6 +87,10 @@ def cloud_client(provider, state):
     secret = state.secret(cid)
     if not secret:
         raise RuntimeError("云端模型未配置或当前模式禁止访问")
+    # Also check older saved values and environment keys before building a client.
+    error = model_settings.credential_error(cid, secret)
+    if error:
+        raise RuntimeError(error)
     url = {"openai": model_settings.OPENAI_BASE_URL, "chat": settings.CHAT_BASE_URL,
            "vision": settings.VISION_BASE_URL}[cid]
     client = OpenAI(base_url=url, api_key=secret, timeout=settings.CHAT_TIMEOUT, max_retries=0)

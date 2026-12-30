@@ -111,6 +111,30 @@ def test_switches_instantly_and_local_never_falls_through(client,monkeypatch):
     assert calls==[BIG,"deepseek-v4-pro",SMALL]
 
 
+@pytest.mark.parametrize("prefix", ["sk-proj-", "sk-svcacct-"])
+def test_deepseek_rejects_misplaced_openai_key_before_saving_or_sending(client, monkeypatch, prefix):
+    key = prefix + "test-only"
+    monkeypatch.setattr(settings, "CHAT_BASE_URL", "https://api.deepseek.com/v1")
+    reply = client.put(URL, json=dict(confirmed=True, revision=0, credential="chat", key=key))
+    assert reply.status_code == 422 and "OpenAI" in reply.text and key not in reply.text
+    assert client.get(URL).json()["revision"] == 0
+    # Old installations can contain the wrong key even after save validation is added.
+    monkeypatch.setattr(settings, "CHAT_API_KEY", key)
+    monkeypatch.setattr(llm, "OpenAI", lambda **kw: pytest.fail("must reject before creating a client"))
+    with pytest.raises(RuntimeError, match="DeepSeek") as error:
+        with llm.cloud_client("deepseek", models.snapshot()):
+            pytest.fail("unexpected client")
+    assert key not in str(error.value)
+    # The same key can still be used with OpenAI or a custom compatible endpoint.
+    change(client, 0, credential="openai", key=key)
+    monkeypatch.setattr(settings, "CHAT_BASE_URL", "https://chat.example.invalid/v1")
+    change(client, 1, credential="chat", key=key)
+    monkeypatch.setattr(settings, "CHAT_BASE_URL", "https://api.deepseek.com")
+    with pytest.raises(RuntimeError, match="DeepSeek"):
+        with llm.cloud_client("deepseek", models.snapshot()):
+            pytest.fail("unexpected client")
+
+
 def test_rotating_keys_never_echoed_or_falling_back_to_env(client,monkeypatch):
     secret="sk-"+uuid4().hex
     bad=client.put(URL,json=dict(confirmed=True,revision=0,credential="chat",key=[secret]))
