@@ -334,7 +334,7 @@ window.DeliveryAutomation = {
   setup(p,{emit}){
     const {api} = Vue.inject('deliveryReview')
     const confirming=Vue.ref(false), busy=Vue.ref(false), error=Vue.ref('')
-    const modes={local:'本地模式',hybrid:'混合模式',cloud:'云端模式'}
+    const modes={local:'本地模式',hybrid:'混合模式',cloud:'云端模式',chatgpt:'ChatGPT 模式'}
     Vue.watch(()=>p.settings,()=>{confirming.value=false; error.value=''})
     async function save(){
       if(busy.value)return

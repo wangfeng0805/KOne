@@ -10,6 +10,7 @@ from app.agent import loop
 from app.ai_platform import activity, dispatch, gateway, model_settings as models
 from app.ai_platform.model_mode import current_mode, use_mode
 from app.api import chat
+from app.api.delivery_delegate import Automation
 from app.config import settings
 from app.db import SessionLocal
 from app.schemas import ChatRequest
@@ -241,13 +242,14 @@ def test_background_question_keeps_chatgpt_mode_and_uses_selected_model(client, 
     assert len(calls) == 1 and calls[0][1] == "Bearer fixture-openai"
 
 
-def test_mode_header_guide_screenshot(client, calls, monkeypatch):
+def test_mode_header_guide_screenshot_and_automation(client, calls, monkeypatch):
     monkeypatch.setattr(models, "_state", models.State(mode="hybrid"))
     headers = {"X-AI-Mode": "chatgpt"}
     status = client.get("/api/platform/model-modes", headers=headers).json()
     assert status["mode"] == "chatgpt" and status["chatgpt_configured"]
     assert status["cloud_model"] == "gpt-5.4" and status["cloud_configured"]
     assert not client.get("/api/platform/model-modes").json()["cloud_configured"]
+    assert Automation(project_id=1, enabled=True, expected_mode="chatgpt").expected_mode == "chatgpt"
     buf = BytesIO()
     Image.new("RGB", (8, 8)).save(buf, format="PNG")
     files = {"image": ("shot.png", buf.getvalue(), "image/png")}

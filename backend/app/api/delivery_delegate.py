@@ -33,7 +33,7 @@ class Automation(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     project_id: int = Field(gt=0, lt=2**31)
     enabled: bool
-    expected_mode: Literal["hybrid", "local", "cloud"] | None = None
+    expected_mode: Literal["hybrid", "local", "cloud", "chatgpt"] | None = None
 
 
 @router.put('/automation')

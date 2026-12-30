@@ -45,9 +45,9 @@ async function main() {
         }
         if(pathname==='/api/delivery/delegate/automation'){
           if(options.method!=='PUT'||json.project_id!==8)throw Error('应提交当前团队')
-          if(json.enabled && json.expected_mode!=='hybrid')throw Error('请核对用户确认的模型模式')
+          if(json.enabled && json.expected_mode!==data.qa_automation.current_mode)throw Error('请核对用户确认的模型模式')
           if(fixture.locked)throw Error('本团队已有测试负责人开启自动委派')
-          data.qa_automation={enabled:json.enabled,can_change:true,mine:json.enabled,mode:'hybrid',missed:[]}
+          data.qa_automation={enabled:json.enabled,can_change:true,mine:json.enabled,mode:json.expected_mode,missed:[]}
           return structuredClone(data.qa_automation)
         }
         if(pathname==='/api/delivery/review-precheck' && options.method==='POST'){
@@ -87,7 +87,8 @@ async function main() {
       }
       const empty = {template:'<div></div>'}
       Object.assign(DeliveryHub.components,{DeliveryPortfolio:empty,DeliveryReports:empty})
-      window.vm=Vue.createApp({components:{DeliveryHub},data:()=>({api,opened:[]})}).provide('modelMode',Vue.ref('chatgpt')).use(ElementPlus).mount('#app')
+      window.vm=Vue.createApp({components:{DeliveryHub},data:()=>({api,opened:[]})})
+        .provide('modelMode',Vue.ref('chatgpt')).use(ElementPlus).mount('#app')
     })
     await page.waitForFunction(()=>vm.$refs.hub.d)
     await page.evaluate(()=>vm.$refs.hub.selectProject(8,'研发需求'))
@@ -104,14 +105,17 @@ async function main() {
     const automation=page.getByRole('region',{name:'评审通过后自动委派'})
     await button('开启自动委派',automation).click()
     await automation.getByText(/不读取.*历史用例库/).waitFor()
+    assert.match(await automation.innerText(),/混合模式/)
     await button('取消',automation).click()
-    await page.evaluate(()=>{fixture.locked=true})
+    await page.evaluate(()=>{fixture.locked=true;fixture.data.qa_automation.current_mode='chatgpt';return vm.$refs.hub.load()})
     await button('开启自动委派',automation).click()
+    assert.match(await automation.innerText(),/ChatGPT 模式[\s\S]*云端模型并产生费用/)
     await button('确认开启',automation).click()
     await automation.getByText(/已.*测试负责人开启自动委派/).waitFor()
     await page.evaluate(()=>{fixture.locked=false})
     await button('确认开启',automation).click()
     await button('关闭自动委派',automation).waitFor()
+    assert.match(await automation.innerText(),/已开启.*ChatGPT 模式/)
     await page.evaluate(()=>vm.$refs.hub.load())
     await button('关闭自动委派',automation).click()
     await button('确认关闭',automation).click()
@@ -124,7 +128,7 @@ async function main() {
     const skip=button('跳过预检',dialog)
     assert.ok(await check.isVisible(),'送审前可选择 AI 预检')
     assert.ok(await check.isDisabled() && await submit.isDisabled())
-    assert.match(await dialog.innerText(),/当前模型.*ChatGPT.*脱敏.*现行规则/)
+    assert.match(await dialog.innerText(),/当前模型.*ChatGPT.*脱敏.*现行规则.*只在本机.*不会发送到云端/)
     await button('关联 PRD 评审版本', dialog).click()
     await dialog.getByLabel('PRD 文档',{exact:true}).selectOption('70')
     assert.ok(await submit.isDisabled())
