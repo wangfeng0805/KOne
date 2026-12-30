@@ -254,9 +254,23 @@ window.CoverageReview = {
     const assessment = computed(()=>props.card.refinement);
     const defaultTab = ()=>assessment.value ? '范围内' : '全部';
     const active = ref(defaultTab());
-    const helpTrigger = ref(['hover','focus']);
+    const helpOpen = ref(false);
+    let closeTimer;
+    function showHelp() {
+      clearTimeout(closeTimer);
+      helpOpen.value=!!review.value.blockers.length;
+    }
+    function closeHelp() {
+      clearTimeout(closeTimer);
+      helpOpen.value=false;
+    }
+    function leaveHelp() {
+      clearTimeout(closeTimer);
+      closeTimer=setTimeout(closeHelp,500);
+    }
+    Vue.onBeforeUnmount(closeHelp);
     const actions = ['复用','补充','新增','待确认'];
-    const root = ref(null), explanation = ref(null);
+    const root = ref(null);
     const batching = ref(false), marked = ref([]);
     const beforeIgnore = new WeakMap();
     const fields = { business_object:'业务对象', precondition:'前置条件', operation:'操作步骤', expected:'可观察预期', clarification:'澄清结果及依据' };
@@ -273,6 +287,21 @@ window.CoverageReview = {
       }
       return [...groups.values()];
     });
+    const excerpt = ref(null);
+    watch(()=>[props.card,props.card.revision,props.card.job_id],()=>{excerpt.value=null});
+    async function preview(part,area) {
+      if(excerpt.value?.part===part && excerpt.value.area===area){excerpt.value=null;return}
+      const card=props.card;
+      const index=card.parts.indexOf(part);
+      const request={part,area,text:'正在读取…'};
+      excerpt.value=request;
+      try {
+        const result=await props.api('/api/jobs/'+encodeURIComponent(card.job_id)+'/matrix/parts/'+index+'?revision='+(card.revision||1));
+        if(Vue.toRaw(excerpt.value)===request) excerpt.value.text=result.text||'本段没有正文';
+      } catch {
+        if(Vue.toRaw(excerpt.value)===request) excerpt.value.text='无法读取本段，请重新打开任务并核对资料权限。';
+      }
+    }
     const gaps = computed(()=>(props.card.parts||[]).filter(p=>['未提取测试点','资料缺失'].includes(p.status)));
     const selection = computed(() => rows.value.filter(r=>r.selected && !r.exclusion));
     const retained = computed(()=>rows.value.filter(r=>!r.exclusion).length);
@@ -445,7 +474,7 @@ window.CoverageReview = {
       return {blockers,skipped};
     });
     async function locate(issue) {
-      explanation.value?.hide();
+      closeHelp();
       view.value='points';
       resetFilters('全部');
       const index=issue.row ? rows.value.findIndex(r=>r.id===issue.row.id) : 0;
@@ -550,12 +579,12 @@ window.CoverageReview = {
       resetFilters();
       emit('refresh',props.card,more);
     }
-    return {localChanges,regressionAvailable,regressionOpen,addRegression,helpTrigger,active,actions,fields,rows,rules,gaps,selection,matrixPage,matrixPageRows,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
+    return {localChanges,regressionAvailable,regressionOpen,addRegression,helpOpen,showHelp,leaveHelp,closeHelp,active,actions,fields,rows,rules,gaps,preview,excerpt,selection,matrixPage,matrixPageRows,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
       scenes,flows,view,showingScenes,preselection,narrow,undoNarrow,
       assessment,canRefine,retained,stale,unsaved,markChanged,filters,options,systems,system,filterBy,resetFilters,editingExclusion,
       pageSize,page,pageCount,pageRows,turnPage,expanded,toggleDetail,mergeOptions,markedIds,
       locked,analysis,status,running,batchProcess,progressLabel,startLabel,percent,number,hasUsage,hasTokens,
-      root,explanation,rowName,review,locate,changeAction,restore,batching,marked,targets,allMarked,toggleBatch,applyBatch};
+      root,rowName,review,locate,changeAction,restore,batching,marked,targets,allMarked,toggleBatch,applyBatch};
   },
   template:`
   <section class="card cr-review" ref="root">
@@ -636,12 +665,20 @@ window.CoverageReview = {
     <div class="cr-bar cr-source" v-if="card.parts?.length">
       <details>
         <summary>资料范围 · 查看分段明细</summary>
-        <div v-for="(p,i) in card.parts" :key="i">{{p.title}} · {{p.range}} · {{p.status}}</div>
+        <div v-for="(p,i) in card.parts" :key="i">{{p.title}} · {{p.range==='无正文'?'无正文':'字符 '+p.range}} · {{p.status}}
+        <button type="button" class="cr-link" v-if="p.range && p.range!=='无正文' && card.job_id && api"
+          @click="preview(p,'card.parts')">{{excerpt?.part===p && excerpt.area==='card.parts'?'收起原文':'查看原文'}}</button>
+        <div class="cr-excerpt" role="status" v-if="excerpt?.part===p && excerpt.area==='card.parts'">{{excerpt.text}}</div>
+      </div>
       </details>
     </div>
     <div v-if="gaps.length" class="cr-warning">
       <b>有 {{gaps.length}} 段资料缺少依据或未提取测试点，请核对范围。</b>
-      <div v-for="p in gaps">{{p.title}} · {{p.range}} · {{p.status}}</div>
+      <div v-for="p in gaps">{{p.title}} · {{p.range==='无正文'?'无正文':'字符 '+p.range}} · {{p.status}}
+        <button type="button" class="cr-link" v-if="p.range && p.range!=='无正文' && card.job_id && api"
+          @click="preview(p,'gaps')">{{excerpt?.part===p && excerpt.area==='gaps'?'收起原文':'查看原文'}}</button>
+        <div class="cr-excerpt" role="status" v-if="excerpt?.part===p && excerpt.area==='gaps'">{{excerpt.text}}</div>
+      </div>
     </div>
     <details v-if="rules.length" class="cr-detail">
       <summary>范围内规则与风险 {{rules.length}} 项 · 查看对应测试点</summary>
@@ -856,7 +893,9 @@ window.CoverageReview = {
         </div>
       </template>
       <template v-else>
-        <small v-if="review.blockers.length" class="cr-reason">{{review.blockers[0].row?rowName(review.blockers[0].row)+' · ':''}}{{review.blockers[0].text}}</small>
+        <small v-if="review.blockers.length" class="cr-reason">{{review.blockers[0].row?rowName(review.blockers[0].row)+' · ':''}}{{review.blockers[0].text}}
+          <button type="button" class="cr-link" v-if="review.blockers[0].pending || review.blockers[0].row" @click="locate(review.blockers[0])">定位 →</button>
+        </small>
         <small v-else-if="assessment">当前范围 {{retained}} 项，已勾选 {{selection.length}} 项。提交包括筛选外的已勾选项。</small>
         <small v-else>已勾选 {{selection.length}} / {{rows.length}} 个测试点，只提交已勾选项。忽略项归入「已排除」，提交前可恢复。</small>
         <div class="cr-bar">
@@ -864,14 +903,14 @@ window.CoverageReview = {
             <el-button size="small" :disabled="busy" @click="toggleBatch(true)">批量操作</el-button>
             <el-button size="small" @click="refresh(false)" :disabled="busy">保存并重新匹配</el-button>
           </div>
-          <el-popover ref="explanation" :trigger="helpTrigger" placement="top-end" :show-after="100" :hide-after="220" :persistent="false"
-            :disabled="!review.blockers.length" width="min(360px, 90vw)" popper-class="cr-popover">
+          <el-popover :visible="helpOpen && !!review.blockers.length" placement="top-end" :persistent="false"
+            width="min(360px, 90vw)" popper-class="cr-popover">
             <template #reference>
-              <span class="cr-submit" @pointerdown="helpTrigger=$event.pointerType==='touch'?'click':['hover','focus']" :tabindex="review.blockers.length?0:null" @click="review.blockers.length && $event.currentTarget.focus()">
+              <span class="cr-submit" @mouseenter="showHelp" @mouseleave="leaveHelp" @focus="showHelp" @blur="leaveHelp" @keydown.esc="closeHelp" :tabindex="review.blockers.length?0:null" @click="review.blockers.length && showHelp()">
                 <el-button type="primary" size="small" :disabled="!!review.blockers.length" @click="$emit('submit',card)">确认测试范围并生成用例（{{selection.length}}）</el-button>
               </span>
             </template>
-            <div class="cr-explanation">
+            <div class="cr-explanation" @mouseenter="showHelp" @mouseleave="leaveHelp" @focusin="showHelp" @focusout="leaveHelp" @keydown.esc="closeHelp">
               <strong>暂时无法确认测试点</strong>
               <template v-for="(group,i) in [review.blockers,review.skipped]" :key="i">
                 <div v-if="i && group.length" class="cr-other">另有 {{group.length}} 项未勾选，不影响其他测试点提交</div>

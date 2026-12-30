@@ -175,6 +175,7 @@ const workbenchApp = createApp({
     OperationGuide: window.OperationGuide,
     StoryDeskCenter: window.StoryDesk.Center,
     JobProcess: window.JobProcess.Timeline,
+    CaseProgress: window.CaseProgress,
     DeskPanel: window.WorkspaceAssistant.DeskPanel,
     CollaborationCenter: window.WorkspaceCollaboration.Center,
     DeliveryHub: window.DeliveryHub,

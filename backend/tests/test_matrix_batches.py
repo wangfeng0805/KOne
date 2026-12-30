@@ -204,3 +204,15 @@ def test_queued_pause_uses_no_model_and_respects_owner(client, monkeypatch):
     done=wait_for(client,url,"completed")
     assert done["analysis"]["batches"]==4 and done["analysis"]["calls"]==0
     assert "已分析完成" in client.get("/api/jobs/"+card["job_id"]).json()["delegation"]["reason"]
+
+
+def test_segment_preview(client, monkeypatch):
+    url, card = seed(client, monkeypatch)
+    base = url.removesuffix("analysis") + "parts/"
+    preview = client.get(base + "1", params={"revision": card["revision"]})
+    assert preview.status_code == 200
+    assert "核验出票记录序号24" in preview.json()["text"]
+    assert "核验出票记录序号23" not in preview.json()["text"]
+    assert "no-store" in preview.headers["cache-control"]
+    assert client.get(base + "-1?revision=1").status_code == 404
+    assert client.get(base + "1?revision=999").status_code == 409

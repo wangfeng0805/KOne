@@ -252,3 +252,5 @@
 .cr-reg-list label+label { border-top:1px solid #e3ebf6; }
 .cr-reg-list label:has(:checked) { background:#ebf2ff; }
 .cr-reg-list small { display:block; color:#566e87; font-size:12px; }
+.cr-link { background:none; border:none; color:#1555b6; cursor:pointer; padding:4px 8px; font:inherit; text-decoration:underline; }
+.cr-excerpt { max-height:28vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; padding:12px; margin:4px 0 8px; background:#f4f8ff; color:#203958; line-height:1.7; font-size:14px; }

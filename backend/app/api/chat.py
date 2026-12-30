@@ -731,3 +731,28 @@ def chat_stream(body: ChatRequest, user: User = Depends(require_qa), auth_db=Dep
             live.close()
 
     return _QuestionResponse(events(), release=release, **options)
+
+
+@router.get("/jobs/{job_id}/matrix/parts/{index}")
+def matrix_part(job_id: str, index: int, revision: int, response: Response,
+                user: User = Depends(require_qa)):
+    from ..ai_platform.data_safety import redact
+
+    # Rebuild the same character windows on demand. Never persist excerpts in chat cards.
+    response.headers["Cache-Control"] = "private, no-store"
+    with SessionLocal() as db:
+        job = jobs.load(db, user.username, job_id)
+        card = jobs.card_of(job, "coverage") or {}
+        parts = card.get("parts", [])
+        if not 0 <= index < len(parts):
+            raise HTTPException(404, "分段不存在")
+        if revision != card.get("revision", 1):
+            raise HTTPException(409, "范围已更新，请重新打开任务")
+        windows = matrix._windows(job, db)
+        if len(windows) != len(parts):
+            raise HTTPException(409, "资料已变化，请重新核对来源")
+        _, title, start, stop, body = windows[index]
+        part = parts[index]
+        if title != part["title"] or part["range"] != f"{start + 1}–{stop}":
+            raise HTTPException(409, "原文不可用，请核对来源")
+        return {"text": redact(body)}

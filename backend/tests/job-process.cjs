@@ -135,7 +135,7 @@ const job={id:'one',title:'邮件对接',status:'decision',messages:[{role:'bot'
     await input.fill('这次需求如何处理？')
     await input.press('Enter')
     await reply.waitFor()
-    assert.equal(await reply.locator('.jp-phase').innerText(),'已结束')
+    assert.equal(await reply.locator('.jp-phase').innerText(),'✓ 本次处理完成')
     job.status='decision'
     await rating.waitFor({timeout:8000})
     assert.equal(await reply.count(),1)

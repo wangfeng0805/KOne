@@ -877,6 +877,7 @@
           <div v-if="integrations && !integrations.zentao" class="zt-warn">禅道尚未连接，请联系管理员配置账号。</div>
         </div>
 
+        <case-progress v-if="activeJob || messages.length" :key="jobId" :status="activeJob?.status" :coverage="latestCoverage" :messages="messages"></case-progress>
         <div class="ai-msgs" ref="msgBox">
           <div class="conversation-view-actions">
           <el-button size="small" @click="chatExpanded=!chatExpanded" :aria-pressed="chatExpanded">{{chatExpanded?'退出全域 ↙':'全域对话 ⛶'}}</el-button>

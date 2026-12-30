@@ -1493,6 +1493,7 @@ def test_screenshot_context_with_expanded_handbook(client, monkeypatch):
     ("批量设置跳过了20项怎么办？", "selection", "保存并重新匹配"),
     ("已新增为什么没有勾选？", "selection", "批量勾选"),
     ("新增数和勾选数为什么不一样？", "selection", "确认测试范围并生成用例"),
+    ("用例生成还有几步，待分析分段怎么看原文？", "batch", "查看原文"),
     ("未提取测试点怎么办？", "batch", "资料范围"),
     ("尝试重写和复核通过有什么区别？", "review", "保留原稿"),
     ("小卡自检通过后还要审核吗？", "review", "人工审核"),

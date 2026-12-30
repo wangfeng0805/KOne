@@ -10,7 +10,7 @@ const items = ['上传图片','预览图片','查询历史文件','数量上限�
   candidates:i===2?[{id:21,revision:1,title:point,action:'复用',steps:[]}]:[],
   exclusion:i===5?'并入 T01':''
 }));
-const card={job_id:job.id,type:'coverage',revision:1,items,total_parts:3,cursor:1,parts:[{title:'文档',status:'已分析'}]};
+const card={job_id:job.id,type:'coverage',revision:1,items,total_parts:3,cursor:1,parts:[{title:'文档',range:'1–24',status:'未提取测试点'},{title:'文档',range:'25–48',status:'待分析'},{title:'文档',range:'49–72',status:'待分析'}]};
 (async()=>{
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE});
   try {
@@ -22,6 +22,7 @@ const card={job_id:job.id,type:'coverage',revision:1,items,total_parts:3,cursor:
       const p=new URL(route.request().url()).pathname;
       if(p==='/' || p.startsWith('/static/'))
         return route.fulfill({path:path.join(root,p==='/'?'index.html':p.slice(8))});
+      if(p.includes('/matrix/parts/'))return route.fulfill({json:{text:'资料原文'+p.split('/').pop()}});
       if(p==='/api/jobs/sample/matrix'){
         const {items}=route.request().postDataJSON();
         card.items=items.map(r=>{
@@ -62,10 +63,25 @@ const card={job_id:job.id,type:'coverage',revision:1,items,total_parts:3,cursor:
       await page.screenshot({path:path.join(process.env.KASI_SHOTS,name+'.png'),style:'.el-message{visibility:hidden!important}'});
     };
     await view.waitFor();
+    const progress=page.locator('.case-progress');
+    await progress.locator('summary').click();
+    assert.equal(await progress.locator('.finished').count(),3);
+    assert.equal(await progress.locator('li').count(),6);
+    await progress.locator('summary').click();
+    await view.locator('.cr-warning .cr-link').first().click();
+    await view.getByText('资料原文0').waitFor();
+    await view.locator('.cr-source summary').click();
+    await view.locator('.cr-source .cr-link').nth(1).click();
+    await view.getByText('资料原文1').waitFor();
+    await view.locator('.cr-source summary').click();
+    await view.locator('.cr-reason button').click();
+    assert.ok(await view.locator('.cr-pending input').evaluate(input=>input===document.activeElement));
     assert.ok(await submit.isDisabled());
     await submit.hover({force:true});
     await tip.waitFor();
     for(const text of ['2 段资料未分析','T04','T05','待确认','不影响']) assert.ok((await tip.innerText()).includes(text));
+    await tip.hover();
+    await page.waitForTimeout(750);
     await shot('pending');
     await tip.getByRole('button',{name:/2 段资料未分析/}).click();
     assert.ok(await view.locator('.cr-pending input').evaluate(input=>input===document.activeElement));
