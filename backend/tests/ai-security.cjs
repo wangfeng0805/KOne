@@ -55,7 +55,7 @@ uvicorn.run(app,host='127.0.0.1',port=0)
     const open=()=>button('安全事件',management).click();
     await open();
     assert.equal(await button('安全事件',management).getAttribute('aria-current'),'page');
-    await visible('.ka-page','成员与权限　/　安全事件');
+    await visible('.ka-page','系统管理　/　安全事件');
     const panel=page.locator('.kas-events');
     await visible('.kas-events','共 52 条');
     assert.equal(await panel.locator('tbody tr').count(),50);

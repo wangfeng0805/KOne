@@ -444,10 +444,6 @@ window.platformEntries = function(user) {
   const admin=user.role==='admin', qa=user.agents?.kasiqa;
   const entries=[];
   if(admin) entries.push(
-    {id:'staff',label:'用户与角色',group:'成员与权限',tags:['用户管理','角色管理','账号','岗位']},
-    {id:'newUser',label:'新建用户',group:'成员与权限',parent:'staff',tags:['创建账号','新增用户']},
-    {id:'permissions',label:'权限管理',group:'成员与权限',tags:['文件授权','下载原件','导出用例']},
-    {id:'security',label:'安全事件',group:'成员与权限',tags:['AI 安全治理','AI 安全事件','拦截记录']},
     {id:'agents',label:'Agent 列表',group:'AI 服务',tags:['助手','Agent 管理']},
     {id:'scheduler',label:'数字员工调度',group:'AI 服务',tags:['并发','排队','调度配置']},
     {id:'model',label:'模型配置',group:'AI 服务',tags:['模型模式','本地模型','云端模型','ChatGPT 模式','个人 AI 模式','推荐搭配','模型对比评测','模型密钥']}
@@ -462,6 +458,10 @@ window.platformEntries = function(user) {
   );
   if(admin) entries.push(
     {id:'traces',label:'AI 执行追踪',group:'AI 服务',tags:['执行记录','追踪编号']},
+    {id:'staff',label:'用户与角色',group:'系统管理',tags:['成员与权限','用户管理','角色管理','账号','岗位']},
+    {id:'newUser',label:'新建用户',group:'系统管理',parent:'staff',tags:['成员与权限','创建账号','新增用户']},
+    {id:'permissions',label:'权限管理',group:'系统管理',tags:['成员与权限','文件授权','下载原件','导出用例']},
+    {id:'security',label:'安全事件',group:'系统管理',tags:['成员与权限','AI 安全治理','AI 安全事件','拦截记录']},
     {id:'systemParameters',label:'系统参数配置',group:'系统管理',tags:['系统配置','上传大小限制']},
     {id:'templates',label:'PRD 模板管理',group:'系统管理',tags:['需求模板']},
     {id:'support',label:'意见管理',group:'系统管理',tags:['意见反馈']}
