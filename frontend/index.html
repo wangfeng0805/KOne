@@ -134,12 +134,20 @@
         <p v-if="aiHome.task?.progress">进度 · {{aiHome.task.progress}}</p>
         <p v-if="aiHome.task?.next_step">下一步 · {{aiHome.task.next_step}}</p>
         <p v-if="aiHome.task?.method">可复用方法 · {{aiHome.task.method}}</p>
-        <details v-if="contextFolder?.knowledge && contextFolder.knowledge_active"><summary>项目知识</summary>{{contextFolder.knowledge}}</details>
+        <details v-if="aiHome.task && !aiHome.task.draft && contextFolder?.knowledge && contextFolder.knowledge_active"><summary>项目知识</summary>{{contextFolder.knowledge}}</details>
         <small v-if="aiHome.task?.restored">已恢复历史记录。追问时会按当前权限重新查询。</small>
       </section>
       <home-desk ref="homeDesk" :context-binding="contextBinding" :library-id="libraryId" :desk="desk" :key="user.id+'-'+libraryId" :api="api" :state="aiHome" :can-qa="canQA" :capabilities="aiCapabilities"
         :submit-text="submitAiHome" :confirm-write="confirmWrite"
         @import="openImport" @context="resumeContext" @updated="updateContext" @removed="removeContext" @cases="enterQA('cases')">
+        <template #suggestions>
+          <context-suggestions :api="api" :library-id="libraryId" :folder-id="aiHome.folderId" :goal="aiHome.input"
+            :task-key="aiHome.threadKey" :revision="aiHome.threadRevision" :exclude-key="aiHome.task?.source_key||''"
+            :version="aiHome.task?.version||''" :creating="(!aiHome.threadKey && !aiHome.turns.length) || !!aiHome.task?.draft"
+            :references="aiHome.task?.references||[]" :unavailable="aiHome.task?.unavailable||0"
+            :locked="desk.busy || aiHome.optionsOpen || aiHome.insertingReference || employeeLocked"
+            @verified="verifyReferences" @saving="aiHome.reuseSaving=$event" @applied="applyReferences" @insert="insertReference"/>
+        </template>
         <home-actions ref="homeActionsRef" :api="api" :desk="desk" :library-id="libraryId" :state="aiHome" :can-qa="canQA"
           :parse-story="parseTestSource" @story="startQuickStory" @uploaded="openPrdJob"
           @knowledge="knowledge.productOpen=true"></home-actions>
@@ -2070,6 +2078,7 @@
 <link rel="stylesheet" href="/static/smart-import.css">
 <link rel="stylesheet" href="/static/home-desk.css">
 <link rel="stylesheet" href="/static/home-context.css">
+<link rel="stylesheet" href="/static/context-suggestions.css">
 <link rel="stylesheet" href="/static/context-policy.css">
 <link rel="stylesheet" href="/static/workspace-assistant.css">
 <link rel="stylesheet" href="/static/workspace-collaboration.css">
@@ -2091,6 +2100,7 @@
 <script src="/static/product-workspace.js"></script>
 <script src="/static/home-desk.js"></script>
 <script src="/static/home-context.js"></script>
+<script src="/static/context-suggestions.js"></script>
 <script src="/static/context-policy.js"></script>
 <script src="/static/smart-import.js"></script>
 <!-- demo-tools -->

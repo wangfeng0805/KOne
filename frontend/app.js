@@ -327,7 +327,7 @@ const workbenchApp = createApp({
     },
     SupportCenter:window.SupportCenter,
     UserMemoryDrawer:window.UserMemoryDrawer,
-    HomeContext:window.HomeContext, ContextPolicy:window.ContextPolicy,
+    HomeContext:window.HomeContext, ContextSuggestions:window.ContextSuggestions, ContextPolicy:window.ContextPolicy,
     ProductWorkspace:window.ProductWorkspace.Panel,
     HomeActions:window.HomeActions, HomeDesk:window.HomeDesk, SmartImport:window.SmartImport, WorkReport:window.WorkReport, XiaokaLauncher:window.XiaokaLauncher, TestRail:window.TestRail, AgentHub:window.AgentHub,
     BusinessRules:window.BusinessRules, PlatformPanel:window.PlatformPanel, ScopeRules:window.ScopeRules, CoverageReview:window.CoverageReview,
@@ -448,7 +448,7 @@ const workbenchApp = createApp({
       sources:[], includeTasks:false, workerId:'', priority:1,
       requestId:Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')
     });
-    const newHome=()=>({threadKey:'',threadRevision:0,folderId:0,task:null,contextVersion:0,input:'',conversation:'',busy:false,turns:[],error:'',keepDraft:false,optionsOpen:false,step:'',pendingText:'',pendingSource:null,
+    const newHome=()=>({reuseSaving:false,insertingReference:false,threadKey:'',threadRevision:0,folderId:0,task:null,contextVersion:0,input:'',conversation:'',busy:false,turns:[],error:'',keepDraft:false,optionsOpen:false,step:'',pendingText:'',pendingSource:null,
       storyInput:'',storyHint:'',fromChat:false,
       ...newTestOptions(),workers:[],reportVersion:0,personalVersion:0});
     const aiHome=reactive(newHome());
@@ -456,6 +456,7 @@ const workbenchApp = createApp({
     const aiCapabilities=computed(()=>Object.entries(user.value?.agents||{})
       .filter(([,agent])=>!agent.planned).map(([key])=>key));
     function dispatchEmployee(text,enabled,source){
+      text=text.split('\n\n【任务参考',1)[0];
       const testing=!!source || /测试|用例|回归|覆盖率|覆盖矩阵|测一下|怎么测|如何测|缺陷|验收场景|\b(?:qa|bug|test cases?)\b/i.test(text);
       if(testing) return enabled.includes('kasiqa') ? 'kasiqa' : '';
       if(enabled.includes('product')) return 'product';
@@ -531,7 +532,7 @@ const workbenchApp = createApp({
     }
     async function submitAiHome(){
       const text=aiHome.input.trim();
-      if(!text || aiHome.busy || aiHome.optionsOpen)return;
+      if(!text || aiHome.busy || aiHome.reuseSaving || aiHome.optionsOpen)return;
       if(user.value.workspace_actions)return desk.ask(text);
       // Compatibility for older authentication responses without the workspace manifest.
       window.AssistMemory.remember('home',text);
@@ -618,8 +619,9 @@ const workbenchApp = createApp({
     function parseTestSource(text) {
       const original = text.trim();
       // Pasted text can contain invisible separators, even between two digits.
-      text = original.replace(/[\u200b-\u200f\u2060-\u2064\ufeff]/g, '').trim();
-      const story = url => ({kind:'story', url, note:text === url ? '' : original});
+      // Keep confirmed excerpts in the note, never use old IDs or URLs as the current target.
+      text = original.split('\n\n【任务参考',1)[0].replace(/[\u200b-\u200f\u2060-\u2064\ufeff]/g, '').trim();
+      const story = url => ({kind:'story', url, note:text === url && !original.includes('【任务参考') ? '' : original});
       const bug = url => ({kind:'bug', url});
       for (const raw of text.match(/https?:\/\/[^\s<>"，。；！？、）】」”\u4e00-\u9fff]+/gi) || []) {
         const url = raw.replace(/[)\].,;]+$/, '');
@@ -2745,8 +2747,49 @@ const workbenchApp = createApp({
       if(detail.key!==aiHome.threadKey)return;
       aiHome.threadRevision=detail.revision;
       aiHome.folderId=detail.folder_id;
-      const {title,progress,method,next_step}=detail;
-      aiHome.task={title,progress,method,next_step,draft:detail.kind==='chat' && !!detail.draft,restored:aiHome.task?.restored};
+      const {title,progress,method,next_step,version,source_key,references,unavailable}=detail;
+      aiHome.task={title,progress,method,next_step,version,source_key,references,unavailable,
+        draft:detail.kind==='chat' && !!detail.draft,restored:aiHome.task?.restored};
+    }
+    function verifyReferences({references,unavailable}){
+      if(aiHome.task)Object.assign(aiHome.task,{references,unavailable});
+    }
+    function applyReferences(detail){
+      // Confirmation binds the draft. Keep the user's exact input and do not start the task.
+      aiHome.threadKey=detail.key;
+      updateContext(detail);
+      aiHome.contextVersion++;
+      homeDesk.value?.focus();
+    }
+    async function insertReference(item){
+      if(aiHome.reuseSaving || desk.busy || !aiHome.threadKey)return;
+      if(!aiHome.input.trim())return ElMessage.info('请先填写本次任务目标，再插入参考。');
+      const owner=user.value, library=libraryId.value, key=aiHome.threadKey, revision=aiHome.threadRevision;
+      const current=()=>owner===user.value && library===libraryId.value && aiHome.threadKey===key && aiHome.threadRevision===revision;
+      aiHome.reuseSaving=true;
+      aiHome.insertingReference=true;
+      try{
+        const detail=await api('/api/home/contexts/'+encodeURIComponent(key)+'?library_id='+library,{quiet:true});
+        if(!current())return;
+        if(detail.revision!==revision || detail.archived){
+          aiHome.task.references=[];
+          return ElMessage.warning('任务已变化，请从侧栏重新打开。');
+        }
+        updateContext(detail);
+        const fresh=detail.references.find(r=>r.id===item.id && r.stamp===item.stamp);
+        if(!fresh)return ElMessage.warning('参考已失效，请重新核对。');
+        const input=aiHome.input+'\n\n【任务参考 · '+fresh.title+'】\n'+fresh.content;
+        if(input.length>4000)return ElMessage.warning('插入后会超过 4000 字，请先精简输入内容。');
+        aiHome.input=input;
+        homeDesk.value?.focus();
+      }catch(e){
+        if(current()){
+          if([403,404].includes(e.status))aiHome.task.references=[];
+          ElMessage.warning('无法核对参考，请重新打开任务后再试。');
+        }
+      }finally{
+        if(owner===user.value && library===libraryId.value)aiHome.reuseSaving=aiHome.insertingReference=false;
+      }
     }
     function removeContext(key){
       if(key===aiHome.threadKey)newContext(aiHome.folderId);
@@ -3555,6 +3598,7 @@ const workbenchApp = createApp({
     }
 
     function needsStory(text){
+      text=text.split('\n\n【任务参考',1)[0];
       if(/(?:如何|怎么|怎样|教我).{0,12}(?:用例|测试点)/.test(text))return false;
       return /(?:创建|生成|编写|设计|新增|补充|输出|写).{0,20}(?:用例|测试点)|^(?:测试)?用例(?:编写|生成)|^需求[：:]/.test(text);
     }
@@ -4011,7 +4055,7 @@ const workbenchApp = createApp({
 
     return {
       demo: window.KOneDemo,
-      personal,contextBinding,homeContext,contextFolder,newContext,resumeContext,leaveContext,contextTool,updateContext,removeContext,
+      personal,contextBinding,homeContext,contextFolder,verifyReferences,applyReferences,insertReference,newContext,resumeContext,leaveContext,contextTool,updateContext,removeContext,
       inboxOpened,openInbox,executionTarget,executionVisit,governanceVisit,supportTicket,
       pw, simple, planScope, caseScope, knowledgeDirectory, showCases, viewDirectory, onArchiveScopeChange, widenKnowledge, desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
       employees, employeeId, employee, employeeLocked, liveTasks, openAssistant, switchEmployee, addEmployee, renameEmployee, deleteEmployee,

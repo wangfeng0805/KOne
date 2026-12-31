@@ -123,6 +123,9 @@ def ensure_schema() -> None:
     insp = inspect(engine)
     tables = set(insp.get_table_names())
     alters: list[str] = []
+    if "home_tasks" in tables and not any(
+            c["name"] == "reference_links" for c in insp.get_columns("home_tasks")):
+        alters.append("ALTER TABLE home_tasks ADD COLUMN reference_links JSON NOT NULL DEFAULT '[]'")
     if "ai_home_items" in tables and not any(
             c["name"] == "library_id" for c in insp.get_columns("ai_home_items")):
         alters.append("ALTER TABLE ai_home_items ADD COLUMN library_id INTEGER NOT NULL DEFAULT 1")

@@ -7,7 +7,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import JSON, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import JSON, ForeignKey, String, Text, UniqueConstraint, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, defer, mapped_column
 from sqlalchemy.orm.exc import StaleDataError
@@ -16,6 +16,7 @@ from ..ai_platform import data_safety, registry
 from ..db import Base, SessionLocal, get_db
 from ..models import GenerationJob, Library, User
 from ..models.platform import HomeItem
+from ..services import context_suggestions
 from ..services import context_policy, delivery_review, desk_delivery, execution_assets, workspace_assistant
 from ..services.auth import current_user
 
@@ -73,6 +74,9 @@ class HomeTask(Base):
     intents: Mapped[list] = mapped_column(JSON, default=list)
     # Don't load any of the conversation bodies on a sidebar refresh.
     turns: Mapped[list] = mapped_column(JSON, default=list, deferred=True, deferred_group="body")
+    reference_links: Mapped[list] = mapped_column(
+        JSON, default=list, server_default="[]", deferred=True, deferred_group="body"
+    )
     context: Mapped[dict] = mapped_column(JSON, default=dict, deferred=True, deferred_group="body")
     draft: Mapped[str] = mapped_column(Text, default="", deferred=True, deferred_group="body")
     method: Mapped[str] = mapped_column(Text, default="", deferred=True, deferred_group="body")
@@ -92,6 +96,7 @@ def prune_history():
                 dict(
                     pruned=True,
                     turns=[],
+                    reference_links=[],
                     context={},
                     draft="",
                     method="",
@@ -170,6 +175,8 @@ def save(db):
 
 
 class Workspace:
+    clean = staticmethod(clean)
+
     def __init__(self, db, user, library_id):
         if not db.get(Library, library_id):
             raise HTTPException(404, NOT_FOUND)
@@ -306,24 +313,71 @@ class Workspace:
             raise HTTPException(404, NOT_FOUND)
         return result
 
-    def experiences(self, info):
-        if "test" not in self.allowed or not info["folder_id"]:
-            return []
-        folder = self.folder(info["folder_id"])
-        name = self.projects.get(folder.project_id, folder.name)
+    def reusable_tasks(self, folder_id, exclude, wanted):
+        # Fetch only the method or initial question, never answers or execution state.
+        eligible, products = {}, {}
+        entries = self.entries(next(iter(wanted))) if len(wanted) == 1 else self.entries()
+        for info, row, ref in entries:
+            key = info["key"]
+            if key in exclude or (wanted and key not in wanted) or info["archived"]:
+                continue
+            if folder_id and folder_id != info["folder_id"]:
+                continue
+            if row and not row.pruned and context_policy.within_days(row.updated, self.policy["history_days"]):
+                eligible[row.id] = info
+            if info["kind"] == "product":
+                # The product shortcut stores the user's original question, not the answer.
+                products[ref] = info
+        task = HomeTask
+        fields = self.tasks.with_entities(
+            task.id,
+            task.method,
+            task.draft,
+            task.turns[0]["role"].as_string(),
+            task.turns[0]["text"].as_string(),
+        ).filter(task.id.in_(eligible))
+        for tid, method, draft, role, first in fields if eligible else ():
+            question = draft or (first if role == "user" else "")
+            info = eligible[tid]
+            if method.strip() or question:
+                yield info, method.strip() or question
+                if info["kind"] == "product":
+                    products.pop(int(info["key"][5:]), None)
+        if products:
+            questions = self.db.query(HomeItem.id, HomeItem.text).filter(
+                HomeItem.id.in_(products),
+                HomeItem.owner == self.user.id,
+                HomeItem.library_id == self.library,
+                HomeItem.kind == "product",
+            )
+            for item_id, question in questions:
+                if question:
+                    yield products[item_id], question
+
+    def approved_assets(self, folder, version):
         a, b, r = (
             execution_assets.ExecutionAsset,
             execution_assets.ec.ExecutionBatch,
             execution_assets.ec.ExecutionRun,
         )
         query = execution_assets._owned(self.db, self.user).filter(
-            a.status == "approved", b.library_id == self.library, (b.project == name) | (r.product == name)
+            a.status == "approved", a.reviewed_at.is_not(None), b.library_id == self.library
         )
-        if info["version"]:
-            query = query.filter(r.version == info["version"])
+        if folder:
+            name = self.projects.get(folder.project_id, folder.name)
+            query = query.filter((b.project == name) | (r.product == name))
+        if version:
+            query = query.filter(func.lower(r.version) == version.lower())
         days = self.policy["experience_days"]
         if days:
             query = query.filter(a.reviewed_at >= now() - timedelta(days=days))
+        return query
+
+    def experiences(self, info):
+        if "test" not in self.allowed or not info["folder_id"]:
+            return []
+        a = execution_assets.ExecutionAsset
+        query = self.approved_assets(self.folder(info["folder_id"]), info["version"])
         rows = query.order_by(a.reviewed_at.desc()).limit(20).all()
         return [
             dict(id=x["id"], kind=x["kind"], title=x["case_title"], version=x["version"])
@@ -343,10 +397,13 @@ class Workspace:
             draft="",
             worker=None,
             experiences=[],
+            references=[],
+            unavailable=0,
         )
         if info["archived"]:
             return detail
         if row and not row.pruned and context_policy.within_days(row.updated, self.policy["history_days"]):
+            detail.update(context_suggestions.resolve(self, row))
             for field in ("method", "progress", "next_step", "draft", "context", "turns"):
                 detail[field] = getattr(row, field)
         if info["kind"] == "job":
@@ -376,6 +433,7 @@ class Workspace:
         ):
             # A new event on the business source can reactivate it, never its expired notes.
             row.draft = row.progress = row.method = row.next_step = ""
+            row.reference_links = []
             row.pruned = False
         return info, row, ref
 
@@ -462,6 +520,93 @@ def delete_folder(fid: int, revision: int = Query(ge=0), w: Workspace = Depends(
     w.db.delete(folder)
     save(w.db)
     return {"deleted": True}
+
+
+class SuggestionRequest(Input):
+    goal: str = Field("", max_length=4000)
+    folder_id: int = Field(0, ge=0)
+    version: str = Field("", max_length=64)
+    key: str = Field("", max_length=64)
+    exclude_key: str = Field("", max_length=64)
+
+
+class Selection(Input):
+    id: str = Field(min_length=1, max_length=64)
+    stamp: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+class ReuseRequest(SuggestionRequest):
+    goal: str = Field(min_length=1, max_length=4000)
+    confirmed: bool
+    selected: list[Selection] = Field(max_length=6)
+    revision: int = Field(0, ge=0)
+
+
+def draft_target(w, body):
+    w.folder(body.folder_id)
+    if not body.key:
+        return None
+    info, row, _ = w.get(body.key)
+    if (
+        info["kind"] != "chat"
+        or info["archived"]
+        or not row.draft
+        or row.turns
+        or info["folder_id"] != body.folder_id
+        or info["version"] != body.version
+    ):
+        raise HTTPException(409, STALE)
+    return row
+
+
+def recommendations(w, body, row):
+    return context_suggestions.candidates(
+        w,
+        body.goal,
+        body.folder_id,
+        context_suggestions.target_version(body.goal, body.version),
+        {body.key, body.exclude_key, row.source_key if row else ""},
+    )
+
+
+@router.post("/suggestions")
+def suggestions(body: SuggestionRequest, w: Workspace = Depends(workspace)):
+    # Read-only POST keeps draft questions out of the URL and access logs.
+    row = draft_target(w, body)
+    result = {"items": recommendations(w, body, row)}
+    if row:
+        result.update(context_suggestions.resolve(w, row), revision=row.revision)
+    return result
+
+
+@router.post("/reuse")
+def reuse(body: ReuseRequest, w: Workspace = Depends(workspace)):
+    if not body.confirmed or len({x.id for x in body.selected}) != len(body.selected):
+        raise HTTPException(422, "请核对所选参考并确认复用")
+    row = draft_target(w, body)
+    check_revision(row, body.revision)
+    if not body.selected and not (row and row.reference_links):
+        raise HTTPException(422, "请至少选择一条参考")
+    if body.selected:
+        items = recommendations(w, body, row)
+        if row:
+            items.extend(context_suggestions.resolve(w, row)["references"])
+        allowed = {(item["id"], item["stamp"]) for item in items}
+        if any((x.id, x.stamp) not in allowed for x in body.selected):
+            raise HTTPException(409, "推荐内容或权限已变更，请重新查看推荐")
+    if not row:
+        row = HomeTask(
+            **w.scope,
+            folder_id=body.folder_id or None,
+            title=clean(body.goal)[:100],
+            version=clean(context_suggestions.target_version(body.goal, body.version))[:64],
+        )
+        w.db.add(row)
+    row.draft = clean(body.goal)[:4000]
+    row.reference_links = [x.model_dump() for x in body.selected]
+    row.updated = now()
+    save(w.db)
+    return w.detail(f"task:{row.id}")
 
 
 @router.get("/{key}")
@@ -642,6 +787,9 @@ def respond(db, user, body):
         revision=row.revision,
         folder_id=row.folder_id or 0,
         title=row.title,
+        version=row.version,
+        source_key=row.source_key,
+        **context_suggestions.resolve(w, row),
         method=row.method,
         progress=row.progress,
         next_step=row.next_step,

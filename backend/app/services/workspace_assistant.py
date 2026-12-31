@@ -84,7 +84,7 @@ def classify(q, previous, allowed, source):
     if has(r"bug|缺陷|待我验证|重新激活") and not has("生成|回归测试|排查|根因|测试用例") and (
             not source or has(r"我|情况|状态|查看|查询|多少|哪些|详情|统计")):
         return "bugs"
-    if has(r"我的需求|查研发进度|研发进展|开发进度|需求列表|跟进需求|何时上线|什么时候上线|什么时候能上线"):
+    if has(r"我的需求|研发进度|研发进展|开发进度|需求列表|跟进需求|何时上线|什么时候上线|什么时候能上线"):
         return "progress"
     if has(r"评估上线条件|上线检查|上线评估|发布评估"):
         return "readiness"
@@ -177,7 +177,8 @@ def reviews(db, user, q, library_id, context):
 
 
 def respond(db, user, body, *, project_id=0, project_ids=None):
-    q = unicodedata.normalize("NFKC", body.question)
+    # Quoted references may describe earlier tools or IDs. Route and query only the new goal.
+    q = unicodedata.normalize("NFKC", body.question.split("\n\n【任务参考", 1)[0])
     agents = registry.visible(db, user)
     allowed = available(user, registry.roles(db, user), agents)
     context = body.context.model_dump(exclude_defaults=True)
@@ -222,7 +223,7 @@ def respond(db, user, body, *, project_id=0, project_ids=None):
         data = prd(db, user, q, body.library_id, "test" not in allowed, context)
     elif intent == "review":
         data = reviews(db, user, q, body.library_id, context)
-    elif intent == "test" and not body.source_kind and (story_id := story_command_id(body.question)):
+    elif intent == "test" and not body.source_kind and (story_id := story_command_id(q)):
         # Old tabs turn a source-less handoff into a free-form chat. Their existing
         # hint buttons can resubmit a canonical Story reference for confirmation.
         hints = [f"分析禅道需求 #{story_id}，编写测试用例"]

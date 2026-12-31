@@ -92,6 +92,7 @@ uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
       p.on('response',res=>{if(res.status()>=400)errors.push(res.status()+' '+res.url())})
       p.on('request',req=>{
         const pathname=new URL(req.url()).pathname
+        if(req.method()==='POST' && pathname==='/api/home/contexts/suggestions') return
         if(!['GET','HEAD'].includes(req.method()) && !['/api/home/assistant','/api/enterprise/archive/search'].includes(pathname)) writes.push(pathname)
       })
       const r=await p.request.post(origin+'/api/auth/login',{data:{username,password:env.KASIQA_TEST_PASSWORD}})

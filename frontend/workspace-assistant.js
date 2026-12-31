@@ -111,7 +111,7 @@ window.WorkspaceAssistant = (() => {
     }
     async function ask(text,choice='',model=false){
       text=text.trim();
-      if (!text || home.busy || s.navigating || home.optionsOpen) return;
+      if (!text || home.busy || home.reuseSaving || s.navigating || home.optionsOpen) return;
       if (text.length>4000) { home.error='问题请控制在 4000 字以内。';return; }
       const seq=generation, origin=page.value, scope=s.context, library=libraryId.value;
       const source=parse(text);

@@ -37,7 +37,8 @@ window.HomeDesk = (() => {
       const h=p.state, picker=ref(null), box=ref(null), dragging=ref(false), active=ref(null), doc=ref(null);
       const result=ref(null), sending=ref(false), selected=reactive({}), consent=ref(false);
       const panel=ref(''), search=ref(''), items=ref([]), loading=ref(false), problem=ref(''), editing=ref(null);
-      const busy=computed(()=>p.desk.busy||sending.value||h.optionsOpen);
+      const busy=computed(()=>p.desk.busy||sending.value||h.optionsOpen||h.reuseSaving);
+      const localOnly=computed(()=>pw?.shouldSearchLocal?.(h.input.trim(),!!(h.task||h.folderId)));
       // 卡片仅在首页隐藏。保留原始顺序和结果，供追问、侧栏和「新对话」使用。
       const hasVisibleTurns=computed(()=>h.turns.some(turn=>!turn.dismissed));
       const enabled=computed(()=>p.capabilities.length>0||p.desk.actions.length>0);
@@ -236,7 +237,7 @@ window.HomeDesk = (() => {
         }catch(e){problem.value=e.message}
       }
       return {pw,local,restart,expanded,icons,kinds,presets,labels,panels,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
-        busy,enabled,consent,hasChoices,attach,detach,submit,clear,analyze,open,close,panel,search,problem,visible,
+        busy,localOnly,enabled,consent,hasChoices,attach,detach,submit,clear,analyze,open,close,panel,search,problem,visible,
         loading,editing,pick,pin,remove,save,edit,sheet,title,dismiss,hasVisibleTurns,
         stamp:s=>s?new Date(s).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'',
         importDoc:()=>sheet(toCSV(doc.value.file.name,result.value.cases))};
@@ -337,11 +338,12 @@ window.HomeDesk = (() => {
               <svg viewBox="0 0 24 24"><path :d="icons.add"/></svg>新对话
             </button>
           </div>
-          <el-button native-type="submit" type="primary" :aria-label="doc?'继续分析':active?'选择文件':'开始处理 ↗'" :loading="busy&&!h.optionsOpen" :disabled="busy || !enabled || (!h.input.trim() && !doc && !active)">
+          <el-button native-type="submit" type="primary" :aria-label="doc?'继续分析':active?'选择文件':'开始处理 ↗'" :loading="busy&&!h.optionsOpen&&!h.reuseSaving" :disabled="busy || !enabled || (!h.input.trim() && !doc && !active)">
             {{doc?'继续分析':active?'选择文件':'开始处理'}} <svg viewBox="0 0 24 24"><path :d="icons.send"/></svg>
           </el-button>
         </div>
       </form>
+      <slot v-if="!doc && !active && !localOnly" name="suggestions"></slot>
       <slot></slot>
       <nav class="desk-start" v-if="desk.shortcuts.length && !doc && !active && !hasVisibleTurns" aria-label="常用工作">
         <button v-for="action in (expanded ? desk.shortcuts : desk.shortcuts.slice(0,2)).filter(a=>a.intent!=='prd')" type="button" :disabled="busy" :key="action.intent"

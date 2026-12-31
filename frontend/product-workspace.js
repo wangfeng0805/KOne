@@ -187,9 +187,13 @@
         s.preview=null;s.selected=[];
       });
     }
+    // Use the saved preference even while restoring the product on page load.
+    function shouldSearchLocal(text,inTask=false,saved=pref()){
+      return localIntent(text,s.first||saved.first===true,inTask);
+    }
     function fromHome(text,inTask=false){
       const saved=pref();
-      if(!localIntent(text,s.first||saved.first===true,inTask))return false;
+      if(!shouldSearchLocal(text,inTask,saved))return false;
       // A restored task may belong to a different product. Never silently
       // combine task text with a previous product's personal evidence.
       if(inTask){open(0,text);return true}
@@ -222,7 +226,7 @@
       document.removeEventListener('visibilitychange',tick);
       window.removeEventListener('storage',switched);
     });
-    return {s,open,close,search,refresh,mutate,read,prepare,send,save,fromHome,pinned,togglePin,jump};
+    return {s,open,close,search,refresh,mutate,read,prepare,send,save,shouldSearchLocal,fromHome,pinned,togglePin,jump};
   }
 
   const Panel={

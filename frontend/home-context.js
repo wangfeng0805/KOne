@@ -439,6 +439,14 @@ window.HomeContext = (() => {
             <template v-if="detail.draft"><dt>任务目标</dt><dd>{{detail.draft}}</dd></template>
             <template v-if="currentFolder?.knowledge&&currentFolder.knowledge_active!==false"><dt>项目知识</dt><dd>{{currentFolder.knowledge}}</dd></template>
           </dl>
+          <section v-if="detail.references?.length || detail.unavailable" class="hcx-assets">
+            <strong>已确认的任务参考</strong>
+            <p v-if="detail.unavailable">{{detail.unavailable}} 条参考已失效或无权查看。</p>
+            <details v-for="r in detail.references" :key="r.id">
+              <summary>{{r.reason}} · {{r.title}} {{r.version}}</summary>
+              <p style="white-space:pre-wrap;overflow-wrap:anywhere">{{r.content}}</p>
+            </details>
+          </section>
           <section v-if="detail.experiences?.length" class="hcx-assets">
             <strong>已审核经验</strong>
             <div v-for="a in detail.experiences" :key="a.kind+a.id">{{a.kind==='rule'?'规则':'脚本'}} · {{a.title}} {{a.version}}</div>

@@ -127,7 +127,7 @@ window.HomeActions = {
   template:`
     <nav v-if="!menuOnly" aria-label="快捷操作" class="home-actions">
       <button v-for="[key,name,desc,icon] in available" type="button" :key="key" :aria-label="name"
-        :disabled="key!=='knowledge' && (desk.busy||state.optionsOpen||submitting)" @click="open(key)">
+        :disabled="key!=='knowledge' && (desk.busy||state.reuseSaving||state.optionsOpen||submitting)" @click="open(key)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icon"/></svg>
         <span><b>{{name}}</b><small>{{desc}}</small></span>
       </button>

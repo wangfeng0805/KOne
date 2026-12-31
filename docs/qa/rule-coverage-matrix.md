@@ -47,6 +47,8 @@
 | `R-WS-38` 以此新建 | `test_home_context.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-273` | 核对新目标与复用方法，旧证据、结论、对话及授权均不带入。 |
 | `R-WS-39` 个人项目本地授权 | `test_home_local.py`、`test_workspace_device.py`、`test_workspace_index.py`、`test_operation_guide.py` | `home-local.cjs` | `KONE-REG-285`、`KONE-REG-286`、`KONE-REG-287` | 实机复核多选与取消、受限文件、切换账号及资料库、换设备、撤权与旧凭证。 |
 | `R-WS-40` 项目内对话自动检索 | `test_home_local.py`、`test_workspace_index.py`、`test_operation_guide.py` | `home-local.cjs` | `KONE-REG-287`、`KONE-REG-288`、`KONE-REG-289` | 核对重查新版、无权与离线状态、引文范围及历史回读。模型使用模拟响应，真实云端发送另行验证。 |
+| `R-WS-41` 新任务自动推荐 | `test_context_suggestions.py`、`test_operation_guide.py` | `context-suggestions.cjs` | `KONE-REG-291` 至 `KONE-REG-293` | 核对分组与版本、相似任务来源、推荐理由、权限与保留期限。快速改写目标后复查。 |
+| `R-WS-42` 确认复用 | `test_context_suggestions.py`、`test_operation_guide.py` | `context-suggestions.cjs` | `KONE-REG-294` 至 `KONE-REG-296` | 对照预览、确认、插入和发送，复查清空、资料变化和撤权后的处理。 |
 
 ## 02 · 用例资产管理、检索与交付（`R-CASE-*`）
 
@@ -190,7 +192,7 @@
 | `R-GOV-17` 模型传输和脱敏 | `test_gateway_safety.py`, `test_operation_guide.py`, `test_execution_trace.py` | `operation-guide.cjs`, `p0-workbench.cjs` | `KONE-REG-227`, `KONE-REG-228` | 模拟模型及切换授权，部署前另用虚构资料核对实际出口 |
 | `R-GOV-18` 安全事件 | `test_ai_safety.py`, `test_transfer_permissions.py`, `test_knowledge_acl.py` | `ai-security.cjs` | `KONE-REG-229`, `KONE-REG-234` | 事件含固定原因，不含对话原文。核对筛选、分页及配置入口 |
 | `R-GOV-19` 独立演示站和整场清理 | `test_demo_server.py`, `test_demo_delivery.py`, `test_demo_product.py`, `test_demo_testing.py` | `demo-workspace.cjs` | `KONE-REG-241` | 核对五种账号、首页查询与驾驶舱，验证普通成员、未确认或过期批次无法清理，确认后只清除本场 |
-| `R-GOV-20` 上下文保留策略 | `test_context_policy.py`、`test_home_context.py`、`test_operation_guide.py` | `context-policy.cjs`、`home-context.cjs` | `KONE-REG-274` 至 `KONE-REG-276` | 核对活跃与历史期限、管理员校验及冲突处理、知识和经验推荐范围与原记录。 |
+| `R-GOV-20` 上下文保留策略 | `test_context_policy.py`、`test_home_context.py`、`test_context_suggestions.py`、`test_operation_guide.py` | `context-policy.cjs`、`home-context.cjs`、`context-suggestions.cjs` | `KONE-REG-274` 至 `KONE-REG-276`、`KONE-REG-293`、`KONE-REG-296` | 核对活跃与历史期限、管理员校验及冲突处理、知识和经验推荐范围与原记录。 |
 
 ## 07 · 预留边界与部署验收（`R-PLAN-*`）
 

@@ -213,6 +213,7 @@ def home():
                             f'<script src="/static/demo.js" data-instance="{instance}"></script>')
     for name in ("ai-security.js", "ai-security.css", "ai-activity.js", "ai-activity.css", "job-process.js", "job-process.css", "business-rules.css", "business-rules.js", "insights.css", "insights.js", "workspace-assistant.js", "assist-memory.js", "assist-memory.css", "next-work.css", "simple-workspace.js", "simple-workspace.css",
                  "delivery-patrol.js", "delivery-patrol.css", "delivery-overview.js", "delivery-overview.css",
+                 "context-suggestions.js", "context-suggestions.css",
                  "home-context.js", "home-context.css", "context-policy.js", "context-policy.css",
                  "workspace-device.js", "home-local.js", "home-local.css", "product-workspace.css", "product-workspace.js", "product-links.js",
                  "home-desk.css", "home-actions.js", "home-desk.js", "product-media.js", "product-document.js", "product-answer.js", "smart-import.css", "smart-import.js",

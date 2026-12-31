@@ -34,6 +34,9 @@ def test_manual(client):
     assert "context_policy" in guide.BY_ID["admin"]["related"]
     assert "context_policy" in guide.BY_ID["work_sidebar"]["related"]
     assert "work_sidebar" in guide.BY_ID["context_policy"]["related"]
+    for key in ("work_sidebar", "context_policy", "execution_assets"):
+        assert "context_suggestions" in guide.BY_ID[key]["related"]
+        assert key in guide.BY_ID["context_suggestions"]["related"]
     for label in ("以此新建", "继续原任务", "创建新任务", "上下文保留策略", "180 天", "365 天", "保存策略"):
         assert label in md.text
     assert {"queue", "rd_focus", "story_checks", "rd_delegate", "collaboration", "case_reviews",
@@ -232,6 +235,18 @@ def test_chapter_questions(client):
         ("work_sidebar", "以此新建会复制上次的测试结果吗？", "证据"),
         ("work_sidebar", "项目知识会自动发给大模型吗？", "不会自动"),
         ("work_sidebar", "为什么不能删除我的项目？", "移出项目"),
+        ("work_sidebar", "以此新建后还能挑选参考资料吗？", "推荐参考"),
+        ("context_suggestions", "新任务什么时候会推荐相似历史任务？", "至少两个字"),
+        ("context_suggestions", "怎么只看当前项目的推荐？", "我的项目"),
+        ("context_suggestions", "新任务怎么复用上下文？", "个人草稿"),
+        ("context_suggestions", "为什么不能勾选第七条推荐？", "最多 6 条"),
+        ("context_suggestions", "为什么没有推荐上次的任务？", "完整历史"),
+        ("context_suggestions", "忽略推荐会保存勾选吗？", "不保存"),
+        ("context_suggestions", "确认复用会自动发给模型吗？", "插入输入框"),
+        ("context_suggestions", "怎么改选或清空当前任务参考？", "确认取消复用"),
+        ("context_suggestions", "已确认的参考失效了怎么办？", "重新选择"),
+        ("execution_assets", "在首页确认复用经验会运行脚本吗？", "不会运行"),
+        ("context_policy", "推荐参考也受上下文保留策略限制吗？", "新任务"),
         ("context_policy", "置顶任务会延长上下文保留时间吗？", "最后一次活动"),
         ("context_policy", "一年后还能继续原任务吗？", "索引"),
         ("context_policy", "管理员在哪里设置上下文保留策略？", "系统参数配置"),
@@ -818,6 +833,8 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("首页怎么同时提交多个任务？", "tabs"),
         ("首页工作侧栏如何展开？", "work_sidebar"),
         ("怎么用以此新建复用方法？", "work_sidebar"),
+        ("首页新任务怎么查看推荐参考？", "context_suggestions"),
+        ("如何取消复用当前任务参考？", "context_suggestions"),
         ("任务上下文保留多久？", "context_policy"),
         ("如何调整活跃天数和完整历史天数？", "context_policy"),
         ("如何同时给多个小卡派活？", "delegate"),
@@ -1608,6 +1625,10 @@ def test_guide_current_paths_and_discovery():
     ("测试看板怎么统计未执行的用例？", "execution_dashboard", "范围外"),
     ("测试报告怎么导出证据包？", "execution_reports", "ZIP"),
     ("测试资产怎么沉淀业务规则？", "execution_assets", "保存草稿"),
+    ("新任务怎么复用相似历史任务？", "context_suggestions", "项目知识"),
+    ("首页如何复用上下文？", "context_suggestions", "每类最多 3 条"),
+    ("首页怎么忽略推荐？", "context_suggestions", "查看推荐"),
+    ("当前任务参考怎么插入输入框？", "context_suggestions", "确认复用"),
     ("怎么自动复核长期未使用的用例？", "case_reviews", "确认仍有效"),
 ])
 def test_workflow_help(question, key, label):
@@ -1624,6 +1645,7 @@ def test_no_confident_answer_for_unknown_or_task_specific_questions():
     assert guide.direct_match("帮我从本地资料中查次卡转赠规则") is None
     assert guide.direct_match("帮我继续原任务 #4482 并提交测试结果") is None
     assert guide.direct_match("把上下文保留策略改成 360 天") is None
+    assert guide.direct_match("帮我确认复用 #4482 的上次测试结果") is None
     for q in ("帮我把张三设成平台管理员", "替我新建用户并分配角色", "我的意见 #122 处理完了吗？",
               "为什么我的采纳率是38%？", "如何在数字人管理里设置周末值班？", "为什么我的需求 #1234 有 226 项待澄清？", "语雀助手能替我删除附件吗？",
               "现行 PRD 怎么导出成 PPT？", "替我把 PRD 恢复到版本 123",
@@ -1675,7 +1697,7 @@ def test_screenshot_context_with_expanded_handbook(client, monkeypatch):
     for key in ("story_desk", "story_impact", "story_checks", "risk_followup", "prd_precheck", "rd_review", "prd_editor",
                 "business_rules", "group_decisions", "rd_cockpit", "ai_efficiency",
                 "home_local", "work_sidebar", "product_workspace",
-                "navigation", "simple_workspace", "admin", "roles", "ai_usage", "feedback"):
+                "navigation", "simple_workspace", "admin", "roles", "ai_usage", "feedback", "context_suggestions"):
         response = client.post("/api/guide/ask", data={"article_id": key, "question": question},
                                files=screenshot(), headers={"X-AI-Mode": "hybrid"})
         assert response.json()["route"] == "model" and sent[-1]["question"] == question

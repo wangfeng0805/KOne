@@ -113,12 +113,14 @@ serve(Device(sys.argv[1], tmp/'index', picker=pick))
         if(r.status()>=400)errors.push(a.username+' '+r.status()+' '+r.url().split('?')[0])
       })
       a.sent = []
+      a.suggestions = []
       page.on('request',r=>{
         const target = new URL(r.url())
         if(target.origin===helper) {
           if(r.headers().authorization) errors.push('登录凭据传给了本机助手')
         } else if(target.origin===origin) {
           const body = r.postData()||''
+          if(target.pathname==='/api/home/contexts/suggestions') a.suggestions.push(r.postDataJSON().goal)
           if(target.pathname.endsWith('/ask')) a.sent.push(JSON.parse(body))
           else if(/PM-101|DEV-207|QA-309|LOCAL_EXTRA_ONLY|这些变更需要回归吗|在本机查退款后退回优惠券/.test(decodeURI(r.url())+body))
             errors.push('本地原文或查询被意外上传')
@@ -157,6 +159,12 @@ serve(Device(sys.argv[1], tmp/'index', picker=pick))
       if(process.env.KASI_SHOTS) await page.screenshot({animations:'disabled',
         path:path.join(process.env.KASI_SHOTS,'kone-workspace-'+name+'.png')})
     }
+    async function typeLocalQuery(a,text) {
+      await a.page.locator('.hc-composer textarea').fill(text)
+      // Pause beyond the suggestion debounce. Submitting immediately can mask a leak.
+      await a.page.waitForTimeout(650)
+      assert.ok(!a.suggestions.includes(text),'本机查询不应传给任务推荐接口')
+    }
     // A teammate who knows another member's exact citation still cannot open that file.
     async function foreignRead(other, {root_id,path,version}) {
       const headers = {Origin:origin}
@@ -174,7 +182,7 @@ serve(Device(sys.argv[1], tmp/'index', picker=pick))
       const card = page.locator('.rdp-card').filter({has:page.getByRole('heading',{name:product,exact:true})})
       if(a===pm) {
         const initialQuery='在本机查退款后退回优惠券'
-        await page.locator('.hc-composer textarea').fill(initialQuery)
+        await typeLocalQuery(a,initialQuery)
         await page.locator('.hc-composer button[type=submit]').click()
         await dlg.getByText('选择产品',{exact:true}).waitFor()
         await device(page,'scan',()=>button(dlg,product).click())
@@ -265,7 +273,18 @@ serve(Device(sys.argv[1], tmp/'index', picker=pick))
       }
       await button(dlg,'关闭工作空间').click()
       await dlg.waitFor({state:'hidden'})
-      await page.reload()
+      if(a===pm){
+        // The local-first preference applies before the product metadata comes back.
+        const metadata=/\/api\/product-workspace\/\d+\?/
+        let release
+        const pending=new Promise(resolve=>{release=resolve})
+        await page.route(metadata,async route=>{await pending;await route.continue()},{times:1})
+        try{
+          await Promise.all([page.waitForRequest(metadata),page.reload()])
+          await typeLocalQuery(a,'退款后优惠券在何处核对')
+          await page.locator('.hc-composer textarea').clear()
+        }finally{release()}
+      }else await page.reload()
       const home = page.locator('.pw-home:visible')
       await home.waitFor()
       await home.getByRole('button',{name:/订单管理.*本机资料/}).click()
@@ -284,8 +303,14 @@ serve(Device(sys.argv[1], tmp/'index', picker=pick))
         await device(page,'ack',()=>button(dlg,'已查阅').click())
       }
       await button(dlg,'关闭工作空间').click()
+      if(a===pm){
+        const goal='查退款研发进度'
+        const next=page.waitForRequest(r=>r.url().includes('/api/home/contexts/suggestions?') && r.postDataJSON().goal===goal)
+        await page.locator('.hc-composer textarea').fill(goal)
+        await next
+      }
       const again = '这些变更需要回归吗？'
-      await page.locator('.hc-composer textarea').fill(again)
+      await typeLocalQuery(a,again)
       const next = await device(page,'search',()=>page.locator('.hc-composer button[type=submit]').click())
       assert.equal(next.query,query+' '+again)
       await dlg.locator('.pw-hit').filter({hasText:'仅限未核销'}).first().waitFor()
