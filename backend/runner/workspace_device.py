@@ -1,0 +1,220 @@
+"""Run on the user's machine, never on the KASI web host. Python 3.10+."""
+import argparse
+import hashlib
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import urlsplit
+from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
+from urllib.error import HTTPError
+
+if __package__:
+    from .workspace_index import Index
+else:
+    from workspace_index import Index
+
+PORT = 17863
+
+
+def site(value):
+    url = urlsplit(value)
+    if (not re.fullmatch(r"https?://[a-zA-Z0-9.-]+(?::[0-9]+)?", value)
+            or not url.hostname or url.port == 0
+            or (url.scheme != "https" and url.hostname not in {"localhost", "127.0.0.1"})):
+        raise ValueError("请指定工作台的 HTTPS 来源或本机调试地址")
+    return value.lower()
+
+
+def pick_folder(title):
+    # Tk must run on its main thread, including on macOS. Use a short-lived
+    # child rather than giving HTTP handlers any way of taking filesystem paths.
+    code = """import sys, tkinter as tk
+from tkinter import filedialog
+root=tk.Tk()
+root.withdraw()
+print(filedialog.askdirectory(title=sys.argv[1], mustexist=True) or "")
+"""
+    try:
+        return subprocess.run([sys.executable, "-I", "-X", "utf8", "-c", code, title],
+                              check=True, timeout=180, capture_output=True).stdout.decode().rstrip("\r\n")
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("无法打开目录选择器，请检查 Python 的 tkinter 组件或重试") from None
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+class Device:
+    def __init__(self, origin, storage, picker=pick_folder):
+        self.origin = site(origin)
+        self.storage = storage
+        self.picker = picker
+        self.nonces = {}
+        self.choices = {}
+        self.lock = threading.Lock()
+        self.requests = threading.Lock()
+        self.opener = build_opener(ProxyHandler({}), NoRedirect())
+
+    def challenge(self):
+        now = time.monotonic()
+        with self.lock:
+            self.nonces = {n:t for n,t in self.nonces.items() if t > now}
+            if len(self.nonces) >= 128:
+                raise PermissionError
+            nonce = secrets.token_hex(24)
+            self.nonces[nonce] = now+45
+        return {"nonce": nonce}
+
+    def verify(self, ticket, nonce):
+        request = Request(self.origin+"/api/workspace-device/verify",
+                          data=json.dumps(dict(ticket=ticket, nonce=nonce)).encode(),
+                          headers={"Content-Type":"application/json"})
+        try:
+            with self.opener.open(request, timeout=8) as response:
+                return json.loads(response.read(4096))
+        except HTTPError as exc:
+            raise PermissionError from exc
+
+    def execute(self, data):
+        payload = dict(data)
+        batch = payload.pop("items", None)
+        if batch is not None:
+            if (payload.get("action") != "validate" or not isinstance(batch,list)
+                or not 1 <= len(batch) <= 5 or any(
+                    not isinstance(row,dict) or set(row) != {"root_id","path","version"}
+                    or not all(isinstance(value,str) and value for value in row.values()) for row in batch)):
+                raise ValueError("请重新选择来源")
+        if any(not isinstance(v,str) for v in payload.values()):
+            raise ValueError("参数无效")
+        ticket, nonce, action = (payload.pop(k, "") for k in ("ticket", "nonce", "action"))
+        with self.lock:
+            if not ticket or self.nonces.pop(nonce, 0) <= time.monotonic():
+                raise PermissionError
+        fields = {"scan": set(), "choose": set(), "add":{"choice"}, "remove":{"root_id"}, "forget":set(),
+                  "validate":set(), "pin":{"root_id","path","version"}, "unpin":{"root_id","path"},
+                  "ack":{"fingerprint"}, "search":{"query"}, "read":{"root_id","path","version"}}
+        if fields.get(action) != set(payload) or (action in ("read","ack") and not all(payload.values())):
+            raise ValueError("不支持的本机操作")
+        def identity():
+            user = self.verify(ticket, nonce)
+            return user, hashlib.sha256((self.origin+"|"+user["scope"]).encode()).hexdigest()
+
+        if action == "choose":
+            who, scope = identity()
+            chosen = self.picker(f'仅供 {who["username"]} · {who["name"]} 只读检索，选择授权文件夹')
+            if not chosen:
+                return {"choice":""}
+            # No absolute path leaves this process. The page must still be signed
+            # in as the same user and present a new ticket after the picker closes.
+            with self.lock:
+                now = time.monotonic()
+                self.choices = {k:v for k,v in self.choices.items() if v[0]>now}
+                choice = secrets.token_hex(24)
+                info = Path(chosen).lstat()
+                self.choices[(scope, choice)] = (now+45, chosen, (info.st_dev,info.st_ino))
+            return {"choice":choice}
+        with self.requests:
+            # A slow scan may have held the lock past ticket expiry.
+            _, scope = identity()
+            index = Index(self.storage, scope)
+            if action == "add":
+                with self.lock:
+                    expires, chosen, expected = self.choices.pop((scope,payload["choice"]), (0,None,None))
+                if expires <= time.monotonic():
+                    raise PermissionError
+                return index.add(chosen, expected_identity=expected)
+            if action == "validate":
+                if not batch:
+                    raise ValueError("请重新选择来源")
+                return index.validate(batch)
+            if action == "pin":
+                return index.pin(**payload)
+            if action == "unpin":
+                return index.unpin(**payload)
+            if action == "search":
+                return {**index.search(payload["query"]), "status":index.status()}
+            if action == "read":
+                return index.read(**payload)
+            if action == "remove":
+                return index.remove(payload["root_id"])
+            if action == "ack":
+                return index.ack(payload["fingerprint"])
+            if action == "forget":
+                return index.forget()
+            return index.scan()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(10)
+
+    def allowed(self):
+        return (self.headers.get("Host") == "127.0.0.1:"+str(self.server.server_port)
+                and self.headers.get("Origin") == self.server.device.origin
+                and self.path in ("/challenge","/execute"))
+
+    def reply(self, status, value):
+        data = json.dumps(value, ensure_ascii=False).encode()
+        self.send_response(status)
+        if self.allowed():
+            self.send_header("Access-Control-Allow-Origin", self.server.device.origin)
+            self.send_header("Access-Control-Allow-Headers","Content-Type")
+            self.send_header("Access-Control-Allow-Methods","POST")
+            self.send_header("Access-Control-Allow-Private-Network","true")
+        self.send_header("Cache-Control","no-store")
+        self.send_header("Content-Type","application/json; charset=utf-8")
+        self.send_header("Content-Length",str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_OPTIONS(self):
+        self.reply(200 if self.allowed() else 403, {})
+
+    def do_POST(self):
+        if not self.allowed() or self.headers.get_content_type() != "application/json":
+            return self.reply(403,{})
+        try:
+            size = int(self.headers.get("Content-Length","0"))
+            if not 0 < size <= 32768:
+                return self.reply(400,{})
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body,dict):
+                return self.reply(400,{})
+            device = self.server.device
+            result = device.challenge() if self.path == "/challenge" else device.execute(body)
+        except PermissionError:
+            return self.reply(403,{"detail":"授权已失效，请重新检查连接"})
+        except ValueError as exc:
+            return self.reply(400,{"detail":str(exc)[:120]})
+        except Exception:
+            return self.reply(503,{"detail":"本机索引或工作台连接不可用，请检查后刷新"})
+        self.reply(200,result)
+
+
+def serve(device, port=PORT):
+    server = ThreadingHTTPServer(("127.0.0.1",port), Handler)
+    server.device = device
+    with server:
+        print(f"本地助手已启动 · {device.origin} · 127.0.0.1:{server.server_port} · Ctrl+C 停止",flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--origin", required=True, type=site, help="工作台地址，例如 https://kasi.example.com")
+    serve(Device(parser.parse_args().origin, Path.home()/".kasi-workspace"))

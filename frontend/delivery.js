@@ -398,7 +398,7 @@
         detail.value=0
         storyDesk.show(item)
       }
-      return {storyDesk,panorama,reset,inspect,d,error,busy,updated,page,focusId,pane,groups,project,manager,screen,go,open,act,load,
+      return {pw:Vue.inject('productWorkspace',null),storyDesk,panorama,reset,inspect,d,error,busy,updated,page,focusId,pane,groups,project,manager,screen,go,open,act,load,
         configure,selectProject,openAssistantItem,openEntry,picker,chooseEntry,draft,editing,person,config,directory,candidates,mods,saveProject,
         routes,labels,personName,stamp,detail,chosen,reviewed,links,fields,history,todos,todo,comment,reply,
         stateOf,options,others,atHome,tab,work,home,switching,productForm,catalog,newProduct,saveProduct,shortcut,
@@ -434,6 +434,7 @@
               <select aria-label="选择产品和项目" :value="project.id" :disabled="busy||switching" @change="selectProject($event.target.value)">
                 <option v-for="p in d.projects" :key="p.id" :value="p.id">{{p.kind==='product'?p.product:p.product+' / '+p.title}}</option>
               </select>
+              <button v-if="pw && isProduct" class="rd-link" type="button" @click="pw.open(project.id)">工作空间</button>
               <template v-if="page!=='迭代与版本'">
                 <button class="rd-link" v-if="summary?.can_iteration" :disabled="busy" @click="shortcut('iteration_create')">新建迭代</button>
                 <button class="rd-link" v-if="summary?.can_version" :disabled="busy" @click="shortcut('version_create')">规划版本</button>

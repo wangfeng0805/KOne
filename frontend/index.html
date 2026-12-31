@@ -94,6 +94,7 @@
         </template>
       </el-dropdown>
     </el-header>
+    <product-workspace v-if="pw.s.open" :ctrl="pw"></product-workspace>
     <collaboration-center v-if="desk.collab.enabled" :ctrl="desk.collab"></collaboration-center>
     <story-desk-center v-if="desk.story?.enabled" :ctrl="desk.story" :status-labels="statusLabels" :job-busy="busy" @open-job="openDeliveryJob" @open-case="openCase"></story-desk-center>
     <home-actions v-if="uiStyle==='traditional' && user.agents" ref="homeActionsRef" :menu-only="true"
@@ -2081,6 +2082,9 @@
 <script src="/static/assist-memory.js"></script>
 <script src="/static/simple-workspace.js"></script>
 <script src="/static/home-actions.js"></script>
+<link rel="stylesheet" href="/static/product-workspace.css">
+<script src="/static/product-links.js"></script>
+<script src="/static/product-workspace.js"></script>
 <script src="/static/home-desk.js"></script>
 <script src="/static/home-context.js"></script>
 <script src="/static/context-policy.js"></script>

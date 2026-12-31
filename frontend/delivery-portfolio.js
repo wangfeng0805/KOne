@@ -135,7 +135,7 @@ window.DeliveryPortfolio = {
     })
     const suggestions=computed(()=>Object.values(props.catalog).flat().slice(0,6))
     const state=s=>s.iterations?'迭代中':s.planned?'已规划':s.pending||s.testing?'研发中':s.current_version?'已发布':'待规划'
-    return {tabs,list,period,query,rows,cards,source,projects,suggestions,title,state,enter:(...args)=>emit('enter',...args)}
+    return {pw:Vue.inject('productWorkspace',null),tabs,list,period,query,rows,cards,source,projects,suggestions,title,state,enter:(...args)=>emit('enter',...args)}
   },
   template:`
     <div class="rdp-home" :aria-busy="busy">
@@ -215,6 +215,7 @@ window.DeliveryPortfolio = {
           </div>
           <footer class="rd-bar">
             <button class="rd-link" @click="$emit('enter',p.id)">{{p.kind==='product'?'进入产品':'进入项目'}}</button>
+            <button v-if="pw && p.kind==='product'" type="button" class="rd-link" @click="pw.open(p.id)">工作空间</button>
             <span class="rd-spacer"></span>
             <button class="rd-btn small" v-if="p.can_iteration" @click="$emit('enter',p.id,'迭代与版本',0,'iteration_create')">新建迭代</button>
             <button class="rd-btn small" v-if="p.can_version" @click="$emit('enter',p.id,'迭代与版本',0,'version_create')">规划版本</button>

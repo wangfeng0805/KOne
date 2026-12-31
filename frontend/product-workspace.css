@@ -1,0 +1,80 @@
+.pw-dialog {
+  --pw-line:#dbe4f1; --pw-accent:#2156c9; --pw-muted:#566b87;
+  color:#1b3356; background:#fff; border:0; border-radius:18px;
+  width:min(1050px,95vw); max-width:95vw; max-height:90dvh; margin:auto; padding:0;
+  box-shadow:0 22px 80px #0d20463b; font-size:14px; line-height:1.55;
+  overflow:hidden; overflow-wrap:anywhere;
+}
+.pw-dialog[open] {display:flex; flex-direction:column}
+.pw-dialog::backdrop {background:rgba(12,27,55,.44)}
+.pw-dialog * {box-sizing:border-box}
+.pw-dialog .pw-top,.pw-dialog .pw-line,.pw-dialog .pw-root,.pw-dialog .pw-search,.pw-home {
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px;
+}
+.pw-dialog .pw-top {padding:17px 24px; background:#f6f9fe; border-bottom:1px solid var(--pw-line)}
+.pw-dialog .pw-top>div:first-child,.pw-dialog .pw-line h3,.pw-dialog .pw-root small {margin-right:auto}
+.pw-dialog h2,.pw-dialog h3 {margin:0; color:#18345b; line-height:1.45; font-size:20px}
+.pw-dialog h3 {font-size:16px}
+.pw-dialog p {margin:9px 0; color:#445b77; white-space:pre-wrap}
+.pw-dialog small {display:block; color:var(--pw-muted); font-size:12px}
+.pw-dialog .pw-body {padding:20px 24px 24px; overflow:auto; overscroll-behavior:contain; min-height:200px}
+.pw-dialog button,.pw-dialog select,.pw-dialog input[type=search],.pw-dialog textarea,.pw-home button {
+  border:1px solid #c6d5eb; border-radius:8px; background:white; color:#20416a;
+  font:inherit; padding:6px 12px; min-height:34px; max-width:100%;
+}
+.pw-dialog button,.pw-dialog summary,.pw-dialog label,.pw-home button,.pw-home label {cursor:pointer}
+.pw-dialog button:disabled {opacity:.54; cursor:default}
+.pw-dialog button:enabled:hover,.pw-home button:hover {color:var(--pw-accent,#2156c9); background:#eff5ff; border-color:#8eaff0}
+.pw-dialog .pw-primary,.pw-dialog .pw-setup a {
+  color:white; background:var(--pw-accent); border-color:transparent; font-weight:600;
+}
+.pw-dialog .pw-primary:enabled:hover {color:white; background:#1544a7}
+.pw-dialog .pw-x {font-size:24px; line-height:1; border:none; background:transparent}
+.pw-dialog .pw-link {border:0; background:transparent; color:var(--pw-accent); padding:3px 4px; min-height:26px}
+.pw-dialog .pw-warn,.pw-dialog .pw-alert {color:#a63e1a; background:#fff5ef; border-color:#faceb9}
+.pw-dialog .pw-alert {padding:10px 14px; border-radius:8px; margin-bottom:12px}
+.pw-dialog .pw-setup {max-width:690px; padding:9px 0; margin:auto}
+.pw-dialog .pw-setup a {display:inline-block; padding:8px 16px; margin:8px 0; border-radius:8px; text-decoration:none}
+.pw-dialog code {display:block; padding:12px; background:#f2f6fd; border-radius:8px; user-select:all}
+.pw-dialog details {color:var(--pw-muted); font-size:13px; margin-top:8px}
+.pw-dialog .pw-root {padding:8px 0; border-bottom:1px solid #edf1f6}
+.pw-dialog .pw-search {margin:22px 0 4px; flex-wrap:nowrap}
+.pw-dialog .pw-search input {flex:1; min-width:0; padding:10px 12px; outline-color:var(--pw-accent)}
+.pw-dialog .pw-search button {align-self:stretch; padding:6px 22px}
+.pw-dialog .pw-options,.pw-home {font-size:13px; color:#42597b}
+.pw-dialog .pw-options details {margin:0}
+.pw-dialog .pw-history {max-width:42%; text-overflow:ellipsis; white-space:nowrap; overflow:hidden}
+.pw-dialog input[type=checkbox],.pw-home input[type=checkbox] {accent-color:#245aca; vertical-align:middle}
+.pw-dialog .pw-layout {margin-top:16px; display:grid; grid-template-columns:minmax(0,1.85fr) minmax(0,1fr); gap:24px}
+.pw-dialog aside {padding:16px; border-radius:12px; background:#f4f8fe; align-self:start}
+.pw-dialog aside h3 {margin-bottom:6px}
+.pw-dialog article {padding:13px 0; border-bottom:1px solid var(--pw-line)}
+.pw-dialog .pw-asset b {display:block; margin:3px 0}
+.pw-dialog .pw-hit p {max-height:12em; overflow:auto}
+.pw-dialog .pw-change ins,.pw-dialog .pw-change del {
+  display:block; padding:7px 10px; border-radius:6px; text-decoration:none; margin-top:6px; white-space:pre-wrap;
+}
+.pw-dialog .pw-change ins {color:#155d47; background:#ebf8f3}
+.pw-dialog .pw-change del {color:#983c37; background:#fff1ef}
+.pw-dialog .pw-confirm,.pw-dialog .pw-answer,.pw-dialog .pw-read {
+  border:1px solid #bdd2f6; background:#f8fbff; padding:16px; border-radius:10px; margin-top:12px;
+}
+.pw-dialog .pw-confirm textarea {margin-top:10px; width:100%}
+.pw-dialog .pw-confirm .pw-line {justify-content:flex-end; margin-top:10px}
+.pw-dialog .pw-read pre {white-space:pre-wrap; max-height:32vh; overflow:auto; margin-bottom:0}
+.pw-home {padding:0 0 8px; --pw-accent:#2156c9}
+.pw-home button {color:#2457ae; background:#f2f7ff; font-weight:600; min-height:28px; padding:3px 10px}
+@media (max-width:720px) {
+  .pw-dialog .pw-layout {grid-template-columns:minmax(0,1fr)}
+  .pw-dialog .pw-top,.pw-dialog .pw-body {padding:14px}
+  .pw-dialog .pw-top>div:first-child {flex-basis:100%}
+  .pw-dialog .pw-x {position:absolute; top:10px; right:10px}
+  .pw-dialog h2 {font-size:17px; padding-right:30px}
+  .pw-dialog .pw-history {max-width:92%}
+}
+.pw-dialog .pw-pins {margin:12px 0}
+.pw-dialog .pw-pin {display:flex; align-items:center; max-width:100%; background:#edf5ff; border-radius:7px}
+.pw-dialog .pw-pin button:first-child {overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-left:10px}
+.pw-dialog .pw-pin button:last-child {flex-shrink:0; padding:2px 8px; font-size:18px}
+.pw-dialog .pw-neighbor,.pw-dialog .pw-jump {display:block; text-align:left; font-weight:600; padding-left:0}
+.pw-dialog .pw-neighbor small {font-weight:400}

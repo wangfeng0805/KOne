@@ -328,6 +328,7 @@ const workbenchApp = createApp({
     SupportCenter:window.SupportCenter,
     UserMemoryDrawer:window.UserMemoryDrawer,
     HomeContext:window.HomeContext, ContextPolicy:window.ContextPolicy,
+    ProductWorkspace:window.ProductWorkspace.Panel,
     HomeActions:window.HomeActions, HomeDesk:window.HomeDesk, SmartImport:window.SmartImport, WorkReport:window.WorkReport, XiaokaLauncher:window.XiaokaLauncher, TestRail:window.TestRail, AgentHub:window.AgentHub,
     BusinessRules:window.BusinessRules, PlatformPanel:window.PlatformPanel, ScopeRules:window.ScopeRules, CoverageReview:window.CoverageReview,
     BugIntake:window.BugIntake, EnterpriseKnowledge:window.EnterpriseKnowledge, ArchiveKnowledge:window.ArchiveKnowledge,
@@ -3880,6 +3881,15 @@ const workbenchApp = createApp({
       await nextTick();
       return await deliveryRef.value?.openAssistantItem(item);
     }
+    const pw=window.ProductWorkspace.create({user,libraryId,api,token,
+      async openAsset(asset,lid){
+        if(asset.kind!=='cases')return openAssistantView(asset);
+        if(!canQA.value||libraryId.value!==lid)return false;
+        await openCase(asset.id);
+        return true;
+      }
+    });
+    Vue.provide('productWorkspace',pw);
     const desk=window.WorkspaceAssistant.useAssistant({
       user,page:deskPage,home:aiHome,api,libraryId,parse:parseTestSource,
       handoff:handoffHome,openView:openAssistantView,goHome
@@ -4001,7 +4011,7 @@ const workbenchApp = createApp({
       demo: window.KOneDemo,
       contextBinding,homeContext,contextFolder,newContext,resumeContext,leaveContext,contextTool,updateContext,removeContext,
       inboxOpened,openInbox,executionTarget,executionVisit,governanceVisit,supportTicket,
-      simple, planScope, caseScope, knowledgeDirectory, showCases, viewDirectory, onArchiveScopeChange, widenKnowledge, desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
+      pw, simple, planScope, caseScope, knowledgeDirectory, showCases, viewDirectory, onArchiveScopeChange, widenKnowledge, desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
       employees, employeeId, employee, employeeLocked, liveTasks, openAssistant, switchEmployee, addEmployee, renameEmployee, deleteEmployee,
       mainNav,canPool,clientExcel,personalItems,platformTab,rolePage,activityRef,templatesRef,homeActionsRef,enterpriseRef,prdListRef,
       matrixLoading,exampleOpen,matrixExample:window.matrixExample,matrixMode,goHome,goJob,chooseKind,area, navigate, hub, control, inHub, enterQA, canQA, workspace, switchWorkspace, currentStory, canSupplement, showFilters, treeOpen, jobs, jobId, loadJobs, resumeJob, statusLabels, activeJob, rateJob, ratingPending, ratingComment, commentChanged, saveComment,

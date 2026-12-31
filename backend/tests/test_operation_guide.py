@@ -101,6 +101,11 @@ def test_manual(client):
     assert "rd_track_plan" in guide.BY_ID["rd_qa"]["related"]
     assert "跟踪计划" in md.text and "正式绑定" in md.text
     assert "rd_testing" in guide.BY_ID["rd_qa"]["related"]
+    assert "product_workspace" in guide.BY_ID["simple_workspace"]["related"]
+    assert "product_workspace" in guide.BY_ID["home_files"]["related"]
+    assert "product_workspace" in guide.BY_ID["rd_product"]["related"]
+    assert "work_sidebar" in guide.BY_ID["product_workspace"]["related"]
+    assert "product_workspace" in guide.BY_ID["navigation"]["related"]
     assert "rd_product" in guide.BY_ID["rd_iteration"]["related"]
     assert "rd_iteration" in guide.BY_ID["rd_project"]["related"]
     assert "rd_project" in guide.BY_ID["rd_iteration"]["related"]
@@ -135,6 +140,9 @@ def test_manual(client):
 def test_navigation_paths_in_manual(client):
     manual = client.get("/api/guide/manual.md").text
     for key, paths in {
+        "product_workspace": ("研发管理 → 我的产品", "工作空间", "下载本地助手", "检查连接", "添加文件夹",
+                              "解除授权", "上次查询", "查看变化", "已查阅", "确认发送", "允许本次发送到云端模型",
+                              "AI Native 首页", "选择产品", "记住来源", "常用资料", "取消记忆"),
         "navigation": ("首页", "首页概览", "返回首页", "传统风格", "AI Native 风格", "退出登录"),
         "routing": ("最多三项", "生成测试用例", "组织用例评审", "我的 Bug", "写 PRD", "查产品规则",
                     "查研发进度", "研发人员", "多个岗位", "通用提示", "文档技能"),
@@ -484,6 +492,24 @@ def test_chapter_questions(client):
         ("match", "保存并重新匹配是干嘛的？", "按新内容再找候选用例"),
         ("quality", "质量提示里的预期数值是什么意思？", "UUID"),
         ("disabled", "待确认0为什么确认测试点（20）还是灰色的？", "本次勾选数"),
+        ("rd_product", "关联本地资料也要新建交付项目吗？", "工作空间"),
+        ("simple_workspace", "清空浏览器记忆也会删除文件索引吗？", "解除授权"),
+        ("home_files", "每次都要重新上传本机文档吗？", "工作空间"),
+        ("product_workspace", "怎么为订单管理绑定多个本地文件夹？", "添加文件夹"),
+        ("product_workspace", "同一个产品的其他成员能看到我的本地文件吗？", "解除授权"),
+        ("product_workspace", "本地文件变化后怎么查影响范围？", "已查阅"),
+        ("product_workspace", "工作空间会自动上传文件给模型吗？", "确认发送"),
+        ("product_workspace", "本地助手连接不上怎么办？", "检查连接"),
+        ("product_workspace", "为什么首页优先查本机？", "优先查本机"),
+        ("product_workspace", "怎么找回上次的本地查询？", "最近查询"),
+        ("product_workspace", "如何清除本机索引？", "确认解除"),
+        ("product_workspace", "已移出团队，如何清理本机缓存？", "所有工作空间"),
+        ("product_workspace", "还没选产品，怎么从首页查本机资料？", "选择产品"),
+        ("product_workspace", "工作空间记住来源后会一直用旧版吗？", "最新"),
+        ("product_workspace", "清空查询会删除常用资料吗？", "取消记忆"),
+        ("product_workspace", "本地文件变化后怎么查影响范围？", "本机资料"),
+        ("product_workspace", "本地文件变化后怎么查影响范围？", "500 条"),
+        ("product_workspace", "工作空间会自动上传文件给模型吗？", "服务器"),
         ("rd_product", "新建产品怎么开启两人协作？", "所有初始模块"),
         ("rd_iteration", "新建迭代必须先建版本吗？", "暂不关联版本"),
         ("figma", "怎么在 PRD 里插入 Figma 设计稿？", "插入快照"),
@@ -613,6 +639,8 @@ def test_delivery_navigation_and_screenshot_context(client, monkeypatch):
     sections = {a["id"] for a in guide.ARTICLES if a["group"] == "研发管理与交付"}
     assert sections and sections <= set(guide.BY_ID["navigation"]["related"])
     assert all(guide.BY_ID[k]["title"] in guide.manual() for k in sections)
+    assert guide.direct_match("帮我把本地文件发送给 AI") is None
+    assert guide.direct_match("帮我搜索工作空间里订单退款的代码") is None
     assert guide.direct_match("帮我关闭研发管理中的 Bug #891") is None
     assert guide.direct_match("把迭代 #123 关联到版本 V1.0") is None
     assert guide.direct_match("帮我决定巡检待办 #123") is None
@@ -803,6 +831,13 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("逾期任务怎么自动催办？", "collaboration"),
         ("研发管理里怎么新建产品？", "rd_product"),
         ("我的产品在哪里？", "rd_product"),
+        ("如何在我的产品里添加本地文件夹？", "product_workspace"),
+        ("怎么在产品工作空间搜索本地文件？", "product_workspace"),
+        ("如何解除本地目录授权？", "product_workspace"),
+        ("如何启动本地助手？", "product_workspace"),
+        ("工作空间怎么查看文件变化？", "product_workspace"),
+        ("如何在工作空间记住来源？", "product_workspace"),
+        ("工作空间的常用资料怎么取消记忆？", "product_workspace"),
         ("如何进入研发管理？", "rd_product"),
         ("怎么查看迭代看板？", "rd_overview"),
         ("版本发布入口在哪里？", "rd_overview"),

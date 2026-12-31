@@ -31,6 +31,7 @@ window.HomeDesk = (() => {
     props:['desk','api','contextBinding','libraryId','state','canQa','capabilities','submitText','confirmWrite'],
     emits:['import','context','updated','removed','cases'],
     setup(p,{emit,expose}){
+      const pw=Vue.inject('productWorkspace',null);
       const expanded=ref(false);
       const h=p.state, picker=ref(null), box=ref(null), dragging=ref(false), active=ref(null), doc=ref(null);
       const result=ref(null), sending=ref(false), selected=reactive({}), consent=ref(false);
@@ -138,6 +139,7 @@ window.HomeDesk = (() => {
         if(!enabled.value||busy.value)return;
         const text=h.input.trim();
         if(doc.value)return analyze();
+        if(text&&!active.value&&pw?.fromHome(text,!!(h.task||h.folderId))){h.input='';return;}
         if(/(?:导入|上传|导进|导到).*(?:用例|excel|csv)|(?:用例|excel|csv).*导入/i.test(text) && !/怎么|如何|为什么|教程|失败|报错/.test(text)){
           if(!p.canQa){h.error='导入用例需要测试权限。';return}
           h.input=''; return sheet();
@@ -226,7 +228,7 @@ window.HomeDesk = (() => {
           close();h.contextVersion++;emit('context',data);
         }catch(e){problem.value=e.message}
       }
-      return {expanded,icons,kinds,presets,labels,panels,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
+      return {pw,expanded,icons,kinds,presets,labels,panels,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
         busy,enabled,consent,hasChoices,attach,detach,submit,clear,analyze,open,close,panel,search,problem,visible,
         loading,editing,pick,pin,remove,save,edit,sheet,title,dismiss,hasVisibleTurns,
         stamp:s=>s?new Date(s).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'',
@@ -288,6 +290,13 @@ window.HomeDesk = (() => {
       <form @submit.prevent="submit" :class="['ai-native-composer','hc-composer',{dragging}]"
             @dragover.prevent="dragging=enabled" @dragleave.self="dragging=false" @drop.prevent="attach($event.dataTransfer.files)">
         <input ref="picker" type="file" hidden :accept="accept" aria-label="选择文件" @change="attach($event.target.files);$event.target.value=''">
+        <div class="pw-home" v-if="pw?.s.product && !active && !doc && !h.task && !h.folderId">
+          <button type="button" @click="pw.open(pw.s.product.id,h.input);h.input=''" :disabled="busy">
+            {{pw.s.product.name}} · {{pw.s.version||'全部版本'}} · {{pw.s.online?'本机资料 '+pw.s.status.roots.length:'检查连接'}}
+          </button>
+          <label v-if="pw.s.status?.roots.length"><input type="checkbox" v-model="pw.s.first" @change="pw.save()"> 优先查本机</label>
+          <button type="button" v-if="pw.s.status?.change_count" @click="pw.open(pw.s.product.id)">查看变化 · {{pw.s.status.change_count}}</button>
+        </div>
         <div class="hc-context" v-if="active || doc">
           <button v-if="active" type="button" :disabled="busy" @click="active=null" :title="active.text">{{active.title}} ×</button>
           <button v-if="doc" type="button" :disabled="busy" @click="detach" title="移除附件">{{doc.file.name}} ×</button>
