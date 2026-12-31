@@ -457,7 +457,7 @@
           <el-button v-if="user.role==='admin' || user.transfer?.export" :disabled="loading" @click="exportCases()" title="标准 Excel 包含所有定制预期，交付客户请使用客户模板">
             {{ selected.length ? `导出已选 (${selected.length})` : (inSearchMode ? `导出搜索结果 (${total})` : '导出Excel') }}
           </el-button>
-          <el-button v-else disabled title="请联系管理员在权限管理中授权导出用例">导出未授权</el-button>
+          <el-button v-else disabled title="请联系管理员在文件与导出授权中授权导出用例">导出未授权</el-button>
           <client-excel ref="clientExcel" v-if="user.role==='admin' || user.transfer?.export" :api="api" :export-cases="exportCases" :loading="loading"
              :count="selected.length || total" :classification="activeClassifications"
              :scope="selected.length ? '已选用例' : (inSearchMode ? '搜索结果' : '当前筛选')"></client-excel>

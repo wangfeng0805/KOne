@@ -383,12 +383,13 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       assert.equal(await page.getByRole('tab',{name:'需求关联'}).count(),0);
       const management=page.getByRole('navigation',{name:'平台管理菜单'});
       await management.waitFor();
-      assert.deepEqual(await management.locator('small').allTextContents(),['AI 服务','系统管理']);
+      assert.deepEqual(await management.locator('small').allTextContents(),['AI 配置与调度','AI 观测与安全','系统管理']);
       assert.deepEqual(await management.locator('button:not(.ap-group-toggle)').allTextContents(),['返回首页',
-        'Agent 列表','数字员工调度','模型配置','AI 调用与反馈','AI 效能评估','AI 执行追踪',
-        '用户与角色','权限管理','安全事件','系统参数配置','PRD 模板管理','意见管理','操作日志','系统运行日志']);
+        '模型配置','数字员工调度','数字员工列表',
+        'AI 调用与反馈','AI 效能评估','AI 执行追踪','AI 安全事件',
+        '用户与角色','文件与导出授权','系统参数配置','PRD 模板管理','意见管理','操作日志','系统运行日志']);
       assert.doesNotMatch(await management.innerText(),/规划中/);
-      await button('Agent 列表').click();
+      await button('数字员工列表').click();
       await button('AI 调用与反馈').click();
       await button('反馈与采纳率').click();
       await page.getByText(/已处理 .*条（含丢弃/).waitFor();
@@ -442,7 +443,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await other.getByRole('button',{name:'平台管理'}).click();
       const otherMenu=other.getByRole('navigation',{name:'平台管理菜单'});
       await otherMenu.waitFor();
-      assert.deepEqual(await otherMenu.locator('small').allTextContents(),['AI 服务']);
+      assert.deepEqual(await otherMenu.locator('small').allTextContents(),['AI 观测与安全']);
       assert.deepEqual(await otherMenu.locator('button:not(.ap-group-toggle)').allTextContents(),['返回首页','AI 调用与反馈','AI 效能评估']);
       await otherMenu.getByRole('button',{name:'返回首页',exact:true}).click();
       await other.getByRole('navigation',{name:'首页菜单'}).getByRole('button',{name:'首页概览'}).waitFor();

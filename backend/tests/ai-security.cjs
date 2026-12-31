@@ -52,10 +52,10 @@ uvicorn.run(app,host='127.0.0.1',port=0)
     await page.getByPlaceholder('密码',{exact:true}).press('Enter');
     await nav('平台管理');
     const management=page.getByRole('navigation',{name:'平台管理菜单'});
-    const open=()=>button('安全事件',management).click();
+    const open=()=>button('AI 安全事件',management).click();
     await open();
-    assert.equal(await button('安全事件',management).getAttribute('aria-current'),'page');
-    await visible('.ka-page','系统管理　/　安全事件');
+    assert.equal(await button('AI 安全事件',management).getAttribute('aria-current'),'page');
+    await visible('.ka-page','AI 观测与安全　/　AI 安全事件');
     const panel=page.locator('.kas-events');
     await visible('.kas-events','共 52 条');
     assert.equal(await panel.locator('tbody tr').count(),50);
@@ -77,8 +77,8 @@ uvicorn.run(app,host='127.0.0.1',port=0)
     await button('查询',panel).click();
     await visible('.kas-events','共 52 条');
     await page.setViewportSize({width:1440,height:960});
-    await button('权限管理',panel).click();
-    assert.equal(await button('权限管理',management).getAttribute('aria-current'),'page');
+    await button('文件与导出授权',panel).click();
+    assert.equal(await button('文件与导出授权',management).getAttribute('aria-current'),'page');
     await visible('.ka-page','下载原件');
     await open();
     await button('知识访问策略',panel).click();

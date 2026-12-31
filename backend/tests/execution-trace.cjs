@@ -70,8 +70,8 @@ const timeline = {
     await page.addInitScript(()=>localStorage.setItem('tc_token','fixture'));
     await open();
     assert.equal(await button('AI 执行追踪').count(),0);
-    assert.equal(await button('权限管理').count(),0);
-    assert.equal(await button('安全事件').count(),0);
+    assert.equal(await button('文件与导出授权').count(),0);
+    assert.equal(await button('AI 安全事件').count(),0);
     assert.ok(await button('AI 效能评估').isVisible());
     assert.equal(calls.length,0);
     assert.equal(await button('系统运行日志').count(),0);

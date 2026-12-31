@@ -444,24 +444,24 @@ window.platformEntries = function(user) {
   const admin=user.role==='admin', qa=user.agents?.kasiqa;
   const entries=[];
   if(admin) entries.push(
-    {id:'agents',label:'Agent 列表',group:'AI 服务',tags:['助手','Agent 管理']},
-    {id:'scheduler',label:'数字员工调度',group:'AI 服务',tags:['并发','排队','调度配置']},
-    {id:'model',label:'模型配置',group:'AI 服务',tags:['模型模式','本地模型','云端模型','ChatGPT 模式','个人 AI 模式','推荐搭配','模型对比评测','模型密钥']}
+    {id:'model',label:'模型配置',group:'AI 配置与调度',tags:['AI 服务','模型模式','本地模型','云端模型','ChatGPT 模式','个人 AI 模式','推荐搭配','模型对比评测','模型密钥']},
+    {id:'scheduler',label:'数字员工调度',group:'AI 配置与调度',tags:['AI 服务','并发','排队','调度配置']},
+    {id:'agents',label:'数字员工列表',group:'AI 配置与调度',tags:['AI 服务','Agent 列表','助手','Agent 管理']}
   );
   entries.push(
-    {id:'metrics',label:'AI 调用与反馈',group:'AI 服务',tags:['AI 使用分析','模型用量']},
-    {id:'calls',label:'调用统计',group:'AI 服务',parent:'metrics',tags:['调用次数','调用记录']},
-    {id:'tokens',label:'Token 消耗',group:'AI 服务',parent:'metrics',tags:['用量','缓存命中']},
-    {id:'cost',label:'成本统计',group:'AI 服务',parent:'metrics',tags:['费用','计费']},
-    {id:'feedback',label:'反馈与采纳率',group:'AI 服务',parent:'metrics',tags:['用户反馈','用例反馈','采纳率']},
-    {id:'efficiency',label:'AI 效能评估',group:'AI 服务',tags:['需求中心','周期对比','矩阵样本评测']}
+    {id:'metrics',label:'AI 调用与反馈',group:'AI 观测与安全',tags:['AI 服务','AI 使用分析','模型用量']},
+    {id:'calls',label:'调用统计',group:'AI 观测与安全',parent:'metrics',tags:['AI 服务','调用次数','调用记录']},
+    {id:'tokens',label:'Token 消耗',group:'AI 观测与安全',parent:'metrics',tags:['AI 服务','用量','缓存命中']},
+    {id:'cost',label:'成本统计',group:'AI 观测与安全',parent:'metrics',tags:['AI 服务','费用','计费']},
+    {id:'feedback',label:'反馈与采纳率',group:'AI 观测与安全',parent:'metrics',tags:['AI 服务','用户反馈','用例反馈','采纳率']},
+    {id:'efficiency',label:'AI 效能评估',group:'AI 观测与安全',tags:['AI 服务','需求中心','周期对比','矩阵样本评测']}
   );
   if(admin) entries.push(
-    {id:'traces',label:'AI 执行追踪',group:'AI 服务',tags:['执行记录','追踪编号']},
+    {id:'traces',label:'AI 执行追踪',group:'AI 观测与安全',tags:['AI 服务','执行记录','追踪编号']},
+    {id:'security',label:'AI 安全事件',group:'AI 观测与安全',tags:['安全事件','成员与权限','AI 安全治理','拦截记录']},
     {id:'staff',label:'用户与角色',group:'系统管理',tags:['成员与权限','用户管理','角色管理','账号','岗位']},
     {id:'newUser',label:'新建用户',group:'系统管理',parent:'staff',tags:['成员与权限','创建账号','新增用户']},
-    {id:'permissions',label:'权限管理',group:'系统管理',tags:['成员与权限','文件授权','下载原件','导出用例']},
-    {id:'security',label:'安全事件',group:'系统管理',tags:['成员与权限','AI 安全治理','AI 安全事件','拦截记录']},
+    {id:'permissions',label:'文件与导出授权',group:'系统管理',tags:['权限管理','成员与权限','文件授权','下载原件','导出用例']},
     {id:'systemParameters',label:'系统参数配置',group:'系统管理',tags:['系统配置','上传大小限制']},
     {id:'templates',label:'PRD 模板管理',group:'系统管理',tags:['需求模板']},
     {id:'support',label:'意见管理',group:'系统管理',tags:['意见反馈']}

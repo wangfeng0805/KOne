@@ -33,8 +33,8 @@ window.AiSecurity = {
   template:`
     <section class="kas-events">
       <div class="kas-heading">
-        <h1>安全事件</h1>
-        <el-button plain @click="$emit('open-permissions')">权限管理</el-button>
+        <h1>AI 安全事件</h1>
+        <el-button plain @click="$emit('open-permissions')">文件与导出授权</el-button>
         <el-button plain @click="$emit('open-knowledge')">知识访问策略</el-button>
       </div>
       <p>按账号和入口排查访问限制。这里仅记录处理结果和原因，不展示对话、密钥或文档正文。</p>

@@ -51,7 +51,7 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     }
     await admin.locator('.workspace-nav').getByText('平台管理',{exact:true}).click();
     const tab = name => admin.getByRole('navigation',{name:'平台管理菜单'}).getByRole('button',{name,exact:true}).click();
-    await tab('权限管理');
+    await tab('文件与导出授权');
     const row = admin.locator('.kw-staff').filter({hasText:'transfer_QA'});
     await admin.locator('.kw-staff').filter({hasText:'transfer_PM'}).getByText('请先在「用户与角色」分配测试角色').waitFor();
     const grant = name => row.getByRole('checkbox', {name, exact:true});
@@ -60,7 +60,7 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
       await row.getByRole('button',{name:'保存权限'}).click();
       assert((await saved).ok());
       await tab('用户与角色');
-      await tab('权限管理');
+      await tab('文件与导出授权');
       await row.waitFor();
     };
     assert(!(await grant('下载原件').isChecked()) && !(await grant('导出用例').isChecked()));
