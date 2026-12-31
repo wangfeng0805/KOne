@@ -77,6 +77,7 @@ const path = require('node:path');
     assert.equal(await page.locator('.ft-aside .ft-nav').isVisible(),false);
     await menu.getByRole('button',{name:'知识检索'}).click();
     await page.locator('.ft-aside .ft-nav').waitFor({state:'visible'});
+    assert.equal(await page.locator('.ft-aside .ft-nav button').first().evaluate(el=>getComputedStyle(el).borderTopWidth),'0px');
     await page.locator('.ak-panel').waitFor();
     await menu.getByRole('button',{name:'业务规则'}).click();
     await click('停用');
