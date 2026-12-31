@@ -822,17 +822,17 @@ window.PlatformPanel = {
         <nav ref="menu" class="ks-menu ap-menu" aria-label="平台管理菜单">
           <button aria-label="返回首页" class="ks-back" @click="$emit('home')">返回首页</button>
           <strong>平台管理</strong>
-          <template v-for="(entries,group) in groups" :key="group">
-            <button type="button" class="ap-group-toggle" :class="{collapsed:collapsedGroups[group]}"
+          <div v-for="(entries,group) in groups" :key="group" class="ap-group">
+            <button type="button" class="ap-group-toggle" :class="{collapsed:collapsedGroups[group],hasCurrent:collapsedGroups[group] && activePage?.group===group}"
               :aria-expanded="!collapsedGroups[group]" @click="toggleGroup(group)">
-              <small>{{group}}</small>
+              <span class="ap-group-label"><small>{{group}}</small><i v-if="collapsedGroups[group] && activePage?.group===group" class="ap-group-dot" aria-hidden="true"></i></span>
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6l3.5 3.5L11.5 6"/></svg>
             </button>
-            <template v-if="!collapsedGroups[group]">
+            <div v-if="!collapsedGroups[group]" class="ap-group-items">
               <button v-for="item in entries" :key="item.id" :class="{current:activePage?.id===item.id}"
                 :aria-current="activePage?.id===item.id?'page':null" @click="show(item.id)">{{item.label}}</button>
-            </template>
-          </template>
+            </div>
+          </div>
         </nav>
       </split-pane>
       <main class="ka-page antank-panel" :key="activePage?.id"><div v-if="activePage">
