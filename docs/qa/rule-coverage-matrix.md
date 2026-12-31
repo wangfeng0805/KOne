@@ -42,6 +42,9 @@
 | `R-WS-33` 岗位及文件授权 | `test_transfer_permissions.py`, `test_platform.py`, `test_operation_guide.py`, `test_execution_reports.py`, `test_report_archive.py` | `transfer-permissions.cjs`, `step-files.cjs`, `archive-knowledge.cjs`, `client-excel.cjs` | `KONE-REG-221`, `KONE-REG-222`, `KONE-REG-223`, `KONE-REG-234`, `KONE-REG-236`, `KONE-REG-262`, `KONE-REG-263` | 报告下载、归档须同时具备下载原件与导出用例权限。升级前清点无岗位账号及旧的下载链接。移除测试岗位后重新分配，核对下载和导出权限均未恢复 |
 | `R-WS-34` 跨来源需求全景 | `test_panorama.py`, `test_panorama_external.py`, `test_operation_guide.py` | `unified-panorama.cjs`, `story-desk.cjs` | `KONE-REG-237`, `KONE-REG-238` | 核对分页、账号和库隔离、关联资料及本地发版与禅道快照。 |
 | `R-WS-35` 本地与禅道需求关联 | `test_panorama.py`, `test_panorama_external.py`, `test_operation_guide.py` | `unified-panorama.cjs`, `story-desk.cjs` | `KONE-REG-239`, `KONE-REG-240` | 验证人工确认、取消、同类型与同库约束、冲突和权限回收。 |
+| `R-WS-36` 个人工作侧栏 | `test_home_context.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-269`、`KONE-REG-270` | 核对收起、查找、置顶、个人分组与研发项目权限。 |
+| `R-WS-37` 继续原任务 | `test_home_context.py`、`test_home_shelf.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-271`、`KONE-REG-272` | 按来源核对续接、重查、摘要与撤权后的隔离。 |
+| `R-WS-38` 以此新建 | `test_home_context.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-273` | 核对新目标与复用方法，旧证据、结论、对话及授权均不带入。 |
 
 ## 02 · 用例资产管理、检索与交付（`R-CASE-*`）
 
@@ -185,6 +188,7 @@
 | `R-GOV-17` 模型传输和脱敏 | `test_gateway_safety.py`, `test_operation_guide.py`, `test_execution_trace.py` | `operation-guide.cjs`, `p0-workbench.cjs` | `KONE-REG-227`, `KONE-REG-228` | 模拟模型及切换授权，部署前另用虚构资料核对实际出口 |
 | `R-GOV-18` 安全事件 | `test_ai_safety.py`, `test_transfer_permissions.py`, `test_knowledge_acl.py` | `ai-security.cjs` | `KONE-REG-229`, `KONE-REG-234` | 事件含固定原因，不含对话原文。核对筛选、分页及配置入口 |
 | `R-GOV-19` 独立演示站和整场清理 | `test_demo_server.py`, `test_demo_delivery.py`, `test_demo_product.py`, `test_demo_testing.py` | `demo-workspace.cjs` | `KONE-REG-241` | 核对五种账号、首页查询与驾驶舱，验证普通成员、未确认或过期批次无法清理，确认后只清除本场 |
+| `R-GOV-20` 上下文保留策略 | `test_context_policy.py`、`test_home_context.py`、`test_operation_guide.py` | `context-policy.cjs`、`home-context.cjs` | `KONE-REG-274` 至 `KONE-REG-276` | 核对活跃与历史期限、管理员校验及冲突处理、知识和经验推荐范围与原记录。 |
 
 ## 07 · 预留边界与部署验收（`R-PLAN-*`）
 

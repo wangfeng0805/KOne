@@ -69,6 +69,12 @@ node backend/tests/transfer-permissions.cjs
 node backend/tests/operation-guide.cjs
 ```
 
+## 首页工作侧栏与上下文保留
+
+`KONE-REG-269` 至 `KONE-REG-276` 覆盖个人项目、续接、复用和管理员策略。用独立测试库准备两个成员、两个管理员、可撤权的研发项目、不同活动时间的任务及已审核与待审核的测试资产。仅使用虚构材料，不调真实模型。分别检查原业务记录、历史索引和可续接内容，变更保留天数后复查推荐与原始资料。
+
+在仓库根目录运行 `KASIQA_TEST_MODE=1 .venv/bin/python -B -m pytest -q backend/tests/test_home_context.py backend/tests/test_context_policy.py backend/tests/test_operation_guide.py`。页面交互分别运行 `node backend/tests/home-context.cjs`、`node backend/tests/context-policy.cjs` 和 `node backend/tests/operation-guide.cjs`。
+
 ## 首页常用操作与产品知识问答
 
 `KONE-REG-216` 至 `KONE-REG-220` 使用隔离库、不同岗位的账号、模拟禅道和私有对象存储。选用无客户项目的标准产品资料，把当前修订设为公开并授权 AI 和产品助手。保留未公开、仅一项授权、未分类、定制和已撤权样本作对照。单独检查云端传输授权和仅问答账号的摘要范围。延迟模型响应，核对回答前的步骤、引用本地原文与来源，检查写用例和写 PRD 的确认点、项目隔离和跨周版本。
