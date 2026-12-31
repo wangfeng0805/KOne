@@ -135,3 +135,10 @@
   .home-actions svg{width:18px;height:18px}
   .home-picker.el-dialog{padding:16px}
 }
+
+.ai-native-home .hc-current{box-sizing:border-box;width:min(100%,925px);margin:0 auto 12px;padding:11px 16px;border:1px solid #d5e3fa;border-radius:12px;background:#f8fbff;color:#34527a;font-size:14px;overflow-wrap:anywhere}
+.hc-current>div{display:flex;align-items:center;gap:12px;justify-content:space-between}
+.hc-current button{flex:none;border:0;background:none;cursor:pointer;color:#2456b8}
+.hc-current p,.hc-current details{margin:6px 0 0;white-space:pre-wrap;max-height:9em;overflow:auto}
+.hc-current summary{cursor:pointer}
+.hc-current small{display:block;margin-top:5px}

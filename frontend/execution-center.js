@@ -12,7 +12,7 @@ window.ExecutionCenter = {
     const states = {ready:'待执行', pairing:'等待配对', running:'执行中', paused:'等待接管', review:'待复核', done:'已确认'}
     const results = {passed:'通过', failed:'失败', blocked:'阻塞', skipped:'跳过'}
     const page = ref(1), total = ref(0), batches = ref([]), batch = ref(null)
-    const tab = ref('runs'), filter = ref(''), busy = ref(''), error = ref('')
+    const tab = ref(props.initialRun?.assets ? 'assets' : 'runs'), filter = ref(''), busy = ref(''), error = ref('')
     const creating = ref(false), plans = ref([]), scope = ref(null)
     const form = reactive({plan_id:null, name:'', version:'', environment:'', case_ids:[]})
     const run = ref(null), choice = ref('manual'), code = ref(''), drawer = ref(false)
@@ -231,7 +231,7 @@ window.ExecutionCenter = {
       } catch { if (alive && mark === epoch) error.value = '暂时无法更新执行状态，请刷新核对。' }
       finally { polling = false }
     }
-    onMounted(() => { act('加载', () => refresh(1, null, props.initialRun)); timer = setInterval(poll, 2500) })
+    onMounted(() => { act('加载', () => refresh(1, null, props.initialRun?.assets ? null : props.initialRun)); timer = setInterval(poll, 2500) })
     onBeforeUnmount(() => { alive = false; clearInterval(timer); close() })
     return {modes,states,results,fmt,page,total,batches,batch,tab,busy,error,filter,creating,plans,scope,form,
       run,choice,code,drawer,manual,sync,note,fix,images,imgList,metrics,rows,origin,act,active,close,select,

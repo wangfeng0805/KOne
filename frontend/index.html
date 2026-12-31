@@ -113,16 +113,31 @@
                  'above-composer':area==='work' && !inHub && matrixMode}"
         @open="enterQA('analysis')"></xiaoka-launcher>
 
-    <main v-if="uiStyle==='ai' && area==='work' && inHub && !rolePage" class="ai-native-home">
+    <div v-if="uiStyle==='ai' && area==='work' && inHub && !rolePage" class="home-context-shell">
+      <home-context ref="homeContext" :key="user.id+'-'+libraryId" :api="api" :user="user" :library-id="libraryId"
+        :desk="desk" :state="aiHome" :can-qa="canQA" :capabilities="aiCapabilities"
+        :locked="desk.busy || aiHome.optionsOpen || homeDesk?.locked || employeeLocked" :confirm-write="confirmWrite"
+        @tool="contextTool" @start="newContext" @resume="resumeContext" @updated="updateContext" @removed="removeContext"/>
+    <main class="ai-native-home">
       <div class="ai-native-identity">
         <span class="ai-native-wordmark">KASI ONE · <strong>AI NATIVE</strong> WORKSPACE</span>
         <img src="/static/xiaoka-ai.svg" alt="AI 助手"/>
         <h1>今天，你想完成什么？</h1>
         <p class="muted">直接描述目标，我会在你的权限范围内协助处理。</p>
       </div>
-      <home-desk ref="homeDesk" :desk="desk" :key="user.id" :api="api" :state="aiHome" :can-qa="canQA" :capabilities="aiCapabilities"
-        :jobs="jobs" :load-jobs="loadJobs" :submit-text="submitAiHome" :confirm-write="confirmWrite"
-        @import="openImport" @resume="openReportTask" @cases="enterQA('cases')">
+      <section v-if="aiHome.task || aiHome.folderId" class="hc-current" aria-label="当前任务">
+        <div><strong>{{[contextFolder?.name, aiHome.task?.title || '新任务'].filter(Boolean).join(' / ')}}</strong>
+          <button type="button" :disabled="desk.busy || homeDesk?.locked" @click="leaveContext">退出当前任务</button>
+        </div>
+        <p v-if="aiHome.task?.progress">进度 · {{aiHome.task.progress}}</p>
+        <p v-if="aiHome.task?.next_step">下一步 · {{aiHome.task.next_step}}</p>
+        <p v-if="aiHome.task?.method">可复用方法 · {{aiHome.task.method}}</p>
+        <details v-if="contextFolder?.knowledge && contextFolder.knowledge_active"><summary>项目知识</summary>{{contextFolder.knowledge}}</details>
+        <small v-if="aiHome.task?.restored">已恢复历史记录。追问时会按当前权限重新查询。</small>
+      </section>
+      <home-desk ref="homeDesk" :context-binding="contextBinding" :library-id="libraryId" :desk="desk" :key="user.id+'-'+libraryId" :api="api" :state="aiHome" :can-qa="canQA" :capabilities="aiCapabilities"
+        :submit-text="submitAiHome" :confirm-write="confirmWrite"
+        @import="openImport" @context="resumeContext" @updated="updateContext" @removed="removeContext" @cases="enterQA('cases')">
         <home-actions ref="homeActionsRef" :api="api" :desk="desk" :library-id="libraryId" :state="aiHome" :can-qa="canQA"
           :parse-story="parseTestSource" @story="startQuickStory" @uploaded="openPrdJob"
           @knowledge="knowledge.productOpen=true"></home-actions>
@@ -138,6 +153,7 @@
       </div>
       <work-report :library-id="libraryId" @review="jumpToReview" @inbox-open="openInbox" :inbox-opened="inboxOpened" :simple="true" :active-job-id="jobId" @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" :patrol-only="!aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="employeeLocked" :version="aiHome.reportVersion" :personal-version="aiHome.personalVersion" :live-tasks="liveTasks" @assistant="openAssistant" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </main>
+    </div>
     <el-dialog v-model="aiHome.optionsOpen" class="assign-story" width="min(94vw,580px)" append-to-body
       :title="aiHome.step==='source'?'这次要测试哪条禅道需求？':aiHome.step==='assign'?'确认委派给小卡':aiHome.step==='bug'?'确认缺陷来源':'这次测试由谁来做？'"
       @opened="storyField?.focus()"
@@ -1410,7 +1426,7 @@
                      layout="total, prev, pager, next" @current-change="loadLogs" />
     </el-drawer>
     <el-dialog v-model="systemParameters.open" title="系统参数配置" width="min(96vw,1000px)" append-to-body :close-on-click-modal="false">
-      <p class="muted">管理系统运行参数。目前共 {{ systemParameters.rows.length }} 项。</p>
+      <context-policy v-if="systemParameters.open && user?.role==='admin'" :api="api" @saved="homeContext?.refresh()"/>
       <el-popover trigger="click" placement="bottom-end" :width="480"><template #reference><el-button size="small" style="margin-bottom:8px">自定义列</el-button></template><p>勾选显示字段，左右拖动调整顺序</p><div style="display:flex;flex-wrap:wrap;gap:8px"><div v-for="col in listLayouts.list1" :key="col.key" draggable="true" @dragstart="listDrag=col.key" @dragover.prevent @drop.prevent="listMove('list1',col.key)" style="border:1px solid #ddd;padding:6px;cursor:grab"><el-checkbox v-model="col.visible" @change="listSave">{{col.label}}</el-checkbox><el-button size="small" @click="freezeListColumns('list1',col.key,!isFreezeBoundary(listLayouts.list1,col.key))">{{ isFreezeBoundary(listLayouts.list1,col.key) ? '解冻' : '冻结至此列' }}</el-button><el-button size="small" @click="freezeListColumns('list1','',false)">取消冻结</el-button></div></div><el-button link @click="listReset('list1')">恢复默认</el-button></el-popover><el-table border @header-dragend="(width,old,column)=>saveColumnWidth('list1',width,column)" :data="systemParameters.rows" v-loading="systemParameters.loading" style="width:100%">
         <template v-for="col in listVisible('list1')" :key="col.key"><el-table-column v-if="col.key==='0'" :key="col.key" sortable :sort-method="(a,b)=>listCompare(a,b,'name')" label="参数名称" :fixed="col.fixed || false" :width="col.width || 190" :column-key="col.key" :resizable="true"><template #header><span v-column-drag="{start:()=>{listDrag=col.key},end:()=>{listDrag=''},drop:()=>{listMove('list1',col.key)}}" title="按住表头任意位置拖动列">{{ col.label }}</span></template>
           <template #default="{row}"><strong>{{ row.name }}</strong><div class="muted">{{ row.key }}</div></template>
@@ -2051,6 +2067,8 @@
 <script src="/static/delivery.js"></script>
 <link rel="stylesheet" href="/static/smart-import.css">
 <link rel="stylesheet" href="/static/home-desk.css">
+<link rel="stylesheet" href="/static/home-context.css">
+<link rel="stylesheet" href="/static/context-policy.css">
 <link rel="stylesheet" href="/static/workspace-assistant.css">
 <link rel="stylesheet" href="/static/workspace-collaboration.css">
 <script src="/static/workspace-collaboration.js"></script>
@@ -2064,6 +2082,8 @@
 <script src="/static/simple-workspace.js"></script>
 <script src="/static/home-actions.js"></script>
 <script src="/static/home-desk.js"></script>
+<script src="/static/home-context.js"></script>
+<script src="/static/context-policy.js"></script>
 <script src="/static/smart-import.js"></script>
 <!-- demo-tools -->
 <script src="/static/app.js"></script>

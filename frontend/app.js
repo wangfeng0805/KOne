@@ -327,6 +327,7 @@ const workbenchApp = createApp({
     },
     SupportCenter:window.SupportCenter,
     UserMemoryDrawer:window.UserMemoryDrawer,
+    HomeContext:window.HomeContext, ContextPolicy:window.ContextPolicy,
     HomeActions:window.HomeActions, HomeDesk:window.HomeDesk, SmartImport:window.SmartImport, WorkReport:window.WorkReport, XiaokaLauncher:window.XiaokaLauncher, TestRail:window.TestRail, AgentHub:window.AgentHub,
     BusinessRules:window.BusinessRules, PlatformPanel:window.PlatformPanel, ScopeRules:window.ScopeRules, CoverageReview:window.CoverageReview,
     BugIntake:window.BugIntake, EnterpriseKnowledge:window.EnterpriseKnowledge, ArchiveKnowledge:window.ArchiveKnowledge,
@@ -446,7 +447,7 @@ const workbenchApp = createApp({
       sources:[], includeTasks:false, workerId:'', priority:1,
       requestId:Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')
     });
-    const newHome=()=>({input:'',conversation:'',busy:false,turns:[],error:'',keepDraft:false,optionsOpen:false,step:'',pendingText:'',pendingSource:null,
+    const newHome=()=>({threadKey:'',threadRevision:0,folderId:0,task:null,contextVersion:0,input:'',conversation:'',busy:false,turns:[],error:'',keepDraft:false,optionsOpen:false,step:'',pendingText:'',pendingSource:null,
       storyInput:'',storyHint:'',fromChat:false,
       ...newTestOptions(),workers:[],reportVersion:0,personalVersion:0});
     const aiHome=reactive(newHome());
@@ -518,7 +519,11 @@ const workbenchApp = createApp({
       aiHome.keepDraft=true;
     }
     async function openPrdJob(id){
+      const owner=user.value, library=libraryId.value;
       aiHome.personalVersion++;
+      aiHome.contextVersion++;
+      await contextBinding()?.('job:'+id);
+      if(owner!==user.value || library!==libraryId.value)return;
       if(employeeLocked.value)return ElMessage.info('PRD 已上传，可从首页待办打开并确认资料。');
       try{await openReportTask(id);}
       catch{ElMessage.warning('PRD 已上传，请从任务历史打开并确认资料。');}
@@ -657,7 +662,7 @@ const workbenchApp = createApp({
         await nextTick();
         return readZentaoStory(source,true);
       }
-      const account=user.value;
+      const account=user.value, library=libraryId.value, bind=contextBinding();
       let result;
       aiHome.busy=true;
       aiHome.error='';
@@ -672,7 +677,9 @@ const workbenchApp = createApp({
       } finally {
         if(user.value===account)aiHome.busy=false;
       }
-      if(user.value!==account)return;
+      if(user.value!==account || libraryId.value!==library)return;
+      if(bind && result.job_id)void bind('job:'+result.job_id);
+      else aiHome.contextVersion++;
       aiHome.optionsOpen=false;
       if(!aiHome.keepDraft)aiHome.input='';
       aiHome.pendingText='';
@@ -705,7 +712,7 @@ const workbenchApp = createApp({
     }
     async function delegateStory(retryId=''){
       if(aiHome.busy || !canQA.value)return;
-      const owner=user.value;
+      const owner=user.value, library=libraryId.value, bind=retryId?null:contextBinding();
       const url=aiHome.pendingSource?.url;
       if(!retryId && (!url || aiHome.step!=='assign' || !aiHome.optionsOpen))return;
       const path='/api/zentao/delegate'+(retryId?'/'+encodeURIComponent(retryId)+'/retry':'');
@@ -723,7 +730,9 @@ const workbenchApp = createApp({
       aiHome.error='';
       try {
         const result=await api(path,{method:'POST',json});
-        if(user.value!==owner)return;
+        if(user.value!==owner || libraryId.value!==library)return;
+        if(bind && result.job_id)void bind('job:'+result.job_id);
+        else aiHome.contextVersion++;
         if(!retryId){
           aiHome.optionsOpen=false;
           if(!aiHome.keepDraft)aiHome.input='';
@@ -2720,7 +2729,74 @@ const workbenchApp = createApp({
       if(id===libraryId.value){ loadTree(); reloadList(); refreshTotalAll(); }
       if(fromHome) homeDesk.value?.receipt(file,result);
     }
-    const homeDesk = ref(null);
+    const homeDesk = ref(null), homeContext = ref(null);
+    const contextFolder=computed(()=>homeContext.value?.folder?.(aiHome.folderId));
+    watch(()=>aiHome.contextVersion,()=>homeContext.value?.refresh());
+    function newContext(folderId=0){
+      homeDesk.value?.clear();
+      aiHome.folderId=folderId;
+    }
+    async function leaveContext(){
+      if(aiHome.input.trim() && !await confirmWrite('退出会清除尚未发送的输入。','退出当前任务','退出'))return;
+      newContext();
+    }
+    function updateContext(detail){
+      if(detail.key!==aiHome.threadKey)return;
+      aiHome.threadRevision=detail.revision;
+      aiHome.folderId=detail.folder_id;
+      const {title,progress,method,next_step}=detail;
+      aiHome.task={title,progress,method,next_step,draft:detail.kind==='chat' && !!detail.draft,restored:aiHome.task?.restored};
+    }
+    function removeContext(key){
+      if(key===aiHome.threadKey)newContext();
+    }
+    function resumeContext(detail){
+      if(detail.kind==='job')return openReportTask(detail.key.slice(4),detail.worker||'');
+      newContext(detail.folder_id);
+      aiHome.threadKey=detail.key;
+      updateContext(detail);
+      aiHome.turns=detail.turns;
+      aiHome.task.restored=!!detail.turns.length;
+      aiHome.input=detail.draft;
+      desk.s.context={...detail.context};
+      if(detail.turns.length)homeDesk.value?.showLatest();
+      homeDesk.value?.focus();
+    }
+    // Capture the initiating account, library and draft before any asynchronous handoff.
+    // A failed link never retries the business action or overwrites a newer grouping.
+    function contextBinding(){
+      const owner=user.value, library=libraryId.value, folder_id=aiHome.folderId;
+      const key=aiHome.task?.draft ? aiHome.threadKey : '';
+      const revision=key ? aiHome.threadRevision : 0;
+      if(!folder_id&&!key)return null;
+      const current=()=>owner===user.value && library===libraryId.value;
+      return async source=>{
+        if(!current() || !source)return;
+        try{
+          const saved=await api('/api/home/contexts/'+encodeURIComponent(source)+'/attach?library_id='+library,
+            {method:'POST',quiet:true,json:{key,revision,folder_id}});
+          if(!current())return;
+          if(key && aiHome.threadKey===key && aiHome.threadRevision===revision){
+            aiHome.threadKey=saved.key;
+            updateContext(saved);
+          }
+        }catch(e){
+          if(current())ElMessage.warning('任务已保存，请在侧栏核对项目归属。');
+        }finally{if(current())aiHome.contextVersion++;}
+      };
+    }
+    function contextTool(id){
+      if(id==='all')return simple.show();
+      if(id==='memory'){memoryOpen.value=true;return;}
+      if(id==='assets'){
+        executionTarget.value={assets:true};
+        executionVisit.value++;
+        enterQA('execution');
+        nextTick(()=>{executionTarget.value=null});
+        return;
+      }
+      homeDesk.value?.openTool(id);
+    }
 
     // ---------- AI 助手：上传 PRD/UI图 + 交互式决策卡片 + 批量生成草稿 ----------
     const runningProcess = employeeRef('runningProcess', null);
@@ -3881,6 +3957,8 @@ const workbenchApp = createApp({
       restoreScope=!!account;
       Object.assign(knowledge,{rulesOpen:false,productOpen:false,product:'',module:'',kind:'all',q:'',busy:false,file:null,searched:false,items:[],warnings:[]});
       if(!account || library!==previous){
+        desk.reset();
+        Object.assign(aiHome,newHome());
         requestVersion++;
         loading.value=false;
         featureState.id=featureState.scope=null;
@@ -3921,6 +3999,7 @@ const workbenchApp = createApp({
 
     return {
       demo: window.KOneDemo,
+      contextBinding,homeContext,contextFolder,newContext,resumeContext,leaveContext,contextTool,updateContext,removeContext,
       inboxOpened,openInbox,executionTarget,executionVisit,governanceVisit,supportTicket,
       simple, planScope, caseScope, knowledgeDirectory, showCases, viewDirectory, onArchiveScopeChange, widenKnowledge, desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
       employees, employeeId, employee, employeeLocked, liveTasks, openAssistant, switchEmployee, addEmployee, renameEmployee, deleteEmployee,

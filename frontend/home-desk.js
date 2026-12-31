@@ -3,7 +3,7 @@ window.HomeDesk = (() => {
   const {ref, computed, reactive, nextTick, onBeforeUnmount} = Vue;
   const kinds = {auto:'自动识别',prd:'需求文档（PRD）',design:'设计文档',cases:'测试用例'};
   const panels = {prompt:'常用提问',skill:'技能',recent:'历史对话'};
-  const labels = {product:'产品问题',document:'文档分析',import:'导入记录',job:'测试对话'};
+  const labels = {chat:'首页对话',product:'产品问题',document:'文档分析',import:'导入记录',job:'测试对话'};
   const presets = [
     {title:'需求文档（PRD）',target:'prd',text:'梳理用户、业务规则与验收标准，检查遗漏的异常场景。'},
     {title:'设计文档',target:'design',text:'梳理流程、接口、字段与异常处理。'},
@@ -28,8 +28,8 @@ window.HomeDesk = (() => {
   return {
     panels,
     components:{DeskResult:window.WorkspaceAssistant.DeskResult},
-    props:['desk','api','state','canQa','capabilities','jobs','loadJobs','submitText','confirmWrite'],
-    emits:['import','resume','cases'],
+    props:['desk','api','contextBinding','libraryId','state','canQa','capabilities','submitText','confirmWrite'],
+    emits:['import','context','updated','removed','cases'],
     setup(p,{emit,expose}){
       const expanded=ref(false);
       const h=p.state, picker=ref(null), box=ref(null), dragging=ref(false), active=ref(null), doc=ref(null);
@@ -57,13 +57,17 @@ window.HomeDesk = (() => {
       }
       function clear(){
         detach(); active.value=null; p.desk.reset();
+        Object.assign(h,{threadKey:'',threadRevision:0,task:null,folderId:0});
         h.turns=[]; h.input=''; h.error=''; h.conversation=''; focus();
       }
-      const entry='/api/home/items';
+      const entry='/api/home/items', lib=()=>'?library_id='+(p.libraryId||1);
       async function remember(kind,name,text,target='auto'){
         if(!alive)return;
         try{
-          await p.api(entry,{method:'POST',quiet:true,json:{kind,title:title(name),text:text.slice(0,11950),target}});
+          const bind=p.contextBinding?.();
+          const row=await p.api(entry,{method:'POST',quiet:true,json:{library_id:p.libraryId||1,kind,title:title(name),text:text.slice(0,11950),target}});
+          if(bind && row?.id)await bind('item:'+row.id);
+          else if(alive)h.contextVersion++;
         }catch(e){if(alive) ElementPlus.ElMessage.warning('本次结果未加入历史对话。'+e.message)}
       }
       function receipt(file,r){
@@ -78,7 +82,7 @@ window.HomeDesk = (() => {
         if(id==='upload')return picker.value?.click();
         if(Object.hasOwn(panels,id))return open(id);
       }
-      expose({receipt,remember,showLatest,openTool});
+      expose({receipt,remember,showLatest,openTool,clear,focus,locked:computed(()=>busy.value||!!doc.value)});
       function sheet(file){
         if(!p.canQa){ h.error='导入用例需要测试权限。'; return; }
         emit('import',file||null,true);
@@ -150,13 +154,9 @@ window.HomeDesk = (() => {
         }
         if(text)return p.submitText();
       }
+      const contextPath=r=>'/api/home/contexts/'+encodeURIComponent(r.key);
       const visible=computed(()=>{
-        const ready=items.value.filter(r=>panel.value==='recent'?r.kind!=='job'&&labels[r.kind]:r.kind===panel.value);
-        if(panel.value==='recent' && p.canQa){
-          const pinned=new Set(items.value.filter(r=>r.kind==='job').map(r=>r.title));
-          for(const j of p.jobs)ready.push({pinned:pinned.has(j.id),kind:'job',id:j.id,title:j.title||'测试对话',updated:j.updated_at,worker:j.worker_id});
-          ready.sort((a,b)=>Number(b.pinned)-Number(a.pinned)||Date.parse(b.updated)-Date.parse(a.updated));
-        }
+        const ready=items.value.filter(r=>panel.value==='recent'?labels[r.kind]:r.kind===panel.value);
         const word=search.value.trim().toLowerCase();
         return ready.filter(r=>(r.title+' '+(r.text||'')).toLowerCase().includes(word));
       });
@@ -164,9 +164,11 @@ window.HomeDesk = (() => {
         const ticket=++serial;
         editing.value=null; panel.value=key; search.value=problem.value='';loading.value=true;
         try{
-          const [rows]=await Promise.all([p.api(entry,{quiet:true,cache:'no-store'}),
-            key==='recent'&&p.canQa?p.loadJobs():null]);
-          if(ticket===serial)items.value=Array.isArray(rows)?rows:[];
+          // Both history entry points use the same owner, library, project and expiry checks.
+          const history=key==='recent';
+          const url=history?'/api/home/contexts'+lib()+'&scope=recent&page_size=100':entry+lib();
+          const data=await p.api(url,{quiet:true,cache:'no-store'});
+          if(ticket===serial)items.value=history?data.items:data;
         }catch(e){if(ticket===serial)problem.value=e.message}
         finally{if(ticket===serial)loading.value=false}
       }
@@ -186,10 +188,10 @@ window.HomeDesk = (() => {
         finally{loading.value=false}
       }
       async function pin(r){
-        const path=r.kind==='job'?'jobs/'+encodeURIComponent(r.id):r.id;
         loading.value=true;
         try{
-          await p.api(entry+'/'+path+'/pin',{method:'PUT',quiet:true,json:{pin:!r.pinned}});
+          const updated=await p.api(contextPath(r)+lib(),{method:'PUT',quiet:true,json:{pinned:!r.pinned,revision:r.revision}});
+          if(alive){h.contextVersion++;emit('updated',updated)}
           if(alive&&panel.value==='recent')await open('recent');
         }catch(e){problem.value=e.message}
         finally{loading.value=false}
@@ -197,14 +199,15 @@ window.HomeDesk = (() => {
       async function remove(r){
         if(!await p.confirmWrite('移除「'+r.title+'」？此操作不会删除已导入的用例。','确认移除','移除'))return;
         try{
-          await p.api(entry+'/'+r.id,{method:'DELETE',quiet:true});
-          if(active.value?.id===r.id)active.value=null;
-          items.value=items.value.filter(t=>t.id!==r.id);
+          const url=r.key?contextPath(r)+lib()+'&revision='+r.revision:entry+'/'+r.id+lib();
+          await p.api(url,{method:'DELETE',quiet:true});
+          if(alive && r.key){h.contextVersion++;emit('removed',r.key)}
+          if(r.id && active.value?.id===r.id)active.value=null;
+          items.value=items.value.filter(t=>r.key?t.key!==r.key:t.id!==r.id);
         }catch(e){problem.value=e.message}
       }
       async function pick(r){
         if(busy.value)return;
-        if(r.kind==='job'){close();emit('resume',r.id,r.worker);return}
         if(r.kind==='prompt'){h.input=r.text;close();focus();return}
         if(!r.kind||r.kind==='skill'){
           h.error='';
@@ -216,13 +219,11 @@ window.HomeDesk = (() => {
         }
         try{
           const ticket=serial;
-          const data=await p.api(entry+'/'+r.id,{quiet:true,cache:'no-store'});
+          if((doc.value||h.input.trim())&&!await p.confirmWrite('切换任务将清除未发送的输入和临时附件。','切换任务','清除并切换'))return;
           if(!alive||ticket!==serial)return;
-          clear();close();
-          if(data.kind==='product'){h.input=data.text;focus();return}
-          h.turns=[{role:'user',text:data.title},{role:'assistant',label:labels[data.kind],text:data.text,
-            imported:data.kind==='import',archived:data.kind==='document'}];
-          showLatest();
+          const data=await p.api(contextPath(r)+'/resume'+lib(),{method:'POST',quiet:true,json:{revision:r.revision}});
+          if(!alive||ticket!==serial)return;
+          close();h.contextVersion++;emit('context',data);
         }catch(e){problem.value=e.message}
       }
       return {expanded,icons,kinds,presets,labels,panels,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
@@ -371,7 +372,7 @@ window.HomeDesk = (() => {
             <small>我的提问</small>
           </div>
           <div class="hc-list">
-            <template v-for="(r,i) in visible" :key="r.kind+r.id">
+            <template v-for="(r,i) in visible" :key="r.key||r.kind+r.id">
             <small v-if="panel==='recent' && r.pinned && i===0">常用对话</small>
             <small v-if="panel==='recent' && !r.pinned && visible[i-1]?.pinned">最近对话</small>
             <div class="hc-row">

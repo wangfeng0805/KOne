@@ -121,6 +121,8 @@ window.WorkspaceAssistant = (() => {
       try {
         const data=await api('/api/home/assistant',{method:'POST',quiet:true,json:{
           question:text, library_id:library, choice, context:choice?{}:scope,
+          ...(origin==='home'?{history:{key:home.threadKey?.startsWith('task:')?home.threadKey:'',
+            revision:home.threadRevision||0,folder_id:home.folderId||0}}:{}),
           source_kind:source?.kind||'', use_model:model
         }});
         if (generation!==seq || page.value!==origin || library!==libraryId.value || scope!==s.context) return;
@@ -139,6 +141,12 @@ window.WorkspaceAssistant = (() => {
           scroll();return;
         }
         if (data.mode==='data') remember();
+        if(data.thread){
+          home.threadKey=data.thread.key;
+          home.threadRevision=data.thread.revision;
+          home.task={...data.thread,restored:home.task?.restored};
+          home.contextVersion++;
+        }
         home.conversation='';
         if (s.visible) s.input=''; else home.input='';
         const result={...data,question:text,library};
@@ -164,7 +172,7 @@ window.WorkspaceAssistant = (() => {
     }
     return reactive({s,home,actions,shortcuts,placeholder,hint,collab,story,ask,open,reset,changeScope,goHome,
       clearScope(){s.context={};s.focus='';home.error='';},
-      clear(){reset();home.turns=[];home.conversation='';home.input='';home.error='';goHome();},
+      clear(){reset();Object.assign(home,{threadKey:'',threadRevision:0,task:null,folderId:0});home.turns=[];home.conversation='';home.input='';home.error='';goHome();},
       get busy(){return home.busy || s.navigating;}});
   }
 
