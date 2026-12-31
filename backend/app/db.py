@@ -123,6 +123,9 @@ def ensure_schema() -> None:
     insp = inspect(engine)
     tables = set(insp.get_table_names())
     alters: list[str] = []
+    if "ai_home_items" in tables and not any(
+            c["name"] == "library_id" for c in insp.get_columns("ai_home_items")):
+        alters.append("ALTER TABLE ai_home_items ADD COLUMN library_id INTEGER NOT NULL DEFAULT 1")
     if "archive_documents" in tables and not any(
             c["name"] == "object_manifest" for c in insp.get_columns("archive_documents")):
         alters.append("ALTER TABLE archive_documents ADD COLUMN object_manifest JSON")

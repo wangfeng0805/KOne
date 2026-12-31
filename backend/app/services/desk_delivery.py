@@ -468,7 +468,7 @@ def _summary(intent, cards, scope, start, today):
             "按当前发布检查汇总，实际发版仍需发版人确认。")
 
 
-def answer(db, user, intent, question, context=None):
+def answer(db, user, intent, question, context=None, *, project_ids=None):
     """Only return displayable fields. Team roles are checked afresh on every turn."""
     context = context or {}
     text = unicodedata.normalize("NFKC", question).casefold().strip()
@@ -479,7 +479,11 @@ def answer(db, user, intent, question, context=None):
             r"\d{4}[-/年]\d|\d{1,2}月|下月|本月|上月|(?<!\d)(?!7\s*天)\d+\s*天|(?:两|三|四|五|六|八|九|十)天", text):
         return dict(answer="当前按目标发布日期查询，支持近一周、过去一周、本周、上周或下周。请指定其中一个范围。",
                     items=[], total=0, context={})
-    teams = _scope(projects(db, user), text, context)
+    allowed = projects(db, user)
+    # A personal task may narrow the delivery teams to its library. Filter before any totals or cards.
+    if project_ids is not None:
+        allowed = [p for p in allowed if p["id"] in project_ids]
+    teams = _scope(allowed, text, context)
     if not teams:
         return dict(answer="当前没有可查看的对应研发工作区，请核对团队成员权限。", items=[], total=0, context={})
     rows, plans = _load(db, teams, intent)

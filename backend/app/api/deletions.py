@@ -7,9 +7,11 @@ from ..db import get_db
 from ..ai_platform.tracing import TraceEvent
 from ..domain.enums import JobStatus
 from ..models import DraftReceipt, RatingImage, TestCase
+from ..models.platform import HomeItem
 from ..services import cases, jobs, matrix_batches, object_storage, undo
 from ..services.audit import batch_item, record
 from ..services.auth import require_qa
+from .home_context import HomeTask
 
 router = APIRouter(prefix="/api", tags=["deletions"])
 
@@ -99,6 +101,10 @@ def _delete_job(job_id, body, db, user):
            f"任务不可恢复 · {detail} · 原入库记录 {count} 条")
     db.query(TraceEvent).filter_by(job_id=job.id).delete(synchronize_session=False)
     object_storage.delete_rows(db, RatingImage, RatingImage.job_id == job.id)
+    # Remove only the live reference and its pin. A fork with source_key is independent.
+    key = "job:" + job.id
+    db.query(HomeTask).filter_by(owner_id=user.id, external_key=key).delete(synchronize_session=False)
+    db.query(HomeItem).filter_by(owner=user.id, kind="job", shortcut=key).delete(synchronize_session=False)
     db.delete(job)
     db.commit()
     if op:

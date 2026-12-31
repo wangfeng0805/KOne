@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_db
+from . import home_context
 from ..services.ai_safety import check_request
 from ..models import User
 from ..services import panorama, story_desk, workspace_assistant as desk
@@ -29,6 +30,7 @@ class Question(BaseModel):
     choice: str = Field("", max_length=20)
     source_kind: Literal["", "story", "bug"] = ""
     library_id: int = Field(1, gt=0, lt=2**31)
+    history: home_context.Ref | None = None
     context: Scope = Field(default_factory=Scope)
     use_model: bool = False
 
@@ -39,6 +41,8 @@ def ask(body: Question, response: Response, db: Session = Depends(get_db), user:
     if any(key and key not in desk.TOOLS for key in (body.choice, body.context.intent)):
         raise HTTPException(422, "请选择可用的工作台操作")
     check_request(user.username, "home", body.question)
+    if body.history is not None:
+        return home_context.respond(db, user, body)
     return desk.respond(db, user, body)
 
 

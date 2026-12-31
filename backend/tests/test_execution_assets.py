@@ -294,3 +294,28 @@ def test_stale_review_and_invalid_content_do_not_approve(client, batch):
         db.commit()
     decide(client, draft, status=409)
     assert get(client, run + "/assets")["items"][0]["status"] == "draft"
+
+
+def test_sidebar_shows_only_current_personal_approved_references(client, batch, monkeypatch):
+    from app.services import context_policy
+    from datetime import datetime, timedelta, timezone
+
+    folder = client.post('/api/home/contexts/folders?library_id=1', json={'name':'会员卡'}).json()
+    thread = client.post('/api/home/assistant', json={'question':'查研发进度', 'history':{'folder_id':folder['id']}}).json()['thread']
+    url = '/api/home/contexts/' + thread['key'] + '?library_id=1'
+    def references():
+        return client.get(url).json()['experiences']
+    draft = save_rule(client, batch)
+    assert not references()
+    decide(client, draft)
+    with SessionLocal() as db:
+        db.get(ExecutionAsset, draft['id']).reviewed_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=730)
+        db.commit()
+    assert references() == [dict(id=draft['id'],kind='rule',title='次卡转赠正常',version='V1')]
+    policy = dict(active_days=180,history_days=365,knowledge_days=0,experience_days=365)
+    monkeypatch.setattr(context_policy,'get_policy',lambda db:policy)
+    assert not references()
+    policy['experience_days']=0
+    assert references()
+    assert client.put(url,json=dict(revision=thread['revision'],version='V2')).is_success
+    assert not references()

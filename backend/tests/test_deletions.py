@@ -55,3 +55,34 @@ def test_delete_and_revert(client,monkeypatch):
     assert len(client.get(url+'/history').json())==3
     assert client.post(f"/api/operations/{result['operation_id']}/undo").is_success
     assert client.get(url).status_code==404
+
+
+def test_delete_job_releases_folder_and_keeps_fork(client):
+    from app.api.home_context import HomeFolder, HomeTask
+    from app.db import SessionLocal
+    from app.models import User
+    from app.models.platform import HomeItem
+    from app.services import jobs
+
+    with SessionLocal() as db:
+        uid = db.query(User.id).filter_by(username="admin").scalar()
+        job = jobs.create(db, "admin", "首页任务清理", "completed", [])
+        folder = HomeFolder(owner_id=uid, library_id=1, name="测试任务归组")
+        db.add(folder)
+        db.flush()
+        key = "job:" + job.id
+        linked = HomeTask(owner_id=uid, library_id=1, external_key=key, folder_id=folder.id)
+        marker = HomeItem(owner=uid, kind="job", title=job.id, shortcut=key, text="", target="auto", pinned=True)
+        fork = HomeTask(owner_id=uid, library_id=1, source_key=key, draft="独立目标")
+        db.add_all([linked, marker, fork])
+        db.commit()
+    path = "/api/jobs/" + job.id
+    assert client.request("DELETE", path, json={"version": "旧版本"}).status_code == 409
+    with SessionLocal() as db:
+        assert db.get(HomeTask, linked.id) and db.get(HomeItem, marker.id)
+    version = client.get(path + "/deletion").json()["version"]
+    assert client.request("DELETE", path, json={"version": version}).is_success
+    with SessionLocal() as db:
+        assert not db.get(HomeTask, linked.id) and not db.get(HomeItem, marker.id)
+        assert db.get(HomeTask, fork.id).draft == "独立目标"
+    assert client.delete(f"/api/home/contexts/folders/{folder.id}?library_id=1&revision=1").is_success

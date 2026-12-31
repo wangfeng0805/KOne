@@ -17,6 +17,8 @@ from .api import execution, execution_runner
 from .services import pilot_defects
 from .services import execution_assets, execution_reports, report_archive
 from .api import archive, case_reviews, deletions, features, platform, enterprise, bugs, operations, knowledge, auth, cases, catalog, chat, test_plans, zentao
+from .services import context_policy
+from .api import home_context
 from .api import story_impact, collaboration, workspace_assistant, home_documents, home_shelf, delivery, delivery_delegate, export_templates, delegation, support, guide, traces, runtime_logs, memory
 from .ai_platform import activity, dispatch, model_settings, tracing, gateway
 from .api.model_settings import router as model_router
@@ -41,6 +43,7 @@ STATIC = Path(__file__).resolve().parent.parent.parent / "frontend"
 
 async def _trace_cleanup():
     while True:
+        await asyncio.to_thread(home_context.prune_history)
         await asyncio.to_thread(object_storage.retry_deletes, engine)
         await asyncio.sleep(3600)
         await asyncio.to_thread(runtime_logs.cleanup)
@@ -126,6 +129,8 @@ app.include_router(model_router)
 app.include_router(guide.router)
 app.include_router(home_documents.router)
 app.include_router(home_shelf.router)
+app.include_router(home_context.router)
+app.include_router(context_policy.router)
 app.include_router(workspace_assistant.router)
 app.include_router(story_impact.router)
 app.include_router(collaboration.router)

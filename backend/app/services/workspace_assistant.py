@@ -176,7 +176,7 @@ def reviews(db, user, q, library_id, context):
                 action="new_review" if create else "", context=context, items=items, total=len(rows))
 
 
-def respond(db, user, body):
+def respond(db, user, body, *, project_id=0, project_ids=None):
     q = unicodedata.normalize("NFKC", body.question)
     agents = registry.visible(db, user)
     allowed = available(user, registry.roles(db, user), agents)
@@ -198,6 +198,8 @@ def respond(db, user, body):
             context.pop("period", None)
         else:
             context = {}
+    if project_id and (intent in DELIVERY or intent == "panorama"):
+        context["project_id"] = project_id
     _, role, hints = TOOLS[intent]
     if intent == "collaboration":
         data = dict(answer="已打开任务协作。请先核对负责人和进展，再确认登记、提交或催办。"
@@ -207,7 +209,7 @@ def respond(db, user, body):
         data = story_desk.answer(db,user,q,context,body.library_id)
     elif intent in DELIVERY:
         from . import desk_delivery
-        data = desk_delivery.answer(db, user, intent, q, context)
+        data = desk_delivery.answer(db, user, intent, q, context, project_ids=project_ids)
     elif intent == "prd":
         data = prd(db, user, q, body.library_id, "test" not in allowed, context)
     elif intent == "review":
