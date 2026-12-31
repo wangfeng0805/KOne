@@ -332,21 +332,18 @@
             <button v-if="user.agents?.product" @click="knowledge.productOpen=true">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v13H9l-5 4v-4H3zM7 9h10M7 13h6"/></svg>产品知识问答</button>
           </div>
+        </nav>
+      </split-pane>
+      <el-container class="body">
+      <split-pane name="knowledgeCatalog" label="产品与模块目录" v-show="workspace==='knowledge' && !knowledge.rulesOpen">
+        <el-aside class="aside ft-aside">
           <feature-tree-nav ref="featureTreeRef" :api="api" :library-id="libraryId"
             :active-feature-id="featureState.id" :active-scope="featureState.scope"
             @select-feature="id => { knowledge.rulesOpen=false; featureState.id = id; featureState.scope = null; }"
             @select-scope="sc => { knowledge.rulesOpen=false; onSelectFeatureScope(sc); }"
             @create-feature="openCreateFeature"></feature-tree-nav>
-          <div class="ks-menu-foot">
-            <small>测试工具</small>
-            <div class="ks-foot-links">
-              <button @click="enterQA('cases')">用例管理</button>
-              <button @click="enterQA('analysis')">小卡助手</button>
-            </div>
-          </div>
-        </nav>
+        </el-aside>
       </split-pane>
-      <el-container class="body">
       <!-- 左侧：产品-模块-一级菜单-二级菜单 树 -->
       <split-pane name="catalog" label="产品目录" v-show="workspace==='cases'">
         <el-aside class="aside" :class="{drawer:treeOpen}">

@@ -71,9 +71,12 @@ const path = require('node:path');
     await page.setViewportSize({width:390,height:820});
     assert(await view.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     await page.setViewportSize({width:1380,height:820});
-    for(const old of ['文档资料','全部知识','测试用例','图片附件'])
+    for(const old of ['文档资料','全部知识','测试用例','图片附件','用例管理','小卡助手'])
       assert.equal(await menu.getByRole('button',{name:old,exact:true}).count(),0);
+    assert.equal(await menu.locator('.ft-nav').count(),0);
+    assert.equal(await page.locator('.ft-aside .ft-nav').isVisible(),false);
     await menu.getByRole('button',{name:'知识检索'}).click();
+    await page.locator('.ft-aside .ft-nav').waitFor({state:'visible'});
     await page.locator('.ak-panel').waitFor();
     await menu.getByRole('button',{name:'业务规则'}).click();
     await click('停用');

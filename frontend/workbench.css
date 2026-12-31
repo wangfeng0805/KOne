@@ -297,9 +297,9 @@
   .kw > .split-pane { --split-default:218px; }
   .ks-layout > .body, .kw-body, .ks-layout > .ka-page { box-sizing:border-box; min-width:584px; }
   .ks-layout > .body > .split-pane { min-width:164px; max-width:520px; }
-  .ks-layout > .body > :is(.main,.ai-panel.embedded,.cm-board) { flex:1 1 0%; box-sizing:border-box; min-width:var(--split-reserve); }
+  .ks-layout > .body > :is(.main,.ai-panel.embedded,.cm-board,.knowledge) { flex:1 1 0%; box-sizing:border-box; min-width:var(--split-reserve); }
   .split-pane[data-pane="catalog"] { --split-default:238px; }
-  .split-pane[data-pane="knowledge"] { --split-default:262px; }
+  .split-pane[data-pane="knowledgeCatalog"] { --split-default:248px; }
   .split-pane[data-pane="jobs"] { --split-default:240px; }
   .split-pane[data-pane="overview"] { --split-default:233px; }
   .split-pane > :is(.ks-menu,.aside,.overview) { flex:1 1 auto; width:100%; min-width:0; box-sizing:border-box; }
@@ -342,7 +342,7 @@
 }
 @media (min-width:901px) and (max-width:1199px) {
   .split-pane[data-pane="overview"] { display:none; }
-  .split-pane:is([data-pane="jobs"],[data-pane="catalog"]) { --split-default:205px; }
+  .split-pane:is([data-pane="jobs"],[data-pane="catalog"],[data-pane="knowledgeCatalog"]) { --split-default:205px; }
 }
 @media (min-width:901px) and (max-width:1150px) {
   .split-pane { --split-default:182px; }
