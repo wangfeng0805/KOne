@@ -612,10 +612,27 @@ window.PlatformPanel = {
       if(props.embedded) reload().catch(e=>error.value=e.message);
       else if(!props.requirements) show(props.initialTab || 'metrics');
     });
+    const groupKey=computed(()=>`kasi.mgmtGroups:${props.user?.id||''}`);
+    const collapsedGroups=reactive({});
+    function loadGroups(){
+      Object.keys(collapsedGroups).forEach(k=>delete collapsedGroups[k]);
+      try{
+        const saved=JSON.parse(localStorage.getItem(groupKey.value)||'{}');
+        if(saved && typeof saved==='object') Object.entries(saved).forEach(([k,v])=>{if(v)collapsedGroups[k]=true;});
+      }catch{}
+    }
+    function toggleGroup(group){
+      collapsedGroups[group]=!collapsedGroups[group];
+      try{localStorage.setItem(groupKey.value,JSON.stringify(collapsedGroups));}catch{}
+    }
+    loadGroups();
+    Vue.watch(groupKey,loadGroups);
     let staffRequest=0;
     async function show(name='metrics'){
       const id=({users:'staff',rate:'feedback',metrics:'calls'})[name] || name;
-      if(!entry(id)) return;
+      const target=entry(id);
+      if(!target) return;
+      if(target.group && collapsedGroups[target.group]) toggleGroup(target.group);
       if(['systemParameters','templates','support','logs'].includes(id)) return emit('action',id);
       error.value='';
       tab.value=id;
@@ -699,7 +716,7 @@ window.PlatformPanel = {
         }
       }finally{if(ticket===id)busy.value=false;}
     }
-    return {picker,files,reading,contextText,attach,pasteFiles,discard,ready,saved,savedOpen,storageError,toggleSaved,removeSaved,reuse,productInput,menu,groups,current,activePage,needsStaff,usageTabs,cfg,ids,matches,cursor,more,searching,searched,tab,spaces,question,turns,busy,history,staff,error,query,links,
+    return {picker,files,reading,contextText,attach,pasteFiles,discard,ready,saved,savedOpen,storageError,toggleSaved,removeSaved,reuse,productInput,menu,groups,collapsedGroups,toggleGroup,current,activePage,needsStaff,usageTabs,cfg,ids,matches,cursor,more,searching,searched,tab,spaces,question,turns,busy,history,staff,error,query,links,
       fields,form,saving,createUser,saveTransfer,filters,advanced,options,selectedFilters,
       story,canPool,reqTab,reqInput,lookup,reset,show,save,find,ask};
   },
@@ -806,9 +823,15 @@ window.PlatformPanel = {
           <button aria-label="返回首页" class="ks-back" @click="$emit('home')">返回首页</button>
           <strong>平台管理</strong>
           <template v-for="(entries,group) in groups" :key="group">
-            <small>{{group}}</small>
-            <button v-for="item in entries" :key="item.id" :class="{current:activePage?.id===item.id}"
-              :aria-current="activePage?.id===item.id?'page':null" @click="show(item.id)">{{item.label}}</button>
+            <button type="button" class="ap-group-toggle" :class="{collapsed:collapsedGroups[group]}"
+              :aria-expanded="!collapsedGroups[group]" @click="toggleGroup(group)">
+              <small>{{group}}</small>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6l3.5 3.5L11.5 6"/></svg>
+            </button>
+            <template v-if="!collapsedGroups[group]">
+              <button v-for="item in entries" :key="item.id" :class="{current:activePage?.id===item.id}"
+                :aria-current="activePage?.id===item.id?'page':null" @click="show(item.id)">{{item.label}}</button>
+            </template>
           </template>
         </nav>
       </split-pane>

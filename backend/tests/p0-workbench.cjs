@@ -384,7 +384,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       const management=page.getByRole('navigation',{name:'平台管理菜单'});
       await management.waitFor();
       assert.deepEqual(await management.locator('small').allTextContents(),['成员与权限','AI 服务','系统管理']);
-      assert.deepEqual(await management.locator('button').allTextContents(),['返回首页','用户与角色','权限管理','安全事件',
+      assert.deepEqual(await management.locator('button:not(.ap-group-toggle)').allTextContents(),['返回首页','用户与角色','权限管理','安全事件',
         'Agent 列表','数字员工调度','模型配置','AI 调用与反馈','AI 效能评估','AI 执行追踪',
         '系统参数配置','PRD 模板管理','意见管理','操作日志','系统运行日志']);
       assert.doesNotMatch(await management.innerText(),/规划中/);
@@ -443,7 +443,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       const otherMenu=other.getByRole('navigation',{name:'平台管理菜单'});
       await otherMenu.waitFor();
       assert.deepEqual(await otherMenu.locator('small').allTextContents(),['AI 服务']);
-      assert.deepEqual(await otherMenu.locator('button').allTextContents(),['返回首页','AI 调用与反馈','AI 效能评估']);
+      assert.deepEqual(await otherMenu.locator('button:not(.ap-group-toggle)').allTextContents(),['返回首页','AI 调用与反馈','AI 效能评估']);
       await otherMenu.getByRole('button',{name:'返回首页',exact:true}).click();
       await other.getByRole('navigation',{name:'首页菜单'}).getByRole('button',{name:'首页概览'}).waitFor();
       await other.close();
