@@ -1,25 +1,10 @@
 ;(() => {
   const {reactive,computed,watch,onBeforeUnmount,onMounted,ref} = Vue;
   const {citation,related,proposals,followup,localIntent}=window.ProductLinks;
-  const bridge='http://127.0.0.1:17863';
   const kinds={requests:'用户需求',stories:'研发需求',tasks:'任务',bugs:'Bug',knowledge:'企业知识',cases:'测试用例'};
   const changeNames={added:'新增',modified:'修改',deleted:'已移除'};
   const blank=()=>({open:false,choices:null,pending:false,product:null,status:null,online:false,busy:false,error:'',version:'',
     query:'',hits:null,reading:null,selected:[],preview:null,answer:null,removing:'',first:false,more:false});
-  const localPost=async(path,body)=>{
-    if(!window.isSecureContext)throw Object.assign(new Error('请通过 HTTPS 或 localhost 连接本地助手。'),{offline:true});
-    let response;
-    try {
-      response=await fetch(bridge+'/'+path,{method:'POST',mode:'cors',cache:'no-store',
-        redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(body),signal:AbortSignal.timeout(body.action==='choose'?190000:60000)});
-    } catch {
-      throw Object.assign(new Error('未连接本地助手。请在本机启动助手，允许浏览器访问本机后检查连接。'),{offline:true});
-    }
-    const result=await response.json();
-    if(!response.ok)throw Object.assign(new Error(result.detail||'本机授权失败'),{status:response.status});
-    return result;
-  };
   function create({user,libraryId,api,token,openAsset}){
     const s=reactive(blank());
     let serial=0,timer;
@@ -74,16 +59,9 @@
         if(current(n))s.busy=false;
       }
     }
-    async function request(n,action,args={}){
-      const {nonce}=await localPost('challenge',{});
-      if(!current(n))throw new Error('已切换工作空间');
-      if(!/^[a-f0-9]{48}$/.test(nonce))throw new Error('请检查本地助手版本');
-      const {ticket}=await api('/api/workspace-device/ticket',{method:'POST',quiet:true,
-        json:{nonce,project_id:s.product.id,library_id:s.product.library_id}});
-      if(!current(n))throw new Error('已切换工作空间');
-      const data=await localPost('execute',{action,...args,ticket,nonce});
-      if(!current(n))throw new Error('已切换工作空间');
-      return data;
+    function request(n,action,args={}){
+      return window.WorkspaceDevice(api,{project_id:s.product.id,library_id:s.product.library_id},
+        ()=>current(n),action,args);
     }
     async function context(n,id){
       const product=await api('/api/product-workspace/'+id+'?library_id=0',{quiet:true,cache:'no-store'});

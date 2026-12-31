@@ -11,6 +11,7 @@ window.HomeContext = (() => {
     grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
     arrow:'m9 6 6 6-6 6', folder:'M2 5h7l3 3h10v12H2z',
     pin:'m14 3 7 7-3 1-4 4v4l-9-9h4l4-4zM9 15l-6 6',
+    trash:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
     chat:'M4 4h16v13H9l-5 4zM8 9h8m-8 4h4',
     job:'M3 6l2 2 4-4M3 16l2 2 4-4M13 7h8m-8 10h8',
     document:'M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h5',
@@ -24,10 +25,13 @@ window.HomeContext = (() => {
   const pageSize=30;
 
   return {
-    components:{HcxIcon},
+    components:{HcxIcon,LocalEditor:window.HomeLocal.Editor},
     props:['api','user','libraryId','state','desk','canQa','capabilities','locked','confirmWrite'],
     emits:['tool','start','resume','updated','removed'],
     setup(p,{emit,expose}){
+      const local=Vue.inject('homeLocal');
+      const editor=ref(null);
+      const granting=computed(()=>!!editor.value?.granting);
       const media=window.matchMedia('(max-width:1023px)');
       const narrow=ref(media.matches), collapsed=ref(false), drawer=ref(false), toolOpen=ref(false);
       const open=computed(()=>narrow.value?drawer.value:!collapsed.value);
@@ -61,13 +65,67 @@ window.HomeContext = (() => {
       const mode=ref(''), detail=ref(null), form=ref({}), saving=ref(false), error=ref('');
       const currentFolder=computed(()=>folder(detail.value?.folder_id));
       const dialogTitle=computed(()=>({
-        view:'任务详情',edit:'编辑任务',fork:'以此新建',folder:form.value.id?'编辑项目':'新建项目'
+        view:'任务详情',edit:'编辑任务',rename:'重命名对话',fork:'以此新建',folder:form.value.id?'编辑项目':'新建项目'
       })[mode.value]);
       let timer, fetchId=0, session=0, previewId=0;
       const url=(suffix='',args={})=>'/api/home/contexts'+suffix+'?'+new URLSearchParams({library_id:p.libraryId,...args});
-      const taskPath=()=>'/'+encodeURIComponent(detail.value.key);
+      const taskPath=(row=detail.value)=>'/'+encodeURIComponent(row.key);
       const read=path=>p.api(path,{quiet:true});
       const write=(path,method,json)=>p.api(path,{method,json,quiet:true});
+
+      // A single menu for all rows, always bound to the clicked row and its revision.
+      const menu=ref(null), menuBox=ref(null), renameInput=ref(null);
+      function dismissMenu(restore=false){
+        const anchor=menu.value?.anchor;
+        menu.value=null;
+        if(restore)anchor?.focus({preventScroll:true});
+      }
+      watch([open,loading,()=>p.locked],()=>dismissMenu());
+      watch(menu,(value,_,cleanup)=>{
+        if(!value)return;
+        const outside=e=>{
+          // Let the trigger's click close its own menu; pointerdown would reopen it.
+          if(value.anchor.hasAttribute('aria-haspopup')&&value.anchor.contains(e.target))return;
+          if(!menuBox.value?.contains(e.target))dismissMenu();
+        };
+        const hide=()=>dismissMenu();
+        document.addEventListener('pointerdown',outside,true);
+        document.addEventListener('focusin',outside,true);
+        window.addEventListener('resize',hide);
+        cleanup(()=>{
+          document.removeEventListener('pointerdown',outside,true);
+          document.removeEventListener('focusin',outside,true);
+          window.removeEventListener('resize',hide);
+        });
+      });
+      async function showMenu(row,event){
+        if(saving.value||loading.value)return;
+        const anchor=event.currentTarget;
+        if(menu.value?.anchor===anchor&&event.type==='click')return dismissMenu(true);
+        const rect=anchor.getBoundingClientRect();
+        const pointer=event.type==='contextmenu'&&(event.clientX||event.clientY);
+        const x=pointer?event.clientX:rect.right, y=pointer?event.clientY:rect.bottom;
+        menu.value={row,anchor};
+        await nextTick();
+        const box=menuBox.value;
+        if(!box||menu.value?.anchor!==anchor)return;
+        box.style.left=Math.max(6,Math.min(x,innerWidth-box.offsetWidth-6))+'px';
+        box.style.top=Math.max(6,Math.min(y,innerHeight-box.offsetHeight-6))+'px';
+        (box.querySelector('button:enabled')||box).focus({preventScroll:true});
+      }
+      function stepMenu(direction){
+        const items=[...menuBox.value.querySelectorAll('button:enabled')];
+        items[(items.indexOf(document.activeElement)+direction+items.length)%items.length]?.focus();
+      }
+      function menuAction(action){
+        const row=menu.value.row;
+        dismissMenu(true);
+        if(action==='pin')return saveTask({pinned:!row.pinned},row);
+        if(action==='delete')return remove(false,row);
+        detail.value=row;
+        form.value={title:row.title};
+        mode.value='rename'; error.value='';
+      }
 
       async function refresh(){
         clearTimeout(timer);
@@ -86,7 +144,7 @@ window.HomeContext = (() => {
           }
         }finally{if(request===fetchId)loading.value=false}
       }
-      expose({refresh,folder});
+      expose({refresh,folder,editFolder});
       function turnPage(n){
         page.value=n;
         if(scroll.value)scroll.value.scrollTop=0;
@@ -98,6 +156,19 @@ window.HomeContext = (() => {
       function selectFolder(id){
         folderId.value=id;
         selectScope('active');
+      }
+      // A task can also be resumed from history, without clicking its project.
+      watch(()=>p.state.folderId,id=>{
+        if(folderId.value!==id)selectFolder(id||0);
+      });
+      async function enterFolder(id){
+        const token=session;
+        if(saving.value||p.locked)return;
+        if(id!==p.state.folderId){
+          if(!await canLeave()||token!==session||p.locked)return;
+          emit('start',id);
+        }
+        selectFolder(id);
       }
       function search(){
         ++fetchId; clearTimeout(timer);
@@ -112,7 +183,7 @@ window.HomeContext = (() => {
       }
       // Ignore late responses after changing libraries, switching account or leaving home.
       function reset(){
-        ++fetchId; ++session; clearTimeout(timer); close();
+        ++fetchId; ++session; clearTimeout(timer); dismissMenu(); close();
         saving.value=false; data.value=blank(); drawer.value=toolOpen.value=more.value=false;
       }
       onBeforeUnmount(()=>{reset(); media.removeEventListener('change',resize)});
@@ -136,6 +207,7 @@ window.HomeContext = (() => {
         }
       }
       function editFolder(f){
+        if(saving.value)return;
         form.value=f?{...f}:{name:'',project_id:0,knowledge:''};
         mode.value='folder'; error.value='';
       }
@@ -155,7 +227,7 @@ window.HomeContext = (() => {
         catch(e){
           if(valid()){
             error.value=e.message;
-            if(e.status===404 || e.status===403){
+            if(!mode.value||e.status===404 || e.status===403){
               // Permission may have been revoked while the editor was open.
               detail.value=null; form.value={}; mode.value='view';
               refresh();
@@ -193,43 +265,52 @@ window.HomeContext = (() => {
           emit('resume',result);
         });
       }
-      function saveFolder(){
+      function saveFolder(addSources=false){
+        if(granting.value)return;
         mutate(async valid=>{
           const {name,project_id,knowledge,id,revision}=form.value;
           const fields={name:name.trim(),knowledge};
           const saved=id?await write(url('/folders/'+id),'PUT',{...fields,revision}):
             await write(url('/folders'),'POST',{...fields,project_id});
-          if(valid()){close(); selectFolder(saved.id)}
+          if(!valid())return;
+          if(addSources)form.value=saved;
+          else close();
+          // Editing a different folder must not move the active chat or its next question.
+          if(!p.locked&&!p.state.input.trim()&&(!id||(!p.state.task&&!p.state.turns.length))){
+            if(p.state.folderId!==saved.id)emit('start',saved.id);
+            selectFolder(saved.id);
+          }else refresh();
         });
       }
-      function saveTask(fields){
+      function saveTask(fields,row=detail.value){
         mutate(async valid=>{
-          const d=detail.value, changed={revision:d.revision};
+          const changed={revision:row.revision};
           for(const [key,value] of Object.entries(fields)){
-            if(value!==(d[key]??''))changed[key]=value;
+            if(value!==(row[key]??''))changed[key]=value;
           }
           if(Object.keys(changed).length>1){
-            const saved=await write(url(taskPath()),'PUT',changed);
+            const saved=await write(url(taskPath(row)),'PUT',changed);
             if(!valid())return;
-            detail.value=saved;
+            if(mode.value&&mode.value!=='rename')detail.value=saved;
             emit('updated',saved);
             refresh();
           }
+          if(!mode.value||mode.value==='rename')return close();
           mode.value='view';
         });
       }
-      function remove(project){
+      function remove(project,row=project?form.value:detail.value){
         mutate(async valid=>{
-          const row=project?form.value:detail.value;
-          const msg=project?'仅可删除空项目，项目知识也会一并删除。':
+          const msg=project?'仅可删除空项目，项目知识也会一并删除。若已授权，请先在各设备的「本地资料」移除来源以清理索引。':
             '个人历史删除后无法恢复。已有业务记录将保留。';
           if(!await p.confirmWrite('确定删除「'+(project?row.name:row.title)+'」？'+msg,
             project?'删除项目':'删除个人历史','确认删除')||!valid())return;
-          await write(url(project?'/folders/'+row.id:taskPath(),{revision:row.revision}),'DELETE');
+          await write(url(project?'/folders/'+row.id:taskPath(row),{revision:row.revision}),'DELETE');
           if(!valid())return;
           close();
           // A blank task can still be pointing at the just-deleted empty folder.
           // Clear that scope only, preserving any unsent input in the composer.
+          if(project)local.changed(row.id,null);
           if(project&&p.state.folderId===row.id)p.state.folderId=0;
           if(project&&row.id===folderId.value)selectFolder(0);
           else refresh();
@@ -241,7 +322,8 @@ window.HomeContext = (() => {
       }
       return {labels,stamp,days,visibleTools,narrow,open,drawer,toolOpen,toggle,runTool,focusSearch,searchBox,scroll,
         data,query,scope,folderId,folder,currentFolder,visibleFolders,more,groups,page,pages,loading,problem,search,refresh,
-        turnPage,selectFolder,selectScope,mode,dialogTitle,form,detail,saving,error,preview,editFolder,editTask,close,
+        turnPage,selectFolder,enterFolder,selectScope,mode,dialogTitle,form,detail,saving,error,preview,editFolder,editTask,close,
+        menu,menuBox,showMenu,dismissMenu,menuAction,stepMenu,renameInput,editor,granting,
         start,resume,saveTask,saveFolder,remove,assets};
     },
     template:`
@@ -260,7 +342,7 @@ window.HomeContext = (() => {
             <input type="search" v-model="query" ref="searchBox" aria-label="搜索任务标题或版本" placeholder="搜索任务标题或版本"
               maxlength="100" @input="search" @keydown.enter.prevent="turnPage(1)">
           </label>
-          <div ref="scroll" class="hcx-scroll">
+          <div ref="scroll" class="hcx-scroll" @scroll="dismissMenu()">
             <button class="hcx-tools" :aria-expanded="toolOpen" @click="toolOpen=!toolOpen">
               <hcx-icon name="grid"/>常用工具<hcx-icon name="arrow"/>
             </button>
@@ -270,17 +352,17 @@ window.HomeContext = (() => {
             </div>
             <div class="hcx-heading">
               <h3>我的项目</h3>
-              <button v-if="folderId" @click="selectFolder(0)" class="hcx-all">全部任务</button>
+              <button v-if="folderId" :disabled="locked||saving" @click="enterFolder(0)" class="hcx-all">全部任务</button>
               <button @click="editFolder()" class="hcx-icon" aria-label="新建项目" title="新建项目"><hcx-icon name="add"/></button>
             </div>
             <div v-for="f in visibleFolders" :key="f.id" class="hcx-folder" :class="{chosen:folderId===f.id}">
-              <button :aria-pressed="folderId===f.id" :title="f.name" @click="selectFolder(folderId===f.id?0:f.id)">
+              <button :aria-pressed="folderId===f.id" :title="f.name" :disabled="locked||saving" @click="enterFolder(folderId===f.id?0:f.id)">
                 <hcx-icon name="folder"/><span>{{f.name}}</span>
               </button>
-              <button class="hcx-icon" :aria-label="'编辑项目 '+f.name" title="编辑项目与项目知识" @click="editFolder(f)"><hcx-icon name="more"/></button>
+              <button class="hcx-icon" :aria-label="'编辑项目 '+f.name" title="编辑项目、项目知识与本地资料" @click="editFolder(f)"><hcx-icon name="more"/></button>
             </div>
             <button v-if="data.folders.length>4" class="hcx-fold" @click="more=!more">{{more?'收起项目':'查看全部 '+data.folders.length+' 个项目'}}</button>
-            <p class="hcx-note" v-if="!loading&&!problem&&!data.folders.length">用项目归类任务，记录项目知识。</p>
+            <p class="hcx-note" v-if="!loading&&!problem&&!data.folders.length">用项目归类任务，添加本地文件和文件夹。</p>
             <div class="hcx-switch" role="group" aria-label="任务范围">
               <button :aria-pressed="scope==='active'&&!query.trim()" @click="selectScope('active')">最近</button>
               <button :aria-pressed="scope==='history'&&!query.trim()" @click="selectScope('history')">历史</button>
@@ -291,13 +373,20 @@ window.HomeContext = (() => {
                 <h3 v-if="group.rows.length&&((groups.length>1&&groups[0].rows.length)||query.trim())">
                   {{group.name}}<span v-if="query.trim()"> · {{data.total}}</span>
                 </h3>
-                <button v-for="r in group.rows" :key="r.key" class="hcx-task" :aria-current="state.threadKey===r.key?'true':null"
-                  :title="r.title" :disabled="loading" @click="preview(r)">
-                  <hcx-icon :name="r.pinned?'pin':r.kind==='import'?'document':r.kind"/>
-                  <span><b>{{r.title}}</b>
-                    <small>{{r.archived?'仅摘要':labels[r.kind]}}{{r.version?' · '+r.version:''}} · {{stamp(r.updated)}}</small>
-                  </span>
-                </button>
+                <div v-for="r in group.rows" :key="r.key" class="hcx-row" :class="{chosen:menu?.row.key===r.key}">
+                  <button class="hcx-task" :aria-current="state.threadKey===r.key?'true':null"
+                    :title="r.title" :disabled="loading||saving" @click="preview(r)"
+                    @contextmenu.prevent="showMenu(r,$event)" @keydown.shift.f10.prevent="showMenu(r,$event)"
+                    @keydown.context-menu.prevent="showMenu(r,$event)">
+                    <hcx-icon :name="r.pinned?'pin':r.kind==='import'?'document':r.kind"/>
+                    <span><b>{{r.title}}</b>
+                      <small>{{r.archived?'仅摘要':labels[r.kind]}}{{r.version?' · '+r.version:''}} · {{stamp(r.updated)}}</small>
+                    </span>
+                  </button>
+                  <button class="hcx-icon" :aria-label="'对话操作 '+r.title" title="对话操作" aria-haspopup="menu"
+                    :aria-expanded="menu?.row.key===r.key" :disabled="loading||saving"
+                    @click="showMenu(r,$event)" @contextmenu.prevent="showMenu(r,$event)"><hcx-icon name="more"/></button>
+                </div>
               </template>
               <p class="hcx-note" v-if="loading&&!data.items.length" role="status">正在加载任务…</p>
               <p class="hcx-note" v-else-if="!data.items.length">
@@ -316,11 +405,25 @@ window.HomeContext = (() => {
             <button @click="refresh" :disabled="loading" title="刷新任务列表" aria-label="刷新任务列表" class="hcx-icon"><hcx-icon name="refresh"/></button>
           </footer>
         </div>
+        <div v-if="menu" ref="menuBox" class="hcx-menu" role="menu" aria-label="对话操作" tabindex="-1"
+          @keydown.esc.stop.prevent="dismissMenu(true)" @keydown.tab="dismissMenu(true)"
+          @keydown.down.prevent="stepMenu(1)" @keydown.up.prevent="stepMenu(-1)" @contextmenu.prevent>
+          <button role="menuitem" tabindex="-1" :disabled="menu.row.archived&&!menu.row.pinned" @click="menuAction('pin')">
+            <hcx-icon name="pin"/>{{menu.row.pinned?'取消置顶':'置顶'}}
+          </button>
+          <button role="menuitem" tabindex="-1" :disabled="menu.row.archived" @click="menuAction('rename')">
+            <hcx-icon name="write"/>重命名
+          </button>
+          <button role="menuitem" tabindex="-1" class="hcx-delete" :disabled="locked||menu.row.kind==='job'"
+            :title="menu.row.kind==='job'?'测试任务请在测试工作台管理':'删除个人历史'" @click="menuAction('delete')">
+            <hcx-icon name="trash"/>删除
+          </button>
+        </div>
       </aside>
 
       <el-dialog :model-value="!!mode" :title="dialogTitle" width="min(94vw,630px)" top="6vh" class="hcx-dialog"
-        append-to-body destroy-on-close :close-on-click-modal="false" :show-close="!saving"
-        :close-on-press-escape="!saving" @update:model-value="close">
+        append-to-body destroy-on-close :close-on-click-modal="false" :show-close="!saving&&!granting"
+        :close-on-press-escape="!saving&&!granting" @update:model-value="close" @open-auto-focus="renameInput?.select()">
         <div v-if="mode==='view'&&detail" class="hcx-preview">
           <div class="hcx-meta">
             <span v-if="currentFolder">{{currentFolder.name}} · </span>{{labels[detail.kind]}}
@@ -354,7 +457,7 @@ window.HomeContext = (() => {
           </template>
         </div>
         <p v-else-if="mode==='view'&&!error" role="status">正在核对任务权限与最新进度…</p>
-        <form v-if="mode==='folder'" :inert="saving" class="hcx-form" id="hcx-folder-form" @submit.prevent="saveFolder">
+        <form v-if="mode==='folder'" :inert="saving" class="hcx-form" id="hcx-folder-form" @submit.prevent="saveFolder()">
           <label>项目名称<input v-model="form.name" maxlength="60" required placeholder="例如，会员卡系统"></label>
           <label>关联研发项目
             <select v-model="form.project_id" :disabled="!!form.id">
@@ -362,9 +465,20 @@ window.HomeContext = (() => {
               <option v-for="f in data.projects" :key="f.id" :value="f.id">{{f.name}}</option>
             </select>
           </label>
-          <label>项目知识<textarea v-model="form.knowledge" rows="5" maxlength="2000" placeholder="记录业务术语、约定和注意事项，方便下次继续。"></textarea></label>
+          <local-editor ref="editor" v-if="form.id" :id="form.id" :key="form.id"/>
+          <section class="hl-editor" v-else>
+            <div class="hl-bar"><strong>本地资料</strong><span class="spacer"></span>
+              <button type="button" class="hl-add" :disabled="saving||!form.name.trim()" @click="saveFolder(true)">创建并添加资料</button>
+            </div>
+            <p>可添加多个本地文件或文件夹，项目对话自动检索，无需关联研发项目。</p>
+          </section>
+          <label>项目知识<textarea v-model="form.knowledge" rows="3" maxlength="2000" placeholder="记录业务术语、约定和注意事项，方便下次继续。"></textarea></label>
           <p class="hcx-tip" v-if="form.knowledge_active===false">这条项目知识已超过参考期限，仅在项目编辑时可见。核对并更新内容后可再次用于任务参考。</p>
           <p class="hcx-tip" v-else>项目分组与知识仅自己可见，继续任务时展示。关联不会修改研发项目或成员权限。</p>
+        </form>
+        <form v-if="mode==='rename'" :inert="saving" class="hcx-form" id="hcx-rename-form"
+          @submit.prevent="form.title.trim()&&saveTask({title:form.title.trim()})">
+          <label>任务标题<input ref="renameInput" v-model="form.title" required maxlength="100"></label>
         </form>
         <form v-if="mode==='edit'||mode==='fork'" :inert="saving" class="hcx-form" id="hcx-task-form" @submit.prevent="mode==='edit'?saveTask(form):resume(true)">
           <template v-if="mode==='fork'">
@@ -397,10 +511,14 @@ window.HomeContext = (() => {
             <el-button type="primary" v-if="!detail.archived" :disabled="saving||locked" @click="resume(false)">继续原任务</el-button>
           </div>
           <div class="hcx-foot" v-if="mode==='folder'">
-            <el-button v-if="form.id" text type="danger" :disabled="saving" @click="remove(true)">删除项目</el-button>
+            <el-button v-if="form.id" text type="danger" :disabled="saving||granting" @click="remove(true)">删除项目</el-button>
             <span class="spacer"></span>
+            <el-button :disabled="saving||granting" @click="close">取消</el-button>
+            <el-button form="hcx-folder-form" native-type="submit" type="primary" :disabled="saving||granting||!form.name.trim()">{{form.id?'保存项目':'创建项目'}}</el-button>
+          </div>
+          <div class="hcx-foot" v-if="mode==='rename'">
             <el-button :disabled="saving" @click="close">取消</el-button>
-            <el-button form="hcx-folder-form" native-type="submit" type="primary" :disabled="saving||!form.name.trim()">{{form.id?'保存项目':'创建项目'}}</el-button>
+            <el-button form="hcx-rename-form" native-type="submit" type="primary" :disabled="saving||!form.title.trim()">保存修改</el-button>
           </div>
           <div class="hcx-foot" v-if="mode==='edit'||mode==='fork'">
             <el-button :disabled="saving" @click="mode='view';error=''">返回</el-button>

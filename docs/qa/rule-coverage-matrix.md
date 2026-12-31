@@ -42,9 +42,11 @@
 | `R-WS-33` 岗位及文件授权 | `test_transfer_permissions.py`, `test_platform.py`, `test_operation_guide.py`, `test_execution_reports.py`, `test_report_archive.py` | `transfer-permissions.cjs`, `step-files.cjs`, `archive-knowledge.cjs`, `client-excel.cjs` | `KONE-REG-221`, `KONE-REG-222`, `KONE-REG-223`, `KONE-REG-234`, `KONE-REG-236`, `KONE-REG-262`, `KONE-REG-263` | 报告下载、归档须同时具备下载原件与导出用例权限。升级前清点无岗位账号及旧的下载链接。移除测试岗位后重新分配，核对下载和导出权限均未恢复 |
 | `R-WS-34` 跨来源需求全景 | `test_panorama.py`, `test_panorama_external.py`, `test_operation_guide.py` | `unified-panorama.cjs`, `story-desk.cjs` | `KONE-REG-237`, `KONE-REG-238` | 核对分页、账号和库隔离、关联资料及本地发版与禅道快照。 |
 | `R-WS-35` 本地与禅道需求关联 | `test_panorama.py`, `test_panorama_external.py`, `test_operation_guide.py` | `unified-panorama.cjs`, `story-desk.cjs` | `KONE-REG-239`, `KONE-REG-240` | 验证人工确认、取消、同类型与同库约束、冲突和权限回收。 |
-| `R-WS-36` 个人工作侧栏 | `test_home_context.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-269`、`KONE-REG-270` | 核对收起、查找、置顶、个人分组与研发项目权限。 |
+| `R-WS-36` 个人工作侧栏 | `test_home_context.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-269`、`KONE-REG-270`、`KONE-REG-290` | 核对收起、查找、对话右键菜单、置顶和删除边界、个人分组与研发项目权限。 |
 | `R-WS-37` 继续原任务 | `test_home_context.py`、`test_home_shelf.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-271`、`KONE-REG-272` | 按来源核对续接、重查、摘要与撤权后的隔离。 |
 | `R-WS-38` 以此新建 | `test_home_context.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-273` | 核对新目标与复用方法，旧证据、结论、对话及授权均不带入。 |
+| `R-WS-39` 个人项目本地授权 | `test_home_local.py`、`test_workspace_device.py`、`test_workspace_index.py`、`test_operation_guide.py` | `home-local.cjs` | `KONE-REG-285`、`KONE-REG-286`、`KONE-REG-287` | 实机复核多选与取消、受限文件、切换账号及资料库、换设备、撤权与旧凭证。 |
+| `R-WS-40` 项目内对话自动检索 | `test_home_local.py`、`test_workspace_index.py`、`test_operation_guide.py` | `home-local.cjs` | `KONE-REG-287`、`KONE-REG-288`、`KONE-REG-289` | 核对重查新版、无权与离线状态、引文范围及历史回读。模型使用模拟响应，真实云端发送另行验证。 |
 
 ## 02 · 用例资产管理、检索与交付（`R-CASE-*`）
 
@@ -282,6 +284,6 @@
 | `R-RD-73` 验收依据失效与巡检 | `test_delivery_evidence.py`, `test_delivery_risk.py`, `test_risk_followup.py`, `test_operation_guide.py`, `test_desk_delivery.py` | `story-desk.cjs`, `delivery-patrol.cjs`, `next-work.cjs` | `KONE-REG-198`, `KONE-REG-252` | 缺失临期提示、失效立即提示。用例升版、重新执行和测试退回须重新登记，按版本核对覆盖范围 |
 | `R-RD-74` 人工确认与例外发布 | `test_delivery_evidence.py`, `test_delivery_plan_binding.py`, `test_collaboration_rules.py`, `test_risk_followup.py`, `test_operation_guide.py` | `delivery-cycle.cjs`, `delivery-trio.cjs` | `KONE-REG-199`, `KONE-REG-200` | 复核指定发版人、显式勾选、过期风险拦截、例外理由、硬性条件、发布快照与巡检跟进 |
 | `R-RD-75` 产品入口与个人授权 | `test_workspace_device.py`, `test_product_workspace.py`, `test_operation_guide.py` | `product-workspace.cjs` | `KONE-REG-277`, `KONE-REG-278`, `KONE-REG-284` | 单独复核系统目录选择器、本站连接、权限回收与浏览器网络授权 |
-| `R-RD-76` 本机检索与记忆 | `test_workspace_index.py`, `test_workspace_device.py`, `test_operation_guide.py` | `product-workspace.cjs` | `KONE-REG-277`, `KONE-REG-278`, `KONE-REG-279`, `KONE-REG-280`, `KONE-REG-283`, `KONE-REG-284` | 首页首次选择、常用来源、重启、同名文件、越界链接、过期引用与撤权清理 |
+| `R-RD-76` 本机检索与记忆 | `test_workspace_index.py`, `test_workspace_device.py`, `test_operation_guide.py` | `product-workspace.cjs` | `KONE-REG-277`, `KONE-REG-278`, `KONE-REG-279`, `KONE-REG-280`, `KONE-REG-283`, `KONE-REG-284`, `KONE-REG-286` | 首页首次选择、常用来源、重启、同名文件、越界链接、过期引用与撤权清理 |
 | `R-RD-77` 变化与影响 | `test_workspace_index.py`, `test_product_workspace.py`, `test_operation_guide.py` | `product-workspace.test.cjs`, `product-workspace.cjs` | `KONE-REG-280`, `KONE-REG-281`, `KONE-REG-283` | 相关本机资料、变更差异和查阅范围、按岗位匹配可见资产、手工核对关联准确性 |
 | `R-RD-78` 单次分析确认 | `test_product_workspace.py`, `test_operation_guide.py` | `product-workspace.cjs` | `KONE-REG-282` | 模型模拟验证授权、载荷范围与失败处理。真实模型和云端转发另行核验 |

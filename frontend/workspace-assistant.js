@@ -32,7 +32,7 @@ window.WorkspaceAssistant = (() => {
     return {intent:byKind[kind], kind, id, ...(project_id ? {project_id} : {})};
   }
 
-  function useAssistant({user, page, home, api, libraryId, parse, handoff, openView, goHome}) {
+  function useAssistant({user, page, home, personal, api, libraryId, parse, handoff, openView, goHome}) {
     let generation = 0;
     const s = reactive({visible:false, collapsed:false, input:'', context:{}, focus:'', navigating:false});
     const actions = computed(()=>user.value?.workspace_actions || []);
@@ -119,13 +119,27 @@ window.WorkspaceAssistant = (() => {
       const remember=()=>window.AssistMemory?.remember('home',text);
       home.busy=true;home.error='';
       try {
+        const folder=home.folderId;
+        const local=origin==='home'&&folder&&!choice&&!model&&personal;
+        const explicit=local&&window.ProductLinks.localIntent(text,false,true);
+        const card=local?await local.lookup(text,explicit):null;
+        const current=()=>generation===seq&&page.value===origin&&library===libraryId.value&&scope===s.context&&folder===home.folderId;
+        if(!current())return;
+        if(explicit){
+          // Explicit device queries, including misses, never reach the application or its chat history.
+          s.context={};s.focus='';home.conversation='';home.input='';
+          home.turns.push({role:'user',text},{role:'assistant',label:'本机查询',text:'仅本机查看，本轮不存入历史。',localId:local.show(card)});
+          scroll();return;
+        }
         const data=await api('/api/home/assistant',{method:'POST',quiet:true,json:{
+          ...(card?.rows.length?{local_match:true}:{}),
           question:text, library_id:library, choice, context:choice?{}:scope,
           ...(origin==='home'?{history:{key:home.threadKey?.startsWith('task:')?home.threadKey:'',
             revision:home.threadRevision||0,folder_id:home.folderId||0}}:{}),
           source_kind:source?.kind||'', use_model:model
         }});
-        if (generation!==seq || page.value!==origin || library!==libraryId.value || scope!==s.context) return;
+        if(!current())return;
+        const localId=card&&local.show(card);
         if (data.mode==='handoff') {
           if (s.visible) goHome();
           s.context={};s.focus='';s.input='';s.visible=false;
@@ -137,6 +151,7 @@ window.WorkspaceAssistant = (() => {
           if(data.intent==='test' || choice) home.conversation='';
           // Track the short user query only, never an attachment, reply or expanded handoff.
           if (generation===seq && library===libraryId.value && !choice) remember();
+          if(localId&&card.rows.length)home.turns.push({role:'assistant',label:'项目资料',localId});
           await handoff(text,data.intent==='test'?'kasiqa':'product',source);
           scroll();return;
         }
@@ -149,8 +164,8 @@ window.WorkspaceAssistant = (() => {
         }
         home.conversation='';
         if (s.visible) s.input=''; else home.input='';
-        const result={...data,question:text,library};
-        home.turns.push({role:'user',text},{role:'assistant',label:data.label,text:data.answer,result});
+        const result=data.mode==='local'?null:{...data,question:text,library};
+        home.turns.push({role:'user',text},{role:'assistant',label:data.label,text:data.answer,result,localId});
         if (data.context) {
           s.context=data.context;
           const selected=data.items?.find(i=>i.id===data.context.id && i.kind===data.context.kind);

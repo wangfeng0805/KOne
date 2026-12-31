@@ -183,6 +183,14 @@ def respond(db, user, body, *, project_id=0, project_ids=None):
     context = body.context.model_dump(exclude_defaults=True)
     previous = context.pop("intent", "")
     intent = body.choice or classify(q, previous, allowed, body.source_kind)
+    # A hit is a routing hint only. Keep tools, numbered stories and explicit
+    # actions on their normal permission-checked paths. No local text is received.
+    if (getattr(body, "local_match", False) and not body.choice and not body.source_kind
+            and intent in ("choose", "product", "test")
+            and not re.search(r"禅道|#\s*\d|https?://|(?:生成|编写|补充|设计|写|创建|输出|上传|导入|起草).{0,16}"
+                              r"(?:用例|测试点|PRD|需求文档)|怎么测|如何测|回归用例", q, re.I)):
+        return dict(mode="local", label="项目本地资料", context={},
+                    answer="已在本机检索。原文仅在本机展示，继续提问时会重新检索。")
     if intent in ("choose", "number"):
         actor = user.username
         db.commit()  # release connection before optional inference

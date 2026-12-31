@@ -33,6 +33,7 @@ class Question(BaseModel):
     history: home_context.Ref | None = None
     context: Scope = Field(default_factory=Scope)
     use_model: bool = False
+    local_match: bool = Field(False, strict=True)
 
 
 @router.post("/assistant")
@@ -41,6 +42,8 @@ def ask(body: Question, response: Response, db: Session = Depends(get_db), user:
     if any(key and key not in desk.TOOLS for key in (body.choice, body.context.intent)):
         raise HTTPException(422, "请选择可用的工作台操作")
     check_request(user.username, "home", body.question)
+    if body.local_match and (not body.history or not body.history.folder_id):
+        raise HTTPException(422, "本地资料仅限当前个人项目")
     if body.history is not None:
         return home_context.respond(db, user, body)
     return desk.respond(db, user, body)

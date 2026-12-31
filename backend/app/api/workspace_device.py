@@ -1,4 +1,4 @@
-"""Short-lived product capabilities. The helper never receives a login token or browser cookie."""
+"""Short-lived product and personal project capabilities. The helper never receives a login token or browser cookie."""
 import hashlib
 import hmac
 import io
@@ -17,7 +17,10 @@ from ..db import get_db
 from ..models import User
 from ..services.auth import current_user
 from ..services.knowledge_acl import protect_session
-from ..services.product_workspace import authorize
+from ..services.delivery import Project
+from ..services.product_workspace import analyze_excerpts, authorize
+from .home_context import HomeFolder, NOT_FOUND
+from .product_workspace import Analysis
 
 router = APIRouter(prefix="/api/workspace-device", tags=["产品工作空间"])
 AUDIENCE = "kasi-workspace-device-v1"
@@ -36,6 +39,11 @@ class RequestTicket(Challenge):
     library_id: int = Field(ge=0, lt=2**31)
 
 
+class PersonalTicket(Challenge):
+    folder_id: int = Field(gt=0, lt=2**31)
+    library_id: int = Field(gt=0, lt=2**31)
+
+
 class VerifyTicket(Challenge):
     ticket: str = Field(min_length=1, max_length=2048)
 
@@ -44,6 +52,46 @@ def _scope(user, project, library):
     return hashlib.sha256(json.dumps(
         [user.id, user.username, str(user.created_at), project["id"], project["product"], library]
     ).encode()).hexdigest()
+
+
+def _personal(db, user, fid, library):
+    # A team link can narrow access but cannot make a personal folder visible to others.
+    folder = db.query(HomeFolder).filter_by(id=fid, owner_id=user.id, library_id=library).first()
+    if not folder:
+        raise HTTPException(404, NOT_FOUND)
+    if folder.project_id:
+        record = db.get(Project, folder.project_id)
+        project = record.data() if record else {}
+        roles = project.get("roles", {}).get(str(user.id), [])
+        if (not project or project.get("library_id") not in (None, 0, library)
+                or (user.role != "admin" and not roles)):
+            raise HTTPException(404, NOT_FOUND)
+        if "公共账号" in roles or project.get("shared") == user.id:
+            raise HTTPException(403, "请使用个人账号连接本地资料")
+    # HomeFolder IDs are never reused. A rename keeps the grant, unlike deletion.
+    scope = hashlib.sha256(json.dumps([
+        "home-folder-v1", user.id, user.username, str(user.created_at), library, fid, folder.project_id
+    ]).encode()).hexdigest()
+    return scope, folder.name
+
+
+@router.post("/home-ticket")
+def home_ticket(body: PersonalTicket, response: Response, db: Session = Depends(get_db),
+                user: User = Depends(current_user)):
+    scope, _ = _personal(db, user, body.folder_id, body.library_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"ticket": jwt.encode(dict(uid=user.id, kind="home", pid=body.folder_id, lib=body.library_id,
+                                      scope=scope, nonce=body.nonce, exp=int(time.time())+30, aud=AUDIENCE),
+                                 KEY, algorithm="HS256")}
+
+
+@router.post("/home/{folder_id:int}/ask")
+def home_ask(folder_id: int, body: Analysis, response: Response, db: Session = Depends(get_db),
+             user: User = Depends(current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    _personal(db, user, folder_id, body.library_id)
+    return analyze_excerpts(user, "个人项目", [], body.confirmed, body.allow_cloud,
+                            body.question, [row.model_dump() for row in body.excerpts])
 
 
 @router.post("/ticket")
@@ -68,11 +116,14 @@ def verify(body: VerifyTicket, response: Response, db: Session = Depends(get_db)
     if not user or not hmac.compare_digest(body.nonce, claims["nonce"]):
         raise HTTPException(403, "本机授权无效")
     protect_session(db, user)
-    project, library = authorize(db, user, claims["pid"], claims["lib"])
-    scope = _scope(user, project, library)
+    if claims.get("kind") == "home":
+        scope, name = _personal(db, user, claims["pid"], claims["lib"])
+    else:
+        project, library = authorize(db, user, claims["pid"], claims["lib"])
+        scope, name = _scope(user, project, library), project["product"]
     if not hmac.compare_digest(scope, claims["scope"]):
         raise HTTPException(403, "产品或账号已变更")
-    return dict(scope=scope, username=user.username, name=project["product"])
+    return dict(scope=scope, username=user.username, name=name)
 
 
 @router.get("/kasi-workspace.pyz")

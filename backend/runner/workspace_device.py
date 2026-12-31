@@ -31,20 +31,32 @@ def site(value):
     return value.lower()
 
 
-def pick_folder(title):
+def _pick(title, files):
     # Tk must run on its main thread, including on macOS. Use a short-lived
     # child rather than giving HTTP handlers any way of taking filesystem paths.
-    code = """import sys, tkinter as tk
+    code = """import json, sys, tkinter as tk
 from tkinter import filedialog
 root=tk.Tk()
 root.withdraw()
-print(filedialog.askdirectory(title=sys.argv[1], mustexist=True) or "")
+chosen = (filedialog.askopenfilenames(title=sys.argv[1]) if sys.argv[2] == "files"
+          else filedialog.askdirectory(title=sys.argv[1], mustexist=True))
+print(json.dumps(chosen))
 """
     try:
-        return subprocess.run([sys.executable, "-I", "-X", "utf8", "-c", code, title],
-                              check=True, timeout=180, capture_output=True).stdout.decode().rstrip("\r\n")
-    except (OSError, subprocess.SubprocessError):
-        raise ValueError("无法打开目录选择器，请检查 Python 的 tkinter 组件或重试") from None
+        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-c", code, title,
+                                 "files" if files else "folder"],
+                                check=True, timeout=180, capture_output=True)
+        return json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise ValueError("无法打开本机选择器，请检查 Python 的 tkinter 组件或重试") from None
+
+
+def pick_folder(title):
+    return _pick(title, False)
+
+
+def pick_files(title):
+    return _pick(title, True)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -53,10 +65,11 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class Device:
-    def __init__(self, origin, storage, picker=pick_folder):
+    def __init__(self, origin, storage, picker=pick_folder, file_picker=pick_files):
         self.origin = site(origin)
         self.storage = storage
         self.picker = picker
+        self.file_picker = file_picker
         self.nonces = {}
         self.choices = {}
         self.lock = threading.Lock()
@@ -83,6 +96,39 @@ class Device:
         except HTTPError as exc:
             raise PermissionError from exc
 
+    def _choose(self, action, who, scope):
+        # Register before opening the native dialog. Clear can invalidate an
+        # in-flight selection without blocking any other account or project.
+        key = scope, secrets.token_hex(24)
+        with self.lock:
+            now = time.monotonic()
+            self.choices = {k:v for k,v in self.choices.items() if v[0] > now}
+            self.choices[key] = (now + 185, None, None, None)
+        try:
+            title = f'仅供 {who["username"]} · {who["name"]} 只读检索，选择授权'
+            if action == "choose_files":
+                chosen = self.file_picker(title+"文件（可多选）")
+            else:
+                folder = self.picker(title+"文件夹")
+                chosen = [folder] if folder else []
+            if not chosen:
+                return {"choice": ""}
+            try:
+                identities = [(info.st_dev, info.st_ino) for info in (Path(p).lstat() for p in chosen)]
+            except OSError:
+                raise ValueError("选择的资料已变化，请重新选择") from None
+            # No absolute path leaves this process. The page must still be signed
+            # in as the same user and present a new ticket after the picker closes.
+            with self.lock:
+                if key not in self.choices:
+                    raise PermissionError
+                self.choices[key] = (time.monotonic()+45, action, chosen, identities)
+            return {"choice": key[1]}
+        finally:
+            with self.lock:
+                if key in self.choices and self.choices[key][1] is None:
+                    del self.choices[key]
+
     def execute(self, data):
         payload = dict(data)
         batch = payload.pop("items", None)
@@ -98,7 +144,8 @@ class Device:
         with self.lock:
             if not ticket or self.nonces.pop(nonce, 0) <= time.monotonic():
                 raise PermissionError
-        fields = {"scan": set(), "choose": set(), "add":{"choice"}, "remove":{"root_id"}, "forget":set(),
+        fields = {"scan": set(), "choose": set(), "choose_files": set(), "recall":{"query"},
+                  "add":{"choice"}, "remove":{"root_id"}, "forget":set(), "clear": set(),
                   "validate":set(), "pin":{"root_id","path","version"}, "unpin":{"root_id","path"},
                   "ack":{"fingerprint"}, "search":{"query"}, "read":{"root_id","path","version"}}
         if fields.get(action) != set(payload) or (action in ("read","ack") and not all(payload.values())):
@@ -107,30 +154,21 @@ class Device:
             user = self.verify(ticket, nonce)
             return user, hashlib.sha256((self.origin+"|"+user["scope"]).encode()).hexdigest()
 
-        if action == "choose":
-            who, scope = identity()
-            chosen = self.picker(f'仅供 {who["username"]} · {who["name"]} 只读检索，选择授权文件夹')
-            if not chosen:
-                return {"choice":""}
-            # No absolute path leaves this process. The page must still be signed
-            # in as the same user and present a new ticket after the picker closes.
-            with self.lock:
-                now = time.monotonic()
-                self.choices = {k:v for k,v in self.choices.items() if v[0]>now}
-                choice = secrets.token_hex(24)
-                info = Path(chosen).lstat()
-                self.choices[(scope, choice)] = (now+45, chosen, (info.st_dev,info.st_ino))
-            return {"choice":choice}
+        if action in ("choose", "choose_files"):
+            return self._choose(action, *identity())
         with self.requests:
             # A slow scan may have held the lock past ticket expiry.
             _, scope = identity()
             index = Index(self.storage, scope)
             if action == "add":
                 with self.lock:
-                    expires, chosen, expected = self.choices.pop((scope,payload["choice"]), (0,None,None))
-                if expires <= time.monotonic():
+                    grant = self.choices.pop((scope, payload["choice"]), None)
+                if not grant or not grant[1] or grant[0] <= time.monotonic():
                     raise PermissionError
-                return index.add(chosen, expected_identity=expected)
+                _, selection, chosen, expected = grant
+                if selection == "choose_files":
+                    return index.add_files(chosen, expected)
+                return index.add(chosen[0], expected_identity=expected[0])
             if action == "validate":
                 if not batch:
                     raise ValueError("请重新选择来源")
@@ -139,10 +177,16 @@ class Device:
                 return index.pin(**payload)
             if action == "unpin":
                 return index.unpin(**payload)
+            if action == "recall":
+                return index.recall(payload["query"])
             if action == "search":
                 return {**index.search(payload["query"]), "status":index.status()}
             if action == "read":
                 return index.read(**payload)
+            if action == "clear":
+                with self.lock:
+                    self.choices = {k:v for k,v in self.choices.items() if k[0] != scope}
+                return index.clear()
             if action == "remove":
                 return index.remove(payload["root_id"])
             if action == "ack":
@@ -193,7 +237,10 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body,dict):
                 return self.reply(400,{})
             device = self.server.device
-            result = device.challenge() if self.path == "/challenge" else device.execute(body)
+            if self.path == "/challenge":
+                result = {**device.challenge(), "capabilities": ["choose_files", "recall", "clear"]}
+            else:
+                result = device.execute(body)
         except PermissionError:
             return self.reply(403,{"detail":"授权已失效，请重新检查连接"})
         except ValueError as exc:

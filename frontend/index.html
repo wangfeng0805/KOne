@@ -128,6 +128,7 @@
       </div>
       <section v-if="aiHome.task || aiHome.folderId" class="hc-current" aria-label="当前任务">
         <div><strong>{{[contextFolder?.name, aiHome.task?.title || '新任务'].filter(Boolean).join(' / ')}}</strong>
+          <button v-if="contextFolder" type="button" :disabled="desk.busy" @click="homeContext.editFolder(contextFolder)">本地资料 · {{personal.enabled(aiHome.folderId)?'自动检索':'管理'}}</button>
           <button type="button" :disabled="desk.busy || homeDesk?.locked" @click="leaveContext">退出当前任务</button>
         </div>
         <p v-if="aiHome.task?.progress">进度 · {{aiHome.task.progress}}</p>
@@ -2084,6 +2085,9 @@
 <script src="/static/home-actions.js"></script>
 <link rel="stylesheet" href="/static/product-workspace.css">
 <script src="/static/product-links.js"></script>
+<script src="/static/workspace-device.js"></script>
+<link rel="stylesheet" href="/static/home-local.css">
+<script src="/static/home-local.js"></script>
 <script src="/static/product-workspace.js"></script>
 <script src="/static/home-desk.js"></script>
 <script src="/static/home-context.js"></script>

@@ -2749,7 +2749,7 @@ const workbenchApp = createApp({
       aiHome.task={title,progress,method,next_step,draft:detail.kind==='chat' && !!detail.draft,restored:aiHome.task?.restored};
     }
     function removeContext(key){
-      if(key===aiHome.threadKey)newContext();
+      if(key===aiHome.threadKey)newContext(aiHome.folderId);
     }
     function resumeContext(detail){
       if(detail.kind==='job')return openReportTask(detail.key.slice(4),detail.worker||'');
@@ -3890,7 +3890,9 @@ const workbenchApp = createApp({
       }
     });
     Vue.provide('productWorkspace',pw);
-    const desk=window.WorkspaceAssistant.useAssistant({
+    const personal=window.HomeLocal.create({user,libraryId,api,token,home:aiHome,page:deskPage});
+    Vue.provide('homeLocal',personal);
+    const desk=window.WorkspaceAssistant.useAssistant({personal,
       user,page:deskPage,home:aiHome,api,libraryId,parse:parseTestSource,
       handoff:handoffHome,openView:openAssistantView,goHome
     });
@@ -4009,7 +4011,7 @@ const workbenchApp = createApp({
 
     return {
       demo: window.KOneDemo,
-      contextBinding,homeContext,contextFolder,newContext,resumeContext,leaveContext,contextTool,updateContext,removeContext,
+      personal,contextBinding,homeContext,contextFolder,newContext,resumeContext,leaveContext,contextTool,updateContext,removeContext,
       inboxOpened,openInbox,executionTarget,executionVisit,governanceVisit,supportTicket,
       pw, simple, planScope, caseScope, knowledgeDirectory, showCases, viewDirectory, onArchiveScopeChange, widenKnowledge, desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
       employees, employeeId, employee, employeeLocked, liveTasks, openAssistant, switchEmployee, addEmployee, renameEmployee, deleteEmployee,

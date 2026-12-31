@@ -1,5 +1,6 @@
 """No real user folders, login tokens forwarded to localhost or external AI calls."""
 import io
+import json
 import zipfile
 
 import pytest
@@ -104,7 +105,9 @@ def test_packaged_runner_and_loopback_restrictions(client,tmp_path):
                     conn.request("POST","/challenge",b'{}',headers={
                         "Origin":origin,"Content-Type":"application/json",**headers})
                     response=conn.getresponse()
-                    response.read()
+                    reply = json.loads(response.read())
+                    if response.status == 200:
+                        assert {"choose_files", "recall", "clear"} <= set(reply["capabilities"])
                     return response.status,response.getheader("Access-Control-Allow-Origin")
                 finally:
                     conn.close()
@@ -135,3 +138,114 @@ def test_folder_swapped_before_confirm_and_lock_before_verify(tmp_path):
         call("add",**grant)
     assert call("scan")["count"]==0
     assert checks==[False,True,True]
+
+
+def test_file_picker_batch_is_scoped_single_use_and_atomic(tmp_path):
+    docs = [tmp_path / "次卡规则.md", tmp_path / "次卡流程.md"]
+    for doc in docs:
+        doc.write_text("核销次数")
+    (tmp_path / "其他.md").write_text("私人文档")
+    device = Device("https://workspace.example", tmp_path / "storage", file_picker=lambda _: docs)
+    device.verify = lambda ticket, _: dict(scope=ticket, username="qa", name="会员卡相关")
+
+    def call(action, scope="home/qa/1", **kw):
+        return device.execute(dict(action=action, ticket=scope, **device.challenge(), **kw))
+
+    with pytest.raises(ValueError):
+        call("choose_files", path=str(tmp_path))
+    grant = call("choose_files")
+    assert set(grant) == {"choice"} and str(tmp_path) not in grant["choice"]
+    with pytest.raises(PermissionError):
+        call("add", "home/qa/2", **grant)
+    docs[1].rename(tmp_path / "原文.md")
+    docs[1].write_text("变更后的核销次数")
+    with pytest.raises(ValueError):
+        call("add", **grant)
+    assert not call("scan")["roots"]
+    grant = call("choose_files")
+    status = call("add", **grant)
+    assert status["count"] == 2 and all(r["kind"] == "file" for r in status["roots"])
+    with pytest.raises(PermissionError):
+        call("add", **grant)
+    assert not call("search", query="私人")["results"]
+    assert len(call("search", query="核销次数")["results"]) == 2
+    assert not call("scan", "home/other/1")["roots"]
+    device.file_picker = lambda _: ()
+    assert call("choose_files") == {"choice": ""}
+
+
+def test_recall_does_not_expose_unrelated_text_or_history(tmp_path):
+    root = tmp_path / "会员卡相关"
+    root.mkdir()
+    (root / "规则.md").write_text("转赠次卡后不可再次转赠")
+    other = root / "无关.md"
+    other.write_text("旧版本个人业务资料")
+    device = Device("https://workspace.example", tmp_path / "index", picker=lambda _: root)
+    device.verify = lambda *args: dict(scope="qa", username="qa", name="会员卡相关")
+
+    def call(action, **kw):
+        return device.execute(dict(action=action, ticket="qa", **device.challenge(), **kw))
+
+    call("add", **call("choose"))
+    call("search", query="前一个问题")
+    other.write_text("新版本个人业务资料")
+    result = call("recall", query="次卡转赠")
+    assert result["status"]["count"] == 2 and len(result["results"]) == 1
+    assert "个人业务资料" not in str(result) and "前一个问题" not in str(result)
+    assert call("scan")["history"] == ["前一个问题"]
+
+
+def test_clear_forgets_only_current_scope_including_pending_selections(tmp_path):
+    docs = tmp_path / "会员卡资料"
+    docs.mkdir()
+    selected = tmp_path / "规则.md"
+    selected.write_text("流程说明")
+    example = docs / "次卡.md"
+    example.write_text("初版核销规则")
+    device = Device("https://workspace.example", tmp_path / "store",
+                    picker=lambda _: docs, file_picker=lambda _: [selected])
+    device.verify = lambda ticket, _: dict(scope=ticket, username="qa", name="会员卡相关")
+
+    def call(action, scope="mine", **kw):
+        return device.execute(dict(action=action, ticket=scope, **device.challenge(), **kw))
+
+    call("add", "other", **call("choose", "other"))
+    call("add", **call("choose"))
+    call("add", **call("choose_files"))
+    item, = call("search", query="核销")["results"]
+    call("pin", **{k: item[k] for k in ("root_id", "path", "version")})
+    example.write_text("新版核销规则")
+    assert call("scan")["changes"]
+    pending = call("choose_files")
+    other_pending = call("choose_files", "other")
+    with pytest.raises(ValueError):
+        call("clear", scope_id="other")
+    state = call("clear")
+    for key in ("roots", "changes", "pins", "history", "related"):
+        assert state[key] == []
+    assert not state["count"] and not call("scan")["roots"]
+    assert call("clear")["count"] == 0
+    with pytest.raises(PermissionError):
+        call("add", **pending)
+    assert call("add", "other", **other_pending)["count"] == 2
+    assert example.read_text() == "新版核销规则"
+    assert selected.read_text() == "流程说明"
+
+
+def test_clear_invalidates_file_prompt_still_open(tmp_path):
+    doc = tmp_path / "说明.md"
+    doc.write_text("次卡")
+    device = Device("https://workspace.example", tmp_path / "storage")
+    device.verify = lambda *args: dict(scope="mine", username="qa", name="会员卡相关")
+
+    def call(action):
+        return device.execute(dict(action=action, ticket="qa", **device.challenge()))
+
+    def select(_):
+        call("clear")
+        return [doc]
+
+    device.file_picker = select
+    with pytest.raises(PermissionError):
+        call("choose_files")
+    assert not device.choices and not call("scan")["roots"]

@@ -612,7 +612,7 @@ def respond(db, user, body):
         )
     project_id = folder.project_id if folder else 0
     data = workspace_assistant.respond(db, user, body, project_id=project_id, project_ids=w.projects.keys())
-    if data.get("mode") != "data":
+    if data.get("mode") not in ("data", "local"):
         return data
     scope = type(body.context).model_validate(data.get("context", {})).model_dump(exclude_defaults=True)
     projects = {i.get("project_id") for i in data.get("items", [])}
@@ -621,12 +621,13 @@ def respond(db, user, body):
     if not projects.issubset(w.projects) or (project_id and projects - {project_id}):
         raise HTTPException(409, "查询范围与当前项目或用例库不符，请切换项目后新建任务")
     row.project_ids = sorted(set(row.project_ids) | projects | ({project_id} if project_id else set()))
-    row.intents = sorted(set(row.intents) | {data["intent"]})
+    if data.get("intent"):
+        row.intents = sorted(set(row.intents) | {data["intent"]})
     # Store a snapshot for humans. Follow-up answers always run through current business permissions.
     lines = [data["answer"]]
     # PRD and panorama cards can have finer access rules than the user's role.
     # Re-fetch those from the live source instead of retaining their private metadata.
-    if data["intent"] in workspace_assistant.DELIVERY:
+    if data.get("intent") in workspace_assistant.DELIVERY:
         for item in data.get("items", []):
             lines.append(" · ".join(str(item[k]) for k in ("title", "detail") if item.get(k)))
     row.turns = row.turns + [

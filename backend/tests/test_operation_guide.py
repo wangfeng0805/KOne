@@ -101,6 +101,10 @@ def test_manual(client):
     assert "rd_track_plan" in guide.BY_ID["rd_qa"]["related"]
     assert "跟踪计划" in md.text and "正式绑定" in md.text
     assert "rd_testing" in guide.BY_ID["rd_qa"]["related"]
+    for source in ("work_sidebar", "navigation", "home_files", "simple_workspace", "product_workspace"):
+        assert "home_local" in guide.BY_ID[source]["related"]
+        assert source in guide.BY_ID["home_local"]["related"]
+    assert "不授予目录权限" not in md.text
     assert "product_workspace" in guide.BY_ID["simple_workspace"]["related"]
     assert "product_workspace" in guide.BY_ID["home_files"]["related"]
     assert "product_workspace" in guide.BY_ID["rd_product"]["related"]
@@ -140,6 +144,10 @@ def test_manual(client):
 def test_navigation_paths_in_manual(client):
     manual = client.get("/api/guide/manual.md").text
     for key, paths in {
+        "work_sidebar": ("右键", "置顶", "取消置顶", "重命名", "删除", "编辑项目", "本地资料"),
+        "home_local": ("我的项目", "会员卡相关", "不关联", "创建并添加资料", "编辑项目", "如何连接本地助手", "下载本地助手",
+                       "检查连接", "添加文件", "添加文件夹", "自动检索", "查看原文", "确认移除",
+                       "确认发送给 AI", "本次允许云端模型", "原文件"),
         "product_workspace": ("研发管理 → 我的产品", "工作空间", "下载本地助手", "检查连接", "添加文件夹",
                               "解除授权", "上次查询", "查看变化", "已查阅", "确认发送", "允许本次发送到云端模型",
                               "AI Native 首页", "选择产品", "记住来源", "常用资料", "取消记忆"),
@@ -202,6 +210,21 @@ def test_chapter_questions(client):
         ("navigation", "个人设置里有哪些功能？", "我的意见"),
         ("navigation", "首页有哪些快捷操作？", "产品知识问答"),
         ("work_sidebar", "怎么收起首页左侧栏？", "展开"),
+        ("work_sidebar", "首页对话怎么右键置顶或重命名？", "取消置顶"),
+        ("work_sidebar", "右键删除对话会删掉测试任务吗？", "测试任务"),
+        ("home_local", "不关联研发项目也能添加本地文件吗？", "创建并添加资料"),
+        ("home_local", "我的项目怎么添加多个文件和文件夹？", "多选"),
+        ("home_local", "换个对话还会自动检索本地资料吗？", "查看原文"),
+        ("home_local", "个人项目会把本地资料自动发给模型吗？", "本次允许云端模型"),
+        ("home_local", "另一个项目能查到我的文件吗？", "资料库"),
+        ("home_local", "取消编辑项目会撤销文件授权吗？", "立即生效"),
+        ("home_local", "只想在本机搜索，不记录提问怎么办？", "在本机查"),
+        ("home_local", "只想在本机搜索，不记录提问怎么办？", "不写入"),
+        ("home_local", "怎么解除整个个人项目的本机授权？", "全部移除"),
+        ("home_local", "移除本地资料会删除原文件吗？", "确认移除"),
+        ("home_local", "单独授权的文件更新后为什么搜不到了？", "重新添加"),
+        ("product_workspace", "我的项目和产品工作空间共用授权吗？", "单独授权"),
+        ("home_files", "每次都要重新上传本机文档吗？", "我的项目"),
         ("work_sidebar", "怎么把任务放进我的项目？", "研发项目"),
         ("work_sidebar", "新任务会自动归到哪个项目？", "任务草稿"),
         ("work_sidebar", "复用方法会自动发给大模型吗？", "不会自动"),
@@ -831,6 +854,14 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("逾期任务怎么自动催办？", "collaboration"),
         ("研发管理里怎么新建产品？", "rd_product"),
         ("我的产品在哪里？", "rd_product"),
+        ("首页我的项目里怎么添加本地文件夹？", "home_local"),
+        ("我的项目里面没看到可以添加本地文件或者文件目录？", "home_local"),
+        ("我的项目如何开启自动检索？", "home_local"),
+        ("个人项目能添加本机目录吗？", "home_local"),
+        ("我的项目如何绑定多个本地文件？", "home_local"),
+        ("个人项目怎么自动检索本地资料？", "home_local"),
+        ("首页对话如何右键重命名？", "work_sidebar"),
+        ("工作侧栏里如何置顶对话？", "work_sidebar"),
         ("如何在我的产品里添加本地文件夹？", "product_workspace"),
         ("怎么在产品工作空间搜索本地文件？", "product_workspace"),
         ("如何解除本地目录授权？", "product_workspace"),
@@ -1588,6 +1619,9 @@ def test_workflow_help(question, key, label):
 
 
 def test_no_confident_answer_for_unknown_or_task_specific_questions():
+    assert guide.direct_match("我的项目里有多少本地文件？") is None
+    assert guide.direct_match("帮我删除会员卡项目里的对话 #123") is None
+    assert guide.direct_match("帮我从本地资料中查次卡转赠规则") is None
     assert guide.direct_match("帮我继续原任务 #4482 并提交测试结果") is None
     assert guide.direct_match("把上下文保留策略改成 360 天") is None
     for q in ("帮我把张三设成平台管理员", "替我新建用户并分配角色", "我的意见 #122 处理完了吗？",
@@ -1640,6 +1674,7 @@ def test_screenshot_context_with_expanded_handbook(client, monkeypatch):
 
     for key in ("story_desk", "story_impact", "story_checks", "risk_followup", "prd_precheck", "rd_review", "prd_editor",
                 "business_rules", "group_decisions", "rd_cockpit", "ai_efficiency",
+                "home_local", "work_sidebar", "product_workspace",
                 "navigation", "simple_workspace", "admin", "roles", "ai_usage", "feedback"):
         response = client.post("/api/guide/ask", data={"article_id": key, "question": question},
                                files=screenshot(), headers={"X-AI-Mode": "hybrid"})

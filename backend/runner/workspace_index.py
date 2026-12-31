@@ -23,6 +23,7 @@ MAX_CHARS = 120_000
 MAX_FILES = 2_000
 MAX_ROOT_CHARS = 12_000_000
 MAX_ROOTS = 8
+MAX_FILE_ROOTS = 32
 MAX_ENTRIES = 20_000
 MAX_PINS = 5
 TYPES = set("""
@@ -40,6 +41,14 @@ SENSITIVE_CONTENT = re.compile(
 WORD = re.compile(r"[\u3400-\u9fff]+|[a-z0-9_]+", re.I)
 STOP = set("帮我 查找 查询 一下 哪些 能否 这个 这次 如何 需要 相关 分析 根据 文件 文档 什么 关于 查看 请问 是否 知道 现在".split())
 GENERIC = TYPES | set("管理 产品 业务 需求 资料 说明 功能 设计 系统 版本 测试 用例 技术 开发 变更 更新 prd test".split())
+# In automatic lookup a generic word alone must not surface arbitrary documents.
+RECALL_STOP = STOP | GENERIC | set("""
+规则 方案 具体 这份 这条 里面 看看 可以 怎么 本地 本机 项目 内容 对话 根据 告诉 我们 进行
+还有 还能 介绍 解释 总结 继续 刚才 上次 上面 上述 上一 上文 回答 问题 生成 编写 能够 能不能
+这些 那些 一份 给我 列出 所有 我的 结合 基于 之前 之后 多少 提供 进一步 我想 的 吗 呢 请
+the and for how what this that are does can you tell me please about
+""".split())
+RECALL_FILLER = re.compile("|".join(sorted((w for w in RECALL_STOP if not w.isascii()), key=len, reverse=True)))
 POSIX_FD = os.scandir in os.supports_fd and os.open in os.supports_dir_fd
 
 
@@ -151,6 +160,17 @@ def _directory(path, parent_fd, expected):
         yield None
 
 
+@contextlib.contextmanager
+def _entries(source, parent_fd, expected, single_file):
+    if single_file:
+        # Never list a selected file's parent. Path and DirEntry both expose
+        # .name and .stat(follow_symlinks=False) in the shared scanner below.
+        yield None, (source,)
+        return
+    with _directory(source, parent_fd, expected) as fd, os.scandir(source if fd is None else fd) as entries:
+        yield fd, entries
+
+
 def _load(path, fd, stamp):
     if fd is None and path.resolve(strict=True) != path:
         raise PermissionError("跳过链接")
@@ -179,7 +199,7 @@ def _diff(old, new):
     return before[offset:offset+200], after[offset:offset+200]
 
 
-def _hit(row, question, terms):
+def _hit(row, question, terms, *, recall=False):
     title, text = row["path"].casefold(), row["text"].casefold()
     exact = question in title or question in text
     matched = [term for term in terms if term in title or term in text]
@@ -188,7 +208,12 @@ def _hit(row, question, terms):
     score = 20 * int(exact) + sum(3 if term in title else 1 for term in matched)
     at = text.find(question)
     if at < 0:
-        at = next((text.find(word) for word in sorted(matched, key=len, reverse=True) if word in text), 0)
+        positions = [text.find(word) for word in sorted(matched, key=len, reverse=True) if word in text]
+        at = positions[0] if positions else 0
+        if recall and positions:
+            # Prefer a passage with several distinct question terms over an
+            # isolated mention in the preface or table of contents.
+            at = max(positions, key=lambda p: sum(p - 80 <= other < p + 300 for other in positions))
     line = text.count("\n", 0, at) + 1
     start = text.rfind("\n", 0, at) + 1
     label = re.match("〔([^〕]+)〕", row["text"][start:start+100])
@@ -238,6 +263,11 @@ class Index:
                                (*row[:3], " ".join(_keywords(row[1], row[3]))))
                 db.execute("PRAGMA user_version = 1")
 
+            if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+                if not any(row[1] == "kind" for row in db.execute("PRAGMA table_info(roots)")):
+                    db.execute("ALTER TABLE roots ADD COLUMN kind TEXT NOT NULL DEFAULT 'folder'")
+                db.execute("PRAGMA user_version = 2")
+
     @contextlib.contextmanager
     def _db(self):
         with contextlib.closing(sqlite3.connect(self.db_path)) as db, db:
@@ -247,41 +277,80 @@ class Index:
             yield db
 
     def add(self, absolute_path, expected_identity=None):
-        folder = Path(absolute_path)
-        if not folder.is_absolute() or folder.is_symlink() or not folder.is_dir():
-            raise ValueError("请选择本机可读文件夹")
-        folder = folder.resolve(strict=True)
-        info = folder.lstat()
-        if expected_identity is not None and (info.st_dev, info.st_ino) != expected_identity:
-            raise ValueError("选择的文件夹已变化，请重新选择")
-        if (folder == Path.home() or folder.parent == folder or folder.is_relative_to(self.storage)
-                or any(part.startswith(".") or part.casefold() in SKIP_DIRS for part in folder.parts)):
-            raise ValueError("请选择具体的产品资料目录")
+        return self._add("folder", [absolute_path], [expected_identity])
+
+    def add_files(self, paths, expected_identities=None):
+        if expected_identities is None:
+            expected_identities = [None] * len(paths)
+        return self._add("file", paths, expected_identities)
+
+    def _add(self, kind, paths, identities):
+        if not paths or len(paths) != len(identities):
+            raise ValueError("请重新选择资料")
+        # Register all or none of a native selection and rescan just once.
         with self._db() as db:
-            roots = db.execute("SELECT * FROM roots").fetchall()
-            for root in roots:
-                previous = Path(root["directory"])
-                if previous == folder and root["identity"] == _identity(info):
-                    return self.status()
-                if folder.is_relative_to(previous) or previous.is_relative_to(folder):
-                    raise ValueError("目录已包含在现有授权中，请先移除原授权")
-            if len(roots) >= MAX_ROOTS:
-                raise ValueError(f"最多关联 {MAX_ROOTS} 个文件夹")
-            rid = secrets.token_hex(16)
-            names = {root["name"].casefold() for root in roots}
-            name, suffix = folder.name, 2
-            while name.casefold() in names:
-                name = f"{folder.name} ({suffix})"
-                suffix += 1
-            db.execute("INSERT INTO roots(id,directory,name,identity) VALUES(?,?,?,?)",
-                       (rid, str(folder), name, _identity(info)))
-            self._refresh(db, initial=rid)
+            new = set()
+            for chosen, expected in zip(paths, identities):
+                try:
+                    rid = self._grant(db, kind, Path(chosen), expected)
+                except OSError:
+                    raise ValueError("选择的资料已变化，请重新选择") from None
+                if rid:
+                    new.add(rid)
+            self._refresh(db, initial=new)
+        return self.status()
+
+    def _grant(self, db, kind, chosen, expected):
+        if not chosen.is_absolute() or _linked(chosen.lstat()):
+            raise ValueError("请选择本机可读的原始文件或文件夹")
+        source = chosen.resolve(strict=True)
+        info = source.lstat()
+        if _linked(info) or (expected is not None and (info.st_dev, info.st_ino) != expected):
+            raise ValueError("选择的资料已变化，请重新选择")
+        if (source == Path.home() or source.parent == source or source.is_relative_to(self.storage)
+                or SECRETS.search(source.name)
+                or any(part.startswith((".", "~$")) or part.casefold() in SKIP_DIRS
+                       or SECRETS.fullmatch(part) for part in source.parts)):
+            raise ValueError("请选择具体的非敏感资料")
+        if kind == "file":
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or source.suffix.lower()[1:] not in TYPES or info.st_size > MAX_BYTES):
+                raise ValueError("请仅选择受支持且不超过 8 MB 的普通文件")
+        elif not stat.S_ISDIR(info.st_mode):
+            raise ValueError("请选择本机可读文件夹")
+        roots = db.execute("SELECT * FROM roots").fetchall()
+        for root in roots:
+            previous = Path(root["directory"])
+            if previous == source and root["identity"] == _identity(info) and root["kind"] == kind:
+                return None
+            if source.is_relative_to(previous) or previous.is_relative_to(source):
+                raise ValueError("所选资料与现有授权相互包含或已被替换，请先移除原授权")
+        limit = MAX_FILE_ROOTS if kind == "file" else MAX_ROOTS
+        if sum(root["kind"] == kind for root in roots) >= limit:
+            raise ValueError(f"最多关联 {MAX_ROOTS} 个文件夹和 {MAX_FILE_ROOTS} 个单独文件")
+        rid = secrets.token_hex(16)
+        names = {root["name"].casefold() for root in roots}
+        name, suffix = source.name, 2
+        while name.casefold() in names:
+            name = f"{source.name} ({suffix})"
+            suffix += 1
+        db.execute("INSERT INTO roots(id,directory,name,identity,kind) VALUES(?,?,?,?,?)",
+                   (rid, str(source), name, _identity(info), kind))
+        return rid
+
+    def clear(self):
+        # Each scope owns its own database. Foreign keys cascade to the local
+        # index, highlights, changes and pins without ever opening source files.
+        with self._db() as db:
+            db.execute("DELETE FROM roots")
+            db.execute("DELETE FROM history")
+            db.execute("UPDATE prefs SET updated_at='', parsed=0")
         return self.status()
 
     def remove(self, root_id):
         with self._db() as db:
             if not db.execute("DELETE FROM roots WHERE id=?", (root_id,)).rowcount:
-                raise ValueError("未授权的文件夹")
+                raise ValueError("未授权的资料")
             db.execute("DELETE FROM history")
         return self.status()
 
@@ -318,25 +387,27 @@ class Index:
             result.append(dict(row, reason=reason))
         return result
 
-    def status(self):
+    def status(self, *, brief=False):
         with self._db() as db:
             roots = [dict(row) for row in db.execute("""
-                SELECT id, name, offline, skipped, count(path) AS count FROM roots
+                SELECT id, name, kind, offline, skipped, count(path) AS count FROM roots
                 LEFT JOIN files ON id=root_id GROUP BY id ORDER BY roots.rowid""")]
             for root in roots:
                 root["offline"] = bool(root["offline"])
+            state = {**dict(db.execute("SELECT updated_at,parsed FROM prefs").fetchone()),
+                     "roots": roots, "count": sum(root["count"] for root in roots),
+                     "skipped": sum(root["skipped"] for root in roots)}
+            if brief:
+                return state
             changes, key = self._pending(db)
             history = [row[0] for row in db.execute("SELECT query FROM history ORDER BY rowid DESC")]
             pins = [dict(row) for row in db.execute("""
                 SELECT name AS root, root_id, path, version FROM pins JOIN files USING(root_id,path)
                 JOIN roots ON root_id=id ORDER BY pins.rowid DESC""")]
-            return {**dict(db.execute("SELECT updated_at,parsed FROM prefs").fetchone()),
-                    "history": history, "last_query": history[0] if history else "",
+            return {**state, "history": history, "last_query": history[0] if history else "",
                     "pins": pins, "related": self._related(db, changes),
-                    "roots": roots, "changes": changes, "changes_key": key,
-                    "change_count": db.execute("SELECT count(*) FROM changes").fetchone()[0],
-                    "count": sum(root["count"] for root in roots),
-                    "skipped": sum(root["skipped"] for root in roots)}
+                    "changes": changes, "changes_key": key,
+                    "change_count": db.execute("SELECT count(*) FROM changes").fetchone()[0]}
 
     def forget(self):
         with self._db() as db:
@@ -361,7 +432,7 @@ class Index:
     def _refresh(self, db, initial=None):
         parsed = 0
         for root in db.execute("SELECT * FROM roots").fetchall():
-            parsed += self._scan_root(db, root, root["id"] == initial)
+            parsed += self._scan_root(db, root, bool(initial and root["id"] in initial))
         db.execute("UPDATE prefs SET updated_at=?, parsed=?",
                    (datetime.now(timezone.utc).isoformat(timespec="seconds"), parsed))
 
@@ -378,9 +449,11 @@ class Index:
         rejected = dict(db.execute("SELECT path,stamp FROM rejected WHERE root_id=?", (rid,)))
         skipped = parsed = seen = count = size = 0
 
+        single_file = root["kind"] == "file"
+
         def visit(folder, parent_fd, expected, depth):
             nonlocal skipped, parsed, seen, count, size
-            with _directory(folder, parent_fd, expected) as fd, os.scandir(folder if fd is None else fd) as entries:
+            with _entries(folder, parent_fd, expected, single_file) as (fd, entries):
                 for entry in entries:
                     seen += 1
                     if seen > MAX_ENTRIES:
@@ -389,12 +462,12 @@ class Index:
                     name = entry.name
                     if name.startswith((".", "~$")) or name.casefold() in SKIP_DIRS or SECRETS.search(name):
                         continue
-                    file = folder / name
+                    file = base if single_file else folder / name
                     if file == self.storage or len(str(file)) > 1000:
                         continue
                     try:
                         info = entry.stat(follow_symlinks=False)
-                        if _linked(info):
+                        if _linked(info) or (single_file and not os.path.samestat(expected, info)):
                             continue
                         if stat.S_ISDIR(info.st_mode):
                             if depth < 24:
@@ -407,7 +480,7 @@ class Index:
                                 or size >= MAX_ROOT_CHARS or not info.st_mode & 0o444):
                             skipped += 1
                             continue
-                        path = file.relative_to(base).as_posix()
+                        path = name if single_file else file.relative_to(base).as_posix()
                         previous = stale.get(path)
                         stamp = _stamp(info)
                         if rejected.get(path) == stamp:
@@ -459,8 +532,9 @@ class Index:
         offline = False
         try:
             info = base.lstat()
-            if _identity(info) != root["identity"]:
-                raise PermissionError("目录身份已变化")
+            if (_identity(info) != root["identity"] or _linked(info)
+                    or (single_file and not stat.S_ISREG(info.st_mode))):
+                raise PermissionError("资料身份已变化")
             visit(base, None, info, 0)
         except OSError:
             offline = True
@@ -471,25 +545,35 @@ class Index:
         db.execute("UPDATE roots SET offline=?, skipped=? WHERE id=?", (offline, skipped, rid))
         return parsed
 
-    def search(self, query):
+    def recall(self, query):
+        """Automatic project lookups don't read or append to personal search history."""
+        return {**self.search(query, recall=True), "status": self.status(brief=True)}
+
+    def search(self, query, *, recall=False):
         query = query.strip()[:500]
         question = query.casefold()
-        terms = _terms(question)
+        if recall:
+            terms = [word for word in _terms(RECALL_FILLER.sub(" ", question))
+                     if word not in RECALL_STOP and not word.isdigit()]
+        else:
+            terms = _terms(question)
         with self._db() as db:
             self._refresh(db)
+            if recall and not terms:
+                return {"query": query, "results": []}
             hits = []
-            pinned = {tuple(row) for row in db.execute("SELECT root_id,path FROM pins")}
+            pinned = set() if recall else {tuple(row) for row in db.execute("SELECT root_id,path FROM pins")}
             for row in db.execute("SELECT files.*, name FROM files JOIN roots ON root_id=id"):
-                result = _hit(row, question, terms)
+                result = _hit(row, question, terms, recall=recall)
                 if result:
                     if question and (row["root_id"], row["path"]) in pinned:
                         result["score"] += 5
                     hits.append(result)
-            if query:
+            if query and not recall:
                 db.execute("INSERT OR REPLACE INTO history VALUES(?)", (query,))
                 db.execute("DELETE FROM history WHERE rowid NOT IN (SELECT rowid FROM history ORDER BY rowid DESC LIMIT 5)")
         hits.sort(key=lambda it: (-it["score"], it["path"]))
-        return {"query": query, "results": hits[:20]}
+        return {"query": query, "results": hits[:5 if recall else 20]}
 
     @staticmethod
     def _stale(db, root_id, path, version):

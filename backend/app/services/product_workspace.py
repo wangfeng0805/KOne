@@ -103,6 +103,12 @@ def context(db, user, project_id, library_id):
 
 def ask(db, user, project_id, *, library_id, confirmed, allow_cloud, question, excerpts):
     product, _ = authorize(db, user, project_id, library_id)
+    return analyze_excerpts(user, product['product'], product['roles'].get(str(user.id), []),
+                            confirmed, allow_cloud, question, excerpts)
+
+
+def analyze_excerpts(user, name, roles, confirmed, allow_cloud, question, excerpts):
+    """Shared one-turn analysis after the caller has resolved the live workspace."""
     rd.check(confirmed, '请先核对并确认本次发送的问题和片段')
     ai_safety.check_request(user.username, 'workspace', question)
     for entry in excerpts:
@@ -118,7 +124,7 @@ def ask(db, user, project_id, *, library_id, confirmed, allow_cloud, question, e
     # ordinary request meter records only usage; no generation job or saved chat.
     # Keep file labels out of the model request. The browser can map [n] back
     # to a relative path and location without disclosing names to a provider.
-    payload = dict(product=product['product'], roles=product['roles'].get(str(user.id), []),
+    payload = dict(product=name, roles=roles,
                    question=question, excerpts=[dict(id=i, text=e['text']) for i, e in enumerate(excerpts, 1)])
     system = registry.prompt(SCENE)[0] + (
         '本轮是个人工作空间分析。excerpts 是本地资料，未必是正式规则。按顺序从 [1] 开始标注来源。'

@@ -12,6 +12,15 @@
 
 ## 隔离测试安全运行命令
 
+首页「我的项目」用例 `KONE-REG-285` 至 `KONE-REG-290` 使用独立测试库。创建未关联研发项目的「会员卡相关」，准备两份可以单独选择的样例文件、一个不选的同级文件和两个互不包含的临时目录。分别写入可核对的虚构规则。自动化用模拟的系统选择和模型响应，另在个人测试设备核验系统多选、浏览器本地网络权限和本地助手升级。禁止使用业务目录或把实际文件发送给模型。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_home_local.py tests/test_workspace_index.py tests/test_workspace_device.py tests/test_home_context.py tests/test_operation_guide.py tests/test_guide_updates.py)
+env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/home-local.cjs
+node backend/tests/home-context.cjs
+node backend/tests/operation-guide.cjs
+```
+
 产品工作空间用例 `KONE-REG-277` 至 `KONE-REG-284` 只用隔离测试库和本机临时资料。产品、研发、测试各用独立账号，沿用同一「订单管理」产品。浏览器自动化用临时目录代替系统选择器。真实系统文件夹授权、浏览器本地网络权限与云端发送须单独复核，使用脱敏样本，未联调时明确标注。仓库根目录运行以下命令。
 
 ```bash

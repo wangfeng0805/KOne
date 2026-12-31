@@ -90,6 +90,13 @@ async function main() {
     const click=name=>button(name,dialog).click();
     const close=async()=>{await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})};
     const row=title=>rail.locator('.hcx-task').filter({hasText:title});
+    const menu=page.getByRole('menu',{name:'对话操作'});
+    const action=name=>menu.getByRole('menuitem',{name,exact:true});
+    const rightClick=async title=>{
+      await row(title).click({button:'right'});
+      await menu.waitFor();
+      assert.equal(await dialog.count(),0,'打开菜单不打开详情');
+    };
     const preview=async title=>{
       await row(title).click();
       await dialog.locator('.hcx-preview h2').filter({hasText:title}).waitFor();
@@ -109,6 +116,12 @@ async function main() {
     await preview('旧任务181');
     await button('继续原任务',dialog).waitFor();
     await close();
+    await rightClick('旧任务366');
+    assert.ok(await action('重命名').isDisabled());
+    await action('取消置顶').waitFor();
+    await page.keyboard.press('Escape');
+    await menu.waitFor({state:'hidden'});
+    assert.ok(await row('旧任务366').evaluate(el=>document.activeElement===el));
     await preview('旧任务366');
     assert.equal(await button('继续原任务',dialog).count(),0);
     assert.doesNotMatch(await dialog.innerText(),/旧任务的范围/);
@@ -201,6 +214,42 @@ async function main() {
     assert.deepEqual(await detail(thread.key),original);
     assert.ok(!JSON.stringify(await page.evaluate(()=>Object.values(localStorage))).includes(original.method));
 
+    // Menu actions are scoped to the clicked row, not the current composer or earlier preview.
+    await rightClick('次卡转赠回归');
+    await capture('menu');
+    await action('取消置顶').click();
+    await rail.getByRole('heading',{name:'置顶'}).waitFor({state:'hidden'});
+    assert.equal((await detail(thread.key)).pinned,false);
+    await rightClick('次卡转赠回归');
+    await action('置顶').click();
+    await rail.getByRole('heading',{name:'置顶'}).waitFor();
+    assert.equal((await detail(thread.key)).pinned,true);
+    await rightClick('新版转赠复核');
+    await input.click();
+    await menu.waitFor({state:'hidden'});
+    await row('新版转赠复核').press('Shift+F10');
+    await menu.waitFor();
+    await page.keyboard.press('ArrowDown');
+    assert.ok(await action('重命名').evaluate(el=>document.activeElement===el));
+    await page.keyboard.press('Enter');
+    const title=dialog.getByLabel('任务标题');
+    assert.equal(await title.inputValue(),'新版转赠复核');
+    await title.fill('  ');
+    assert.ok(await button('保存修改',dialog).isDisabled());
+    await title.fill('  新版转赠复核（会员卡）  ');
+    await title.press('Enter');
+    await row('新版转赠复核（会员卡）').waitFor();
+    await dialog.waitFor({state:'hidden'});
+    const renamed=await detail(child.key);
+    assert.equal(renamed.title,'新版转赠复核（会员卡）');
+    assert.equal(renamed.folder_id,child.folder_id);
+    assert.equal(renamed.method,child.method);
+    assert.equal(await input.inputValue(),'复核新版本转赠');
+    await rightClick('新版转赠复核');
+    await action('删除').click();
+    await button('取消',page.locator('.write-confirm:visible')).click();
+    assert.deepEqual(await detail(child.key),renamed);
+
     await page.setViewportSize({width:390,height:800});
     await side('展开侧栏');
     await row('新版转赠复核').waitFor();
@@ -208,7 +257,17 @@ async function main() {
     assert.ok(await rail.evaluate(el=>el.scrollWidth<=el.clientWidth+2));
     await preview('新版转赠复核');
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+2));
-    await click('删除个人历史');
+    await button('删除个人历史',dialog).waitFor();
+    await close();
+    await side('对话操作 新版转赠复核（会员卡）');
+    await menu.waitFor();
+    await side('对话操作 新版转赠复核（会员卡）');
+    await menu.waitFor({state:'hidden'});
+    await side('对话操作 新版转赠复核（会员卡）');
+    await menu.waitFor();
+    const rect=await menu.boundingBox();
+    assert.ok(rect.x>=0&&rect.y>=0&&rect.x+rect.width<=390&&rect.y+rect.height<=800);
+    await action('删除').click();
     await button('确认删除',page.locator('.write-confirm:visible')).click();
     await row('新版转赠复核').waitFor({state:'hidden'});
     await row('次卡转赠回归').waitFor();
@@ -275,6 +334,10 @@ async function main() {
     await page.reload();
     await side('会员卡系统');
     await rail.locator('.hcx-folder.chosen').getByText('会员卡系统',{exact:true}).waitFor();
+    await rightClick(name);
+    assert.ok(await action('删除').isDisabled());
+    await page.keyboard.press('Escape');
+    await menu.waitFor({state:'hidden'});
     await preview(name);
     const job=await detail('job:'+job_id);
     assert.equal(job.folder_id,original.folder_id);

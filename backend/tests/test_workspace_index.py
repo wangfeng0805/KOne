@@ -386,3 +386,128 @@ def test_distinct_relative_citations_for_same_folder_name(folders):
         (parent / "docs" / "same.txt").write_text("摘要")
         index.add(parent / "docs")
     assert {row["root"] for row in index.search("摘要")["results"]} == {"docs", "docs (2)"}
+
+
+def test_individual_file_grants_are_not_folder_grants(folders, monkeypatch):
+    cache, pm, dev = folders
+    first, second = pm / "次卡规则.md", pm / "转赠.txt"
+    first.write_text("次卡每次核销扣减一次")
+    second.write_text("转赠后有效期不变")
+    (pm / "未选择.md").write_text("同目录的个人文件")
+    (dev / "设计.md").write_text("核销需记录流水")
+    index = wi.Index(cache, "personal/会员卡相关")
+    with monkeypatch.context() as patch:
+        patch.setattr(wi.os, "scandir", lambda *_: pytest.fail("单文件授权不得枚举目录"))
+        state = index.add_files([first, second, first])
+    assert state["count"] == 2 and len(state["roots"]) == 2 and not state["changes"]
+    assert {r["kind"] for r in state["roots"]} == {"file"}
+    assert str(pm) not in json.dumps(state, ensure_ascii=False)
+    assert index.add_files([first])["count"] == 2
+    state = index.add(dev)
+    assert state["roots"][-1]["kind"] == "folder" and state["count"] == 3
+    with pytest.raises(ValueError, match="包含"):
+        index.add(pm)
+    with pytest.raises(ValueError, match="包含"):
+        index.add_files([dev / "设计.md"])
+    resumed = wi.Index(cache, "personal/会员卡相关")
+    assert not resumed.search("同目录")["results"]
+    assert {r["path"] for r in resumed.search("次卡核销有什么规则？")["results"]} == {"次卡规则.md", "设计.md"}
+    rid = state["roots"][0]["id"]
+    version = resumed.read(rid, first.name)["version"]
+    for invalid in ("未选择.md", "../产品资料/未选择.md", str(first)):
+        with pytest.raises(ValueError):
+            resumed.read(rid, invalid)
+    with pytest.raises(ValueError):
+        wi.Index(cache, "product/会员卡相关").read(rid, first.name)
+    first.write_text("核销规则变更为周末暂停")
+    with pytest.raises(ValueError, match="更新"):
+        resumed.validate([dict(root_id=rid, path=first.name, version=version)])
+    assert "周末暂停" in resumed.search("周末暂停")["results"][0]["text"]
+    assert resumed.remove(rid)["count"] == 2 and first.exists()
+    assert not resumed.search("周末暂停")["results"]
+    assert index.read(state["roots"][1]["id"], second.name)["text"] == "转赠后有效期不变"
+
+
+def test_file_grant_denies_invalid_inputs_and_replacements(folders, monkeypatch):
+    cache, pm, dev = folders
+    index = wi.Index(cache, "personal")
+    picked = pm / "可读.md"
+    picked.write_text("允许核销")
+    hidden = pm / ".隐藏.md"
+    blocked = pm / "credentials.json"
+    outside = dev / "个人.md"
+    unsupported = pm / "图.png"
+    for target in (hidden, blocked, outside, unsupported):
+        target.write_text("敏感材料")
+    link, hard = pm / "link.md", pm / "hard.md"
+    link.symlink_to(outside)
+    hard.hardlink_to(outside)
+    for bad in (pm, hidden, blocked, unsupported, link, hard):
+        with pytest.raises(ValueError):
+            index.add_files([picked, bad])
+        assert not index.status()["roots"]
+    with monkeypatch.context() as patch:
+        patch.setattr(wi, "MAX_FILE_ROOTS", 1)
+        another = pm / "另一个.md"
+        another.write_text("有效期")
+        with pytest.raises(ValueError, match="最多"):
+            index.add_files([picked, another])
+        assert not index.status()["roots"]
+    root = index.add_files([picked])["roots"][0]["id"]
+    picked.rename(pm / "原文件.md")
+    picked.write_text("同名新文件")
+    state = index.scan()
+    assert state["roots"][0]["offline"] and state["count"] == 0
+    with pytest.raises(ValueError):
+        index.read(root, picked.name)
+    picked.unlink()
+    picked.symlink_to(outside)
+    assert not index.search("敏感材料")["results"]
+    assert not index.search("允许核销")["results"]
+
+
+def test_existing_folder_index_migrates_to_typed_roots(folders):
+    import sqlite3
+
+    cache, pm, _ = folders
+    (pm / "历史.md").write_text("旧目录")
+    index = wi.Index(cache, "existing")
+    rid = index.add(pm)["roots"][0]["id"]
+    with sqlite3.connect(index.db_path) as db:
+        if any(row[1] == "kind" for row in db.execute("PRAGMA table_info(roots)")):
+            db.execute("ALTER TABLE roots DROP COLUMN kind")
+        db.execute("PRAGMA user_version=1")
+    restored = wi.Index(cache, "existing")
+    assert restored.scan()["roots"][0]["kind"] == "folder"
+    assert restored.read(rid, "历史.md")["text"] == "旧目录"
+
+
+def test_personal_recall_is_relevant_stateless_and_selects_matching_passage(folders):
+    cache, pm, _ = folders
+    (pm / "次卡使用.md").write_text("次卡前言" + "。" * 600 + "\n核销后无法转赠次卡。")
+    (pm / "设计.md").write_text("无关需求测试用例的规则和说明")
+    index = wi.Index(cache, "home/qa/会员卡相关")
+    rid = index.add(pm)["roots"][0]["id"]
+    row = index.read(rid, "设计.md")
+    index.pin(rid, row["path"], row["version"])
+    index.search("手动搜索")
+    result, = index.recall("帮我看看次卡核销后的转赠规则和测试用例？")["results"]
+    assert result["path"] == "次卡使用.md" and "无法转赠" in result["text"]
+    assert result["locator"] == "第2行"
+    for query in ("", "  ", "请问这份文档里有哪些测试用例？", "退款流程的设计方案是什么？"):
+        assert not index.recall(query)["results"]
+    assert index.status()["history"] == ["手动搜索"]
+    (pm / "次卡使用.md").unlink()
+    assert not index.recall("核销")["results"]
+
+
+def test_auto_lookup_ignores_generic_conversational_fragments(folders):
+    cache, pm, _ = folders
+    (pm / "员工.md").write_text("这些资料基于之前的一份银行卡的开户流程，列出所有证件。")
+    (pm / "会员.md").write_text("核销次卡需要现场验证。")
+    index = wi.Index(cache, "personal")
+    index.add(pm)
+    assert not index.recall("请帮我总结一下这些资料")["results"]
+    assert not index.recall("基于之前的项目文档生成一份测试用例")["results"]
+    result, = index.recall("请问次卡的核销规则是什么？")["results"]
+    assert result["path"] == "会员.md"
