@@ -448,10 +448,19 @@ const workbenchApp = createApp({
       sources:[], includeTasks:false, workerId:'', priority:1,
       requestId:Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')
     });
-    const newHome=()=>({reuseSaving:false,insertingReference:false,threadKey:'',threadRevision:0,folderId:0,task:null,contextVersion:0,input:'',conversation:'',busy:false,turns:[],error:'',keepDraft:false,optionsOpen:false,step:'',pendingText:'',pendingSource:null,
+    const newHome=()=>({skillIds:[],skillMode:'auto',reuseSaving:false,insertingReference:false,threadKey:'',threadRevision:0,folderId:0,task:null,contextVersion:0,input:'',conversation:'',busy:false,turns:[],error:'',keepDraft:false,optionsOpen:false,step:'',pendingText:'',pendingSource:null,
       storyInput:'',storyHint:'',fromChat:false,
       ...newTestOptions(),workers:[],reportVersion:0,personalVersion:0});
     const aiHome=reactive(newHome());
+    const homeMethods=()=>aiHome.skillIds.length?{skill_ids:[...aiHome.skillIds]}:{};
+    function finishHandoff(){
+      // A submitted test job owns a snapshot. A subsequent home task starts independently.
+      if(!aiHome.keepDraft){
+        aiHome.input='';
+        aiHome.skillIds=[];
+        aiHome.skillMode='auto';
+      }
+    }
     const storyField=ref(null);
     const aiCapabilities=computed(()=>Object.entries(user.value?.agents||{})
       .filter(([,agent])=>!agent.planned).map(([key])=>key));
@@ -555,10 +564,11 @@ const workbenchApp = createApp({
           aiHome.turns.push({role:'user',text},reply);
           homeDesk.value?.showLatest();
           homeQuestion=new AbortController();
-          const r=await window.ProductAnswer.ask(api,turn,{question:text,space_id:'*',conversation:aiHome.conversation},homeQuestion);
+          const r=await window.ProductAnswer.ask(api,turn,{question:text,space_id:'*',conversation:aiHome.conversation,...homeMethods()},homeQuestion);
           if(user.value!==owner) return;
           aiHome.conversation=r.conversation||'';
           homeDesk.value?.remember('product',text,text);
+          reply.methods=r.methods;
           reply.text=r.answer||r.text||'暂无回答';
           aiHome.input='';
         }catch(e){
@@ -575,7 +585,8 @@ const workbenchApp = createApp({
         return openTestPrompt(text,source);
       }
       const member=reserveHomeChat();
-      aiHome.input='';
+      member.state.skillIds=[...aiHome.skillIds];
+      finishHandoff();
       if(member===employee.value) enterQA('analysis');
       else ElMessage.info('已交给'+member.name+'，可在首页查看进度。');
       // 只等待提交，不占用首页输入框直到整个回复结束。
@@ -672,7 +683,7 @@ const workbenchApp = createApp({
       try {
         // 只锁定提交动作。加载资料卡、补读语雀时，首页已可以继续接收其他任务。
         result=await api('/api/zentao/story',{method:'POST',quiet:true,json:{
-          url:source.url, note:source.note || '', design_sources:[], library_id:libraryId.value, request_id:aiHome.requestId
+          url:source.url, note:source.note || '', design_sources:[], library_id:libraryId.value, request_id:aiHome.requestId,...homeMethods()
         }});
       } catch(e){
         if(user.value===account)aiHome.error=e.message;
@@ -684,7 +695,7 @@ const workbenchApp = createApp({
       if(bind && result.job_id)void bind('job:'+result.job_id);
       else aiHome.contextVersion++;
       aiHome.optionsOpen=false;
-      if(!aiHome.keepDraft)aiHome.input='';
+      finishHandoff();
       aiHome.pendingText='';
       aiHome.pendingSource=null;
       aiHome.personalVersion++;
@@ -720,7 +731,7 @@ const workbenchApp = createApp({
       if(!retryId && (!url || aiHome.step!=='assign' || !aiHome.optionsOpen))return;
       const path='/api/zentao/delegate'+(retryId?'/'+encodeURIComponent(retryId)+'/retry':'');
       const json=retryId?{}:{url,note:aiHome.pendingText,request_id:aiHome.requestId,library_id:libraryId.value,
-        sources:[...aiHome.sources],include_tasks:aiHome.includeTasks};
+        sources:[...aiHome.sources],include_tasks:aiHome.includeTasks,...homeMethods()};
       if(!retryId && aiHome.workerId) {
         if (!assignableWorkers.value.some(w=>w.id===aiHome.workerId)) {
           aiHome.error='请选择常驻员工或自动分配。';
@@ -738,7 +749,7 @@ const workbenchApp = createApp({
         else aiHome.contextVersion++;
         if(!retryId){
           aiHome.optionsOpen=false;
-          if(!aiHome.keepDraft)aiHome.input='';
+          finishHandoff();
           aiHome.pendingText='';
           aiHome.pendingSource=null;
         }
@@ -1325,7 +1336,11 @@ const workbenchApp = createApp({
       if (opts.json !== undefined) { headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(opts.json); }
       const res = await (window.workspaceFetch || window.fetch)(path, { ...opts, headers });
       observeMode(res.headers.get('X-AI-Default-Mode'),request);
-      if (res.status === 401) { logout(); throw new Error('请重新登录'); }
+      if (res.status === 401) {
+        // A late response from a signed-out account must not clear a new session.
+        if(token.value && headers.Authorization==='Bearer '+token.value)logout();
+        throw new Error('请重新登录');
+      }
       if (!res.ok) {
         let msg = res.statusText;
         try { const j = await res.json(); msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail); } catch (e) {}
@@ -2734,7 +2749,9 @@ const workbenchApp = createApp({
     }
     const homeDesk = ref(null), homeContext = ref(null);
     const contextFolder=computed(()=>homeContext.value?.folder?.(aiHome.folderId));
-    watch(()=>aiHome.contextVersion,()=>homeContext.value?.refresh());
+    watch(()=>aiHome.contextVersion,()=>{
+      if(user.value && token.value)homeContext.value?.refresh();
+    });
     function newContext(folderId=0){
       homeDesk.value?.clear();
       aiHome.folderId=folderId;
@@ -2800,6 +2817,8 @@ const workbenchApp = createApp({
       aiHome.threadKey=detail.key;
       updateContext(detail);
       aiHome.turns=detail.turns;
+      aiHome.skillIds=detail.skill_ids||[];
+      aiHome.skillMode=detail.skill_mode||'auto';
       aiHome.task.restored=!!detail.turns.length;
       aiHome.input=detail.draft;
       desk.s.context={...detail.context};
@@ -3382,6 +3401,7 @@ const workbenchApp = createApp({
       assignment.value = null;
       canRetry.value = false;
       session.value = newSession();
+      employee.value.state.skillIds=[];
       treeOpen.value = false;
     }
     const scrollDown = () => nextTick(() => {
@@ -3617,6 +3637,7 @@ const workbenchApp = createApp({
       state.session ??= newSession();
       return streamChatRequest({
         message: text, job_id: state.jobId || null, card_action: {type:'question'},
+        ...(!state.jobId && state.skillIds?.length ? {skill_ids:state.skillIds}:{}),
         session_id: state.session+'-'+modelMode.value, library_id: libraryId.value, module_id: moduleId.value,
       }, { role: 'user', text, files: [], cards: [] },member);
     }
@@ -4129,4 +4150,5 @@ workbenchApp.component('visual-reading',window.VisualReview);
 workbenchApp.component('ai-activity',window.AiActivity.Drawer);
 workbenchApp.component('ai-receipt',window.AiActivity.Receipt);
 workbenchApp.component('product-answer',window.ProductAnswer.View);
+workbenchApp.component('skill-receipt',window.WorkspaceAssistant.SkillReceipt);
 workbenchApp.mount('#app');

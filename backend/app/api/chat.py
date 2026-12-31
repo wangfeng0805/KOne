@@ -134,7 +134,7 @@ def get_job(job_id: str, user: User = Depends(require_qa)):
                   if k in assignment} if assignment else None
         return dict(summary(job, names), rating_images=jobs.rating_images(db, [job.id]).get(job.id, []),
                     personal_read=bool(job.state.get("personal_story") and not jobs.card_of(job, "zentao_story")),
-                    running_process=job_process.running(job),
+                    running_process=job_process.running(job), skill_ids=job.state.get("skill_ids", []),
                     delegation=public, library_id=job.state.get("library_id"), project=job.state.get("project",""), messages=messages,
                     design_sources=design_assist.selections(job.state))
 
@@ -632,7 +632,8 @@ def conversation(owner, body, live):
             tokens = []
             try:
                 for event in run_chat(db, owner, body.message, body.session_id, body.library_id, body.module_id,
-                                      attachment_ids=body.attachment_ids, card_action=body.card_action):
+                                      attachment_ids=body.attachment_ids, card_action=body.card_action,
+                                      skill_ids=body.skill_ids):
                     if stopped.is_set():
                         return
                     if body.job_id and event["type"] == "token":
@@ -696,6 +697,8 @@ def chat_stream(body: ChatRequest, user: User = Depends(require_qa), auth_db=Dep
                 review_only = bool(job.state.get("delivery_review"))
                 question = dict(session_id=f"question-{job.id}", attachment_ids=job.state["attachment_ids"],
                                 library_id=job.state.get("library_id", body.library_id), project=job.state.get("project", ""))
+                if "skill_ids" not in body.model_fields_set:
+                    question["skill_ids"] = job.state.get("skill_ids", [])
     live = None
     if question is None:
         with matrix_batches.edit(body.job_id), SessionLocal() as db:

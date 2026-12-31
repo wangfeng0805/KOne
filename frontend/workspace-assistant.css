@@ -43,3 +43,9 @@
 .desk-question{background:#edf4ff;border-radius:8px;padding:8px 12px;margin:0 0 12px}
 .desk-reopen{bottom:36px;right:12px;box-shadow:0 3px 16px #1e499933}
 :is(.desk-panel,.desk-result,.desk-start) button:disabled{opacity:.55;cursor:default}
+.skill-receipt{font-size:13px;line-height:1.65;margin-top:8px;color:#425979;overflow-wrap:anywhere}
+.skill-receipt summary{color:#2456a7;cursor:pointer;width:fit-content;max-width:100%}
+.skill-receipt summary:hover{text-decoration:underline}
+.skill-receipt section{background:#f5f8fe;border-radius:8px;padding:10px 14px;margin-top:6px}
+.skill-receipt ol{padding-left:1.6em;margin:4px 0 0}
+.skill-receipt small{font-size:12px;color:#657691}

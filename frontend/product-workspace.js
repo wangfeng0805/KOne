@@ -3,7 +3,7 @@
   const {citation,related,proposals,followup,localIntent}=window.ProductLinks;
   const kinds={requests:'用户需求',stories:'研发需求',tasks:'任务',bugs:'Bug',knowledge:'企业知识',cases:'测试用例'};
   const changeNames={added:'新增',modified:'修改',deleted:'已移除'};
-  const blank=()=>({open:false,choices:null,pending:false,product:null,status:null,online:false,busy:false,error:'',version:'',
+  const blank=()=>({skillIds:[],open:false,choices:null,pending:false,product:null,status:null,online:false,busy:false,error:'',version:'',
     query:'',hits:null,reading:null,selected:[],preview:null,answer:null,removing:'',first:false,more:false});
   function create({user,libraryId,api,token,openAsset}){
     const s=reactive(blank());
@@ -22,7 +22,7 @@
     }
     function close(){
       serial++;
-      Object.assign(s,{open:false,busy:false,query:'',hits:null,reading:null,selected:[],
+      Object.assign(s,{skillIds:[],open:false,busy:false,query:'',hits:null,reading:null,selected:[],
         preview:null,answer:null,error:'',removing:'',more:false});
     }
     function clearResults(){
@@ -81,9 +81,9 @@
       accept(result.status);
       s.hits=result.results;
     }
-    function open(id,text='',hidden=false){
+    function open(id,text='',hidden=false,skillIds=[]){
       const saved=pref();
-      reset();s.open=!hidden;
+      reset();s.open=!hidden;s.skillIds=skillIds;
       s.query=text.slice(0,500);
       const pid=Number(id??saved.id);
       s.pending=!!text;
@@ -176,6 +176,7 @@
         try{
           result=await api('/api/product-workspace/'+s.product.id+'/ask',{method:'POST',quiet:true,
             json:{library_id:s.product.library_id,confirmed:true,allow_cloud:preview.cloud,
+              ...(s.skillIds.length?{skill_ids:s.skillIds}:{}),
               question:preview.question,excerpts:preview.items.map(({text},i)=>({source:'片段 '+(i+1),text}))}});
         }catch(e){
           if(e.status===401||e.status===403)throw e;
@@ -191,15 +192,15 @@
     function shouldSearchLocal(text,inTask=false,saved=pref()){
       return localIntent(text,s.first||saved.first===true,inTask);
     }
-    function fromHome(text,inTask=false){
+    function fromHome(text,inTask=false,skillIds=[]){
       const saved=pref();
       if(!shouldSearchLocal(text,inTask,saved))return false;
       // A restored task may belong to a different product. Never silently
       // combine task text with a previous product's personal evidence.
-      if(inTask){open(0,text);return true}
-      if(!s.product||s.busy||!s.online)open(s.product?.id||saved.id,text);
+      if(inTask){open(0,text,false,skillIds);return true}
+      if(!s.product||s.busy||!s.online)open(s.product?.id||saved.id,text,false,skillIds);
       else {
-        s.open=true;s.query=text.slice(0,500);
+        s.open=true;s.skillIds=skillIds;s.query=text.slice(0,500);
         if(s.status?.roots.length)search();
         else s.pending=true;
       }
@@ -259,7 +260,7 @@
             <h3>选择产品</h3>
             <p v-if="!s.choices.length">暂无可用的产品，请管理员核对你所在的产品团队及岗位。</p>
             <p v-else>本次问题只在所选产品的个人目录中检索。</p>
-            <div class="pw-line"><button v-for="p in s.choices" :key="p.id" @click="ctrl.open(p.id,s.query)">{{p.product}}</button></div>
+            <div class="pw-line"><button v-for="p in s.choices" :key="p.id" @click="ctrl.open(p.id,s.query,false,s.skillIds)">{{p.product}}</button></div>
           </section>
           <template v-if="s.product">
             <section v-if="!s.online&&!s.busy" class="pw-setup">
@@ -347,6 +348,7 @@
                         </section>
                         <div class="pw-answer" v-if="s.answer">
                           <h3>AI 分析 · 请核对</h3><p>{{s.answer.answer}}</p>
+                          <skill-receipt :methods="s.answer.methods"></skill-receipt>
                           <small v-for="(source,i) in s.answer.sources">[{{i+1}}] {{source}}</small>
                         </div>
                         <article class="pw-hit" v-for="row in s.hits" :key="row.root_id+row.path">

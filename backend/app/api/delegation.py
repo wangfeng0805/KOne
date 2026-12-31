@@ -16,6 +16,7 @@ from ..db import get_db, SessionLocal
 from ..services.ai_safety import check_request
 from ..models import GenerationJob, Library, User
 from ..schemas import ChatRequest
+from ..services.work_skills import SkillIds
 from ..services import delegation, job_process, jobs, matrix_batches, review_files, yuque_agent
 from ..services.audit import record
 from ..services.auth import require_qa
@@ -30,6 +31,7 @@ class Assignment(BaseModel):
     request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     url: str = Field(min_length=1, max_length=2048)
     note: str = Field(default="", max_length=4000)
+    skill_ids: SkillIds = Field(default_factory=list)
     library_id: int = Field(default=1, ge=1)
     include_tasks: StrictBool = False
     # P0 is assigned only by the server for interactive continuations and retries.
@@ -63,7 +65,8 @@ def assign(body: Assignment, user: User = Depends(require_qa), db: Session = Dep
                   **body.model_dump(exclude={"request_id", "worker_id"}))
     job = jobs.create(db, user.username, f"#{info['story_id']} 禅道需求", "reading", [])
     job.id = key
-    job.state.update(library_id=body.library_id, delegation=dict(params, worker_id=body.worker_id))
+    job.state.update(library_id=body.library_id, skill_ids=body.skill_ids,
+                     delegation=dict(params, worker_id=body.worker_id))
     jobs.append(job, "已提交委派，接单后将读取需求及关联资料。")
     record(db, job.owner, "委派测试任务", key, f"禅道 #{info['story_id']} · 小卡")
     try:
@@ -72,7 +75,8 @@ def assign(body: Assignment, user: User = Depends(require_qa), db: Session = Dep
         db.rollback()
         existing = jobs.load(db, user.username, key)
         previous = existing.state.get("delegation", {})
-        if any(previous.get(k, 1 if k == "priority" else None) != v for k, v in params.items()):
+        defaults = {"priority": 1, "skill_ids": []}
+        if any(previous.get(k, defaults.get(k)) != v for k, v in params.items()):
             raise HTTPException(409, "本次委派已提交，请重新发起新任务")
         return _receipt(existing)
     if db.get(workforce.Assignment, key):

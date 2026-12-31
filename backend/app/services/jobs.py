@@ -263,6 +263,8 @@ def prepare(db, owner, body, *, automatic=False):
                      module_id=body.module_id, project=project, bug_id=bug_id)
         if body.design_sources is not None:
             state["design_sources"] = body.design_sources
+        if body.skill_ids:
+            state["skill_ids"] = body.skill_ids
     elif kind == "confirm_generation":
         action = dict(action, project=state.get("project",""))
         cases.prepare_documents(action.get("meta") or {})
@@ -372,7 +374,8 @@ def chat_cards(db, job, action, message, emit):
     try:
         with gateway.evidence(r["id"] for r in references):
             for event in loop.run_chat(db, job.owner, message, sid, state["library_id"], state["module_id"],
-                                       attachment_ids=state["attachment_ids"], card_action=action):
+                                       attachment_ids=state["attachment_ids"], card_action=action,
+                                       skill_ids=state.get("skill_ids")):
                 interrupts.checkpoint()
                 if event["type"] == "step":
                     emit(event)

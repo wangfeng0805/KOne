@@ -50,7 +50,7 @@ window.HomeContext = (() => {
         emit('tool',key);
       }
 
-      const visibleTools=computed(()=>p.capabilities.length?tools:{all:tools.all,memory:tools.memory});
+      const visibleTools=computed(()=>p.capabilities.length?tools:{skill:tools.skill,all:tools.all,memory:tools.memory});
       const data=ref(blank()), query=ref(''), scope=ref('active'), folderId=ref(0), page=ref(1);
       const loading=ref(false), problem=ref(''), more=ref(false), searchBox=ref(null), scroll=ref(null);
       const folder=id=>data.value.folders.find(f=>f.id===id);

@@ -56,6 +56,12 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     },token);
     await page.goto(origin);
     const button = (scope, name)=>scope.getByRole('button',{name,exact:true});
+    const composer = page.locator('.hc-composer');
+    await button(composer, '技能').click();
+    const panel = page.locator('.hc-panel:visible');
+    await panel.getByRole('checkbox',{name:'测试驱动',exact:true}).check();
+    await button(panel, '完成').click();
+    await button(composer, '移除测试驱动').waitFor();
     await button(page.locator('.home-actions'), '写用例').click();
     const picker = page.locator('.home-picker');
     const name = '转赠 PRD.md', source = '# 会员转赠\n转赠成功后原持有人不得继续核销。';
@@ -63,10 +69,13 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     const upload = button(picker, '上传并核对');
     await upload.waitFor();
     assert.deepEqual(uploads,[]);
+    // 只观察上传的实际参数，仍由隔离服务创建任务并等待确认。
+    await page.route('**/api/home/documents/test-job', r=>r.continue(), {times:1});
     const receiving = page.waitForResponse(origin+'/api/home/documents/test-job');
     await upload.click();
     const response = await receiving;
     assert.equal(response.status(),201);
+    assert.ok(response.request().postDataBuffer().toString().includes('name="skill_ids"\r\n\r\n["tdd"]\r\n'));
     const {job_id} = await response.json();
     const detail = async ()=>(await page.request.get(origin+'/api/jobs/'+job_id,{headers})).json();
     const card = page.locator('.local-prd-card:visible');

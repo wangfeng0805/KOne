@@ -8,6 +8,7 @@ from ..db import get_db
 from . import home_context
 from ..services.ai_safety import check_request
 from ..models import User
+from ..services.work_skills import CATALOG, SkillIds
 from ..services import panorama, story_desk, workspace_assistant as desk
 from ..services.auth import current_user
 
@@ -34,11 +35,21 @@ class Question(BaseModel):
     context: Scope = Field(default_factory=Scope)
     use_model: bool = False
     local_match: bool = Field(False, strict=True)
+    skill_ids: SkillIds = Field(default_factory=list)
+    skill_mode: Literal["auto", "manual", "direct"] = "auto"
+
+
+@router.get("/skills")
+def work_methods(response: Response, user: User = Depends(current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"items": CATALOG}
 
 
 @router.post("/assistant")
 def ask(body: Question, response: Response, db: Session = Depends(get_db), user: User = Depends(current_user)):
     response.headers["Cache-Control"] = "private, no-store"
+    if body.skill_mode == "direct" and body.skill_ids:
+        raise HTTPException(422, "直接处理时请先移除所选工作方法")
     if any(key and key not in desk.TOOLS for key in (body.choice, body.context.intent)):
         raise HTTPException(422, "请选择可用的工作台操作")
     check_request(user.username, "home", body.question)

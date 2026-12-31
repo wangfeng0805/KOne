@@ -254,6 +254,8 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
     )
     references = design_assist.references(db, job, for_model=True)
     options = {"design_references": references} if references else {}
+    if state.get("skill_ids"):
+        options["skill_ids"] = state["skill_ids"]
     if not source_allowed(job, "database"):
         options["database"] = False
     if automatic:

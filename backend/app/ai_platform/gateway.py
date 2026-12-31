@@ -82,7 +82,7 @@ def current_evidence():
 
 
 _INTERNAL_AGENTS = {
-    "workspace": Agent("首页意图识别", (), ("intent",), True),
+    "workspace": Agent("首页助手", (), ("intent", "methods"), True),
     "guide": Agent("系统操作指引", (), ("answer", "image"), True),
 }
 MANAGED = object()

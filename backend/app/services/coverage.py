@@ -20,7 +20,7 @@ from ..domain.text_rules import (
     split_lines as _lines,
 )
 from ..models import Attachment
-from . import advice, decision_scope, design_assist, job_process, llm
+from . import advice, decision_scope, design_assist, job_process, llm, work_skills
 from . import cases as cases  # retained for coverage search integrations
 
 log = logging.getLogger(__name__)
@@ -75,7 +75,8 @@ def job_sources(db, job, *, original=False):
                            state.get("message", ""), original=original)
 
 
-def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on_error=False):
+def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on_error=False,
+                  skill_ids: list[str] | None = None):
     client = llm.scene_client(llm.chat_client(), "kasiqa.coverage")
     if client is None or not docs:
         return []
@@ -83,7 +84,7 @@ def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on
     evidence = [{"id": key, "title": title, "text": body[:budget]}
                 for key, (title, body) in docs.items()]
     payload = {"confirmed_scopes": scopes, "sources": evidence}
-    instruction = _EXTRACT
+    instruction = _EXTRACT + work_skills.instructions(skill_ids)
     if exclusions:
         payload.update(exclusions)
         instruction += ("\n本次需求已排除 ignored_scopes 中的范围和 ignored_questions 涉及的测试内容。"
@@ -207,7 +208,8 @@ def match_point(db, library_id, row, confirmed, *, database=True):
 
 
 def build_coverage(db: Session, user, library_id, attachment_ids, confirmed_meta, message,
-                   documents=None, *, design_references=None, database=True, stop_on_error=False) -> list[dict]:
+                   documents=None, *, design_references=None, database=True, stop_on_error=False,
+                   skill_ids: list[str] | None = None) -> list[dict]:
     """Produce a fresh matrix. The caller stores this snapshot on the owning job."""
     confirmed = confirmed_meta or {}
     scopes = [str(s).strip() for s in confirmed.get("selected_scopes") or [] if str(s).strip()]
@@ -218,7 +220,7 @@ def build_coverage(db: Session, user, library_id, attachment_ids, confirmed_meta
                 for title, text in docs.values() if not text)
     ignored = decision_scope.terms(confirmed)
     exclusions = {key: confirmed.get(key, []) for key in ("ignored_scopes", "ignored_questions")} if ignored else {}
-    extracted = _model_points(docs, scopes, design_references, exclusions, stop_on_error)
+    extracted = _model_points(docs, scopes, design_references, exclusions, stop_on_error, skill_ids)
     extracted = [row for row in extracted if not decision_scope.excluded(row[1], ignored)]
     if extracted:
         job_process.mark("核对模型候选", f"{len(extracted)} 项通过原文引用、数值和忽略范围检查。")

@@ -134,6 +134,7 @@ window.WorkspaceAssistant = (() => {
         const data=await api('/api/home/assistant',{method:'POST',quiet:true,json:{
           ...(card?.rows.length?{local_match:true}:{}),
           question:text, library_id:library, choice, context:choice?{}:scope,
+          ...(origin==='home'?{skill_ids:home.skillIds||[],skill_mode:home.skillMode||'auto'}:{}),
           ...(origin==='home'?{history:{key:home.threadKey?.startsWith('task:')?home.threadKey:'',
             revision:home.threadRevision||0,folder_id:home.folderId||0}}:{}),
           source_kind:source?.kind||'', use_model:model
@@ -187,10 +188,22 @@ window.WorkspaceAssistant = (() => {
     }
     return reactive({s,home,actions,shortcuts,placeholder,hint,collab,story,ask,open,reset,changeScope,goHome,
       clearScope(){s.context={};s.focus='';home.error='';},
-      clear(){reset();Object.assign(home,{threadKey:'',threadRevision:0,task:null,folderId:0});home.turns=[];home.conversation='';home.input='';home.error='';goHome();},
+      clear(){reset();Object.assign(home,{threadKey:'',threadRevision:0,task:null,folderId:0,skillIds:[],skillMode:'auto'});home.turns=[];home.conversation='';home.input='';home.error='';goHome();},
       get busy(){return home.busy || s.navigating;}});
   }
 
+  const SkillReceipt = {
+    props:['methods'],
+    template:`
+      <details class="skill-receipt" v-if="methods?.items?.length" :open="methods.mode==='local'">
+        <summary>{{methods.mode==='model'?'模型已采用':'工作清单'}} · {{methods.items.map(m=>m.title).join('、')}}</summary>
+        <small v-if="methods.mode!=='model'">供你逐项核对，未由模型执行这些步骤。</small>
+        <section v-for="m in methods.items" :key="m.id">
+          <b>{{m.title}} · v{{m.version}}</b>
+          <ol><li v-for="step in m.steps" :key="step">{{step}}</li></ol>
+        </section>
+      </details>`
+  };
   const DeskResult = {
     props:['result','desk'],
     setup(props){
@@ -200,8 +213,9 @@ window.WorkspaceAssistant = (() => {
     },
     template:`
       <div class="desk-result" :data-intent="result.intent">
-        <small class="desk-badge">{{result.mode==='model'?'模型建议 · 请确认':result.mode==='rule'?'请选择用途':'业务数据直答 · 未调用模型'}}</small>
+        <small v-if="result.mode!=='outline'" class="desk-badge">{{result.mode==='model'?'模型建议 · 请确认':result.mode==='rule'?'请选择用途':result.mode==='analysis'?'方法分析 · 仅供参考':'业务数据直答 · 未调用模型'}}</small>
         <ai-receipt :result="result"></ai-receipt>
+        <skill-receipt :methods="result.methods"></skill-receipt>
         <div v-if="result.action==='collaboration' && desk.collab.enabled" class="desk-links">
           <button type="button" :disabled="desk.busy" @click="desk.collab.show()">打开任务协作</button>
         </div>
@@ -269,5 +283,5 @@ window.WorkspaceAssistant = (() => {
         </footer>
       </aside>`
   };
-  return {scopeFor,DeskPanel,DeskResult,useAssistant};
+  return {scopeFor,DeskPanel,DeskResult,useAssistant,SkillReceipt};
 })();

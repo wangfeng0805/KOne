@@ -87,7 +87,7 @@ def test_project_questions_stay_resumable_without_storing_evidence(client, monke
         return client.post("/api/home/assistant", headers=me, json={**data, **kw})
     assert question(history={}).status_code == 422
     assert question(history=dict(folder_id=fid), excerpts=["untrusted"]).status_code == 422
-    res = question()
+    res = question(skill_ids=["brainstorm"])
     assert res.is_success, res.text
     record = res.json()
     assert record["mode"] == "local" and record["thread"]["folder_id"] == fid
@@ -110,10 +110,12 @@ def test_project_questions_stay_resumable_without_storing_evidence(client, monke
                 excerpts=[dict(source="片段 1", text="本机节选_223 转赠后原持有人不可核销")])
     assert client.post(url, json=body).status_code == 404
     assert client.post(url, headers=me, json={**body, "confirmed":False}).status_code == 422
+    assert client.post(url, headers=me, json=dict(body, skill_ids=["fake"])).status_code == 422
     assert not calls
-    result = client.post(url, headers=me, json=body)
+    result = client.post(url, headers=me, json=dict(body, skill_ids=["brainstorm"]))
     assert result.is_success, result.text
     assert "核验卡包" in result.json()["answer"] and "no-store" in result.headers["Cache-Control"]
+    assert result.json()["methods"]["mode"] == "model" and "头脑风暴" in calls[0]
     assert len(calls) == 1 and "本机节选_223" in calls[0] and "会员卡相关" not in calls[0]
     detail = client.get("/api/home/contexts/" + key + "?library_id=1", headers=me).json()
     assert len(detail["turns"]) == 4

@@ -74,8 +74,9 @@ window.HomeLocal = (() => {
       if(!current()||!checked.valid)throw new Error('请重新检索');
       const data=await api('/api/workspace-device/home/'+card.folder+'/ask',{method:'POST',quiet:true,
         json:{library_id:library,confirmed:true,allow_cloud:cloud,question:card.question,
+          ...(home.skillIds?.length?{skill_ids:[...home.skillIds]}:{}),
           excerpts:rows.map((r,i)=>({source:'片段 '+(i+1),text:r.text}))}});
-      if(current())return data.answer;
+      if(current())return data;
     }
     return {s,key,enabled,preference,changed,session,reset,lookup,show,analyze};
   }
@@ -193,8 +194,8 @@ window.HomeLocal = (() => {
           }else{
             const rows=card.rows.filter((_,i)=>selected.value.includes(i));
             if(!rows.length)return;
-            const text=await local.analyze(card,rows,cloud.value);
-            if(current())answer.value={text,sources:rows.map(cite)};
+            const result=await local.analyze(card,rows,cloud.value);
+            if(current()&&result)answer.value={text:result.answer,methods:result.methods,sources:rows.map(cite)};
           }
         }catch(e){
           if(current()){
@@ -227,6 +228,7 @@ window.HomeLocal = (() => {
         <template v-if="answer">
           <strong>AI 分析 · 本轮</strong>
           <p>{{answer.text}}</p>
+          <skill-receipt :methods="answer.methods"></skill-receipt>
           <div v-for="(source,i) in answer.sources">[{{i+1}}] {{source}}</div>
         </template>
         <template v-else-if="card.rows.length">

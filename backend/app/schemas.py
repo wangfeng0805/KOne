@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .services.scope import normalize
+from .services.work_skills import SkillIds
 from .services.expectations import normalize_rule, normalize_environments
 
 Projects = Annotated[list[str], AfterValidator(lambda v: normalize(v, projects=True))]
@@ -249,6 +250,7 @@ DesignSources = Annotated[list[Literal["knowledge", "no_database"]], Field(max_l
 
 
 class ChatRequest(BaseModel):
+    skill_ids: SkillIds = Field(default_factory=list)
     design_sources: DesignSources | None = None
     project: str = Field(default="", max_length=96)
     job_id: str | None = None

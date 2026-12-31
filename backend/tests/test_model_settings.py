@@ -224,7 +224,7 @@ def test_chatgpt_defaults_and_profile_isolation(client, monkeypatch):
     change(client, 1, scene="kasiqa.review", model="openai:gpt-5.4-mini")
     all_gpt = change(client, 2, mode="chatgpt")
     assert set(all_gpt["chatgpt_defaults"]) == set(models.SCENES)
-    assert len(all_gpt["scenes"]) == 13
+    assert len(all_gpt["scenes"]) == 14
     assert all_gpt["embedding"] == cloud["embedding"]
     for row in all_gpt["scenes"]:
         assert row["model"] == all_gpt["chatgpt_defaults"][row["key"]]

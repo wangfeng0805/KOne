@@ -21,6 +21,13 @@ node backend/tests/home-context.cjs
 node backend/tests/operation-guide.cjs
 ```
 
+首页通用技能用例 `KONE-REG-297` 至 `KONE-REG-305` 验证推荐、选择、任务隔离、模型授权和委派。第 297 条区分浏览器本地匹配技能与工作台查找参考资料的请求。第 305 条沿用上面的「会员卡相关」样例，核对点击「确认发送给 AI」之前没有模型请求。用 `KONE-REG-28`、`KONE-REG-29` 核对 14 个模型场景的默认值、推荐搭配及重置。与 `KONE-REG-108`、`KONE-REG-236` 一起复核个人指令和纯研发账号的入口。请从仓库根目录运行，使用临时库、虚构资料和模拟模型。真实模型能否按步骤回答需在获准环境单独核对。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_work_skills.py tests/test_work_skills_handoff.py tests/test_product_workspace.py tests/test_operation_guide.py tests/test_guide_updates.py tests/test_guide_impact.py)
+env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/home-skills.cjs
+```
+
 产品工作空间用例 `KONE-REG-277` 至 `KONE-REG-284` 只用隔离测试库和本机临时资料。产品、研发、测试各用独立账号，沿用同一「订单管理」产品。浏览器自动化用临时目录代替系统选择器。真实系统文件夹授权、浏览器本地网络权限与云端发送须单独复核，使用脱敏样本，未联调时明确标注。仓库根目录运行以下命令。
 
 ```bash

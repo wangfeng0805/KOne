@@ -19,6 +19,8 @@ from ..models.platform import HomeItem
 from ..services import context_suggestions
 from ..services import context_policy, delivery_review, desk_delivery, execution_assets, workspace_assistant
 from ..services.auth import current_user
+from ..services import work_skills
+from ..ai_platform.model_mode import current_mode
 
 router = APIRouter(prefix="/api/home/contexts", tags=["home"])
 NOT_FOUND = "任务或项目不存在，或当前账号已无权访问"
@@ -417,6 +419,10 @@ class Workspace:
                     dict(role="user", text=clean(item.title)),
                     dict(role="assistant", label="历史摘要", text=clean(item.text)),
                 ]
+        if detail["turns"]:
+            last = detail["turns"][-1]
+            detail["skill_ids"] = last.get("skill_ids", [])
+            detail["skill_mode"] = last.get("skill_mode", "auto")
         detail["experiences"] = self.experiences(info)
         return detail
 
@@ -756,8 +762,10 @@ def respond(db, user, body):
             project_ids=[],
         )
     project_id = folder.project_id if folder else 0
-    data = workspace_assistant.respond(db, user, body, project_id=project_id, project_ids=w.projects.keys())
-    if data.get("mode") not in ("data", "local"):
+    discussion = work_skills.recent(row.turns, current_mode()) if body.skill_ids else []
+    data = workspace_assistant.respond(db, user, body, project_id=project_id,
+                                       project_ids=w.projects.keys(), discussion=discussion)
+    if data.get("mode") not in ("data", "local", "analysis", "outline"):
         return data
     scope = type(body.context).model_validate(data.get("context", {})).model_dump(exclude_defaults=True)
     projects = {i.get("project_id") for i in data.get("items", [])}
@@ -766,7 +774,8 @@ def respond(db, user, body):
     if not projects.issubset(w.projects) or (project_id and projects - {project_id}):
         raise HTTPException(409, "查询范围与当前项目或用例库不符，请切换项目后新建任务")
     row.project_ids = sorted(set(row.project_ids) | projects | ({project_id} if project_id else set()))
-    if data.get("intent"):
+    # Method-only discussions use personal input, not a new business permission.
+    if data.get("intent") and data["intent"] != "methods":
         row.intents = sorted(set(row.intents) | {data["intent"]})
     # Store a snapshot for humans. Follow-up answers always run through current business permissions.
     lines = [data["answer"]]
@@ -775,10 +784,13 @@ def respond(db, user, body):
     if data.get("intent") in workspace_assistant.DELIVERY:
         for item in data.get("items", []):
             lines.append(" · ".join(str(item[k]) for k in ("title", "detail") if item.get(k)))
-    row.turns = row.turns + [
-        dict(role="user", text=clean(body.question)),
-        dict(role="assistant", label=data["label"], text=clean("\n".join(lines))),
-    ]
+    reply = dict(role="assistant", label=data["label"], text=clean("\n".join(lines)))
+    if body.skill_ids or body.skill_mode != "auto":
+        reply.update(skill_ids=body.skill_ids, skill_mode=body.skill_mode,
+                     skill_versions=[m["version"] for m in data.get("methods", {}).get("items", [])])
+    if data.get("intent") == "methods":
+        reply["discussion_mode"] = current_mode()
+    row.turns = row.turns + [dict(role="user", text=clean(body.question)), reply]
     row.context, row.updated, row.draft = scope, now(), ""
     db.add(row)
     save(db)

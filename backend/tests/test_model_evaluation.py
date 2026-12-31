@@ -24,7 +24,7 @@ EXPECTED = {
     "kasiqa.review": SOL, "product.review": SOL,
     "kasiqa.generate": TERRA, "kasiqa.vision": TERRA, "guide.image": TERRA,
     "kasiqa.repair": LUNA, "product.answer": LUNA, "guide.answer": LUNA,
-    "kasiqa.chat": FLASH, "workspace.intent": FLASH,
+    "kasiqa.chat": FLASH, "workspace.intent": FLASH, "workspace.methods": LUNA,
 }
 GPT_DEFAULTS = EXPECTED | {"kasiqa.chat": LUNA, "workspace.intent": LUNA}
 REQUEST = dict(model=LUNA, sample_id="4482", revision=0, confirmed=True)
@@ -69,7 +69,7 @@ def test_atomic_recommendation_and_reset(client, calls):
     assert choices == EXPECTED
     with SessionLocal() as db:
         audit = db.query(Operation).filter_by(action="修改模型配置").order_by(Operation.id.desc()).first()
-        assert "DeepSeek Flash" in audit.detail and "3 个 Luna" in audit.detail
+        assert "DeepSeek Flash" in audit.detail and "4 个 Luna" in audit.detail
     assert all({LUNA, TERRA, SOL, ASTRA} <= {o["id"] for o in s["options"] if o["available"]}
                for s in rec["scenes"])
     change(client, 2, scene="kasiqa.review", model=ASTRA)

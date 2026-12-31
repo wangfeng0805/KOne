@@ -9,6 +9,58 @@ window.HomeDesk = (() => {
     {title:'设计文档',target:'design',text:'梳理流程、接口、字段与异常处理。'},
     {title:'测试用例',target:'cases',text:'提取用例、操作步骤和预期结果，检查遗漏。'},
   ];
+  const importSkill={title:'导入离线用例',text:'自动识别 Excel、CSV 表格，预览后确认入库'};
+  const modes={auto:'智能推荐',manual:'手动指定',direct:'直接处理'};
+  const limit=3;
+  // The catalogue is read once per desk. Matching never sends the draft anywhere.
+  function useMethods(p,search,busy){
+    const h=p.state, catalog=ref([]), loading=ref(false), error=ref(''), ignored=ref(false);
+    const ids=computed(()=>h.skillIds||[]);
+    const chosen=computed(()=>ids.value.map(id=>catalog.value.find(m=>m.id===id)||{id,title:id}));
+    const matches=computed(()=>{
+      const word=search.value.trim().toLowerCase();
+      return catalog.value.filter(m=>[m.title,m.description,...m.keywords,...m.steps].join(' ').toLowerCase().includes(word));
+    });
+    const recommendation=computed(()=>{
+      if(busy.value||ignored.value||h.skillMode!=='auto'||ids.value.length>=limit)return;
+      // 和任务分流保持一致，只按本次目标推荐，避免旧参考中的关键词盖过用户意图。
+      const text=h.input.split('\n\n【任务参考',1)[0].trim().toLowerCase();
+      if(!text)return;
+      let best, score=0;
+      for(const m of catalog.value){
+        if(ids.value.includes(m.id))continue;
+        const weight=m.keywords.reduce((n,k)=>n+(text.includes(k.toLowerCase())?k.length:0),0);
+        if(weight>score){score=weight;best=m}
+      }
+      return best;
+    });
+    async function load(){
+      if(loading.value||catalog.value.length)return;
+      loading.value=true; error.value='';
+      try{
+        const data=await p.api('/api/home/skills',{quiet:true});
+        if(!data?.items?.length)throw new Error();
+        catalog.value=data.items;
+      }catch{error.value='工作方法暂时无法读取。'}
+      finally{loading.value=false}
+    }
+    Vue.onMounted(load);
+    Vue.watch(()=>h.input,value=>{if(!value.trim())ignored.value=false});
+    function mode(key){
+      if(busy.value)return;
+      h.skillMode=key;
+      if(key==='direct')h.skillIds=[];
+      ignored.value=false;
+    }
+    function toggle(id){
+      if(busy.value||h.skillMode==='direct')return;
+      const list=ids.value;
+      if(list.includes(id))h.skillIds=list.filter(k=>k!==id);
+      else if(list.length<limit)h.skillIds=[...list,id];
+      ignored.value=true;
+    }
+    return reactive({modes,limit,ids,chosen,matches,recommendation,ignored,loading,error,load,mode,toggle});
+  }
   const prompts = ['需要核对哪些业务规则？','有哪些权限和边界条件？','这项需求如何验收？'];
   const toCSV = (name, rows) => {
     const quote = s => '"'+String(s??'').replaceAll('"','""')+'"';
@@ -39,6 +91,12 @@ window.HomeDesk = (() => {
       const panel=ref(''), search=ref(''), items=ref([]), loading=ref(false), problem=ref(''), editing=ref(null);
       const busy=computed(()=>p.desk.busy||sending.value||h.optionsOpen||h.reuseSaving);
       const localOnly=computed(()=>pw?.shouldSearchLocal?.(h.input.trim(),!!(h.task||h.folderId)));
+      const methods=useMethods(p,search,busy);
+      const tools=computed(()=>p.capabilities.length?panels:{skill:panels.skill});
+      const documents=computed(()=>{
+        const rows=p.canQa?[importSkill,...presets]:presets;
+        return p.capabilities.length?rows.filter(r=>(r.title+' '+r.text).toLowerCase().includes(search.value.trim().toLowerCase())):[];
+      });
       // 卡片仅在首页隐藏。保留原始顺序和结果，供追问、侧栏和「新对话」使用。
       const hasVisibleTurns=computed(()=>h.turns.some(turn=>!turn.dismissed));
       const enabled=computed(()=>p.capabilities.length>0||p.desk.actions.length>0);
@@ -60,7 +118,8 @@ window.HomeDesk = (() => {
       }
       function clear(){
         detach(); active.value=null; p.desk.reset();
-        Object.assign(h,{threadKey:'',threadRevision:0,task:null,folderId:0});
+        Object.assign(h,{threadKey:'',threadRevision:0,task:null,folderId:0,skillIds:[],skillMode:'auto'});
+        methods.ignored=false;
         h.turns=[]; h.input=''; h.error=''; h.conversation=''; focus();
       }
       function restart(){
@@ -86,7 +145,7 @@ window.HomeDesk = (() => {
         showLatest();
       }
       function openTool(id){
-        if(busy.value || !p.capabilities.length)return;
+        if(busy.value || (!p.capabilities.length&&id!=='skill'))return;
         if(id==='upload')return picker.value?.click();
         if(Object.hasOwn(panels,id))return open(id);
       }
@@ -119,6 +178,7 @@ window.HomeDesk = (() => {
         const body=new FormData();
         body.append('file',item.file); body.append('kind',kind||item.kind);
         body.append('answers',JSON.stringify(answers));body.append('question',question);
+        body.append('skill_ids',JSON.stringify(methods.ids));
         body.append('use_model',consent.value);
         sending.value=true; h.error=''; request=new AbortController();
         try{
@@ -147,7 +207,7 @@ window.HomeDesk = (() => {
         const text=h.input.trim();
         if(doc.value)return analyze();
         if(text&&h.folderId&&!active.value&&window.ProductLinks.localIntent(text,false,true))return p.submitText();
-        if(text&&!h.folderId&&!active.value&&pw?.fromHome(text,!!(h.task||h.folderId))){h.input='';return;}
+        if(text&&!h.folderId&&!active.value&&pw?.fromHome(text,!!(h.task||h.folderId),[...methods.ids])){h.input='';return;}
         if(/(?:导入|上传|导进|导到).*(?:用例|excel|csv)|(?:用例|excel|csv).*导入/i.test(text) && !/怎么|如何|为什么|教程|失败|报错/.test(text)){
           if(!p.canQa){h.error='导入用例需要测试权限。';return}
           h.input=''; return sheet();
@@ -173,6 +233,7 @@ window.HomeDesk = (() => {
       async function open(key){
         const ticket=++serial;
         editing.value=null; panel.value=key; search.value=problem.value='';loading.value=true;
+        if(key==='skill'&&!p.capabilities.length){loading.value=false;items.value=[];return}
         try{
           // Both history entry points use the same owner, library, project and expiry checks.
           const history=key==='recent';
@@ -218,6 +279,7 @@ window.HomeDesk = (() => {
       }
       async function pick(r){
         if(busy.value)return;
+        if(r===importSkill){close();sheet();return}
         if(r.kind==='prompt'){h.input=r.text;close();focus();return}
         if(!r.kind||r.kind==='skill'){
           h.error='';
@@ -236,9 +298,9 @@ window.HomeDesk = (() => {
           close();h.contextVersion++;emit('context',data);
         }catch(e){problem.value=e.message}
       }
-      return {pw,local,restart,expanded,icons,kinds,presets,labels,panels,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
+      return {pw,local,restart,expanded,icons,kinds,presets,labels,panels,tools,documents,methods,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
         busy,localOnly,enabled,consent,hasChoices,attach,detach,submit,clear,analyze,open,close,panel,search,problem,visible,
-        loading,editing,pick,pin,remove,save,edit,sheet,title,dismiss,hasVisibleTurns,
+        loading,editing,pick,pin,remove,save,edit,sheet,title,dismiss,focus,hasVisibleTurns,
         stamp:s=>s?new Date(s).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'',
         importDoc:()=>sheet(toCSV(doc.value.file.name,result.value.cases))};
     },
@@ -253,6 +315,7 @@ window.HomeDesk = (() => {
             </button>
             <product-answer v-if="turn.productAnswer" :turn="turn.productAnswer" :api="api"></product-answer>
             <p v-else>{{turn.text}}</p>
+            <skill-receipt v-if="turn.methods" :methods="turn.methods"></skill-receipt>
             <ai-receipt :result="turn.receipt"></ai-receipt>
             <desk-result v-if="turn.result" :desk="desk" :result="turn.result"/>
             <local-results v-if="turn.localId&&turn.localId===local?.s.card?.id" :key="turn.localId" :card="local.s.card"/>
@@ -268,6 +331,7 @@ window.HomeDesk = (() => {
           </div>
           <p v-if="doc.intent" class="hc-intent">{{doc.intent}}</p>
           <p>{{result.summary}}</p>
+          <skill-receipt :methods="result.methods"></skill-receipt>
           <ai-receipt :result="result"></ai-receipt>
           <div v-for="s in result.sections" :key="s.title" class="hc-section">
             <b>{{s.title}}</b><ul><li v-for="(item,i) in s.items" :key="i">{{item}}</li></ul>
@@ -301,7 +365,7 @@ window.HomeDesk = (() => {
         <input ref="picker" type="file" hidden :accept="accept" aria-label="选择文件" @change="attach($event.target.files);$event.target.value=''">
         <small role="status" v-if="local?.s.searching">正在本机检索项目资料…</small>
         <div class="pw-home" v-if="pw?.s.product && !active && !doc && !h.task && !h.folderId">
-          <button type="button" @click="pw.open(pw.s.product.id,h.input);h.input=''" :disabled="busy">
+          <button type="button" @click="pw.open(pw.s.product.id,h.input,false,[...methods.ids]);h.input=''" :disabled="busy">
             {{pw.s.product.name}} · {{pw.s.version||'全部版本'}} · {{pw.s.online?'本机资料 '+pw.s.status.roots.length:'检查连接'}}
           </button>
           <label v-if="pw.s.status?.roots.length"><input type="checkbox" v-model="pw.s.first" @change="pw.save()"> 优先查本机</label>
@@ -312,29 +376,37 @@ window.HomeDesk = (() => {
           <button v-if="doc" type="button" :disabled="busy" @click="detach" title="移除附件">{{doc.file.name}} ×</button>
           <span v-else>请上传文档，或直接拖入这里</span>
         </div>
+        <div class="hc-context hc-method-tags" v-if="methods.chosen.length" aria-label="已选工作方法">
+          <button v-for="m in methods.chosen" :key="m.id" type="button" :disabled="busy"
+            :title="m.description" :aria-label="'移除'+m.title" @click="methods.toggle(m.id);focus()">{{m.title}} ×</button>
+        </div>
         <el-input v-model="h.input" ref="box"
           v-ghost="{channel:'home',hint:desk.hint,context:desk.s.focus||h.turns.length||h.conversation,disabled:!!doc||!!active||busy||!!h.error}" @keydown.enter="$enter($event,submit)" enterkeyhint="send" @input="h.error=''"
            type="textarea" :autosize="{minRows:2,maxRows:8}" :disabled="busy"
            :placeholder="doc?'继续追问这份文档，或选择上面的选项…':active?'可补充分析要求，也可以直接上传文件':desk.placeholder"/>
+        <div class="hc-recommend" v-if="methods.recommendation" role="status">
+          <span :title="methods.recommendation.description">推荐 · <b>{{methods.recommendation.title}}</b></span>
+          <button type="button" class="hc-link" @click="methods.toggle(methods.recommendation.id);focus()">采纳</button>
+          <button type="button" class="hc-link" @click="methods.ignored=true;focus()">忽略</button>
+          <small>采纳后沿用当前模型设置</small>
+        </div>
         <div v-if="doc" class="hc-model"><label><input type="checkbox" v-model="consent" :disabled="busy">用模型深入分析</label>
           <span>{{consent?'本次追问会提交文档节选和确认项，按平台模式可能使用云端模型。':'默认在本机分析，历史只保留摘要。'}}</span>
         </div>
         <div class="ai-start-row">
-          <div class="hc-tools" v-if="enabled">
-            <template v-if="capabilities.length">
-            <button type="button" :disabled="busy" :title="'上传文件 · '+accept" @click="picker.click()">
+          <div class="hc-tools">
+            <button v-if="capabilities.length" type="button" :disabled="busy" :title="'上传文件 · '+accept" @click="picker.click()">
               <svg viewBox="0 0 24 24"><path :d="icons.attach"/></svg>上传文件
             </button>
-            <button v-for="(name,key) in panels" type="button" :disabled="busy" @click="open(key)">
+            <button v-for="(name,key) in tools" type="button" :disabled="busy" @click="open(key)">
               <svg viewBox="0 0 24 24"><path :d="icons[key]"/></svg>{{name}}
             </button>
-            </template>
             <button v-if="desk.story?.enabled" type="button" class="sp-entry" :disabled="busy" @click="desk.story.show()">需求全景</button>
             <button v-if="desk.collab.enabled" type="button" class="wc-entry" :disabled="busy" @click="desk.collab.show()">
               <svg viewBox="0 0 24 24"><path :d="icons.collaboration"/></svg>任务协作
               <strong v-if="desk.collab.s.unread" :aria-label="desk.collab.s.unread+' 条未读消息'">{{desk.collab.s.unread}}</strong>
             </button>
-            <button v-if="h.turns.length||doc||active" type="button" :disabled="busy" @click="restart">
+            <button v-if="h.turns.length||doc||active||methods.ids.length||h.skillMode!=='auto'" type="button" :disabled="busy" @click="restart">
               <svg viewBox="0 0 24 24"><path :d="icons.add"/></svg>新对话
             </button>
           </div>
@@ -374,18 +446,40 @@ window.HomeDesk = (() => {
         <template v-else>
           <div class="hc-bar">
             <input v-model="search" type="search" :placeholder="'搜索'+panels[panel]" :aria-label="'搜索'+panels[panel]">
-            <el-button v-if="panel==='skill'" type="primary" @click="edit()">新建 Skill</el-button>
+            <el-button v-if="panel==='skill' && capabilities.length" type="primary" @click="edit()">新建 Skill</el-button>
             <template v-if="panel==='prompt'">
               <el-button v-if="h.input.trim()" type="primary" :disabled="loading" @click="save({kind:'prompt',title:title(h.input),text:h.input.trim(),target:'auto'})">收藏当前提问</el-button>
               <el-button v-else type="primary" @click="edit()">新增提问</el-button>
             </template>
           </div>
-          <div v-if="!search && panel==='skill'" class="hc-list">
-            <small>内置技能</small>
-            <button v-if="canQa" @click="close();sheet()"><b>导入离线用例</b><span>自动识别 Excel、CSV 表格，预览后确认入库</span></button>
-            <button v-for="r in presets" @click="pick(r)"><b>{{r.title}}</b><span>{{r.text}}</span></button>
-            <small>我的技能</small>
-          </div>
+          <template v-if="panel==='skill'">
+            <div class="hc-modes" role="group" aria-label="工作方法模式">
+              <button v-for="(name,key) in methods.modes" :key="key" type="button" :disabled="busy"
+                :aria-pressed="h.skillMode===key" @click="methods.mode(key)">{{name}}</button>
+            </div>
+            <div class="hc-method-heading"><b>工作方法</b>
+              <small>{{h.skillMode==='direct'?'本次任务不使用工作方法':h.skillMode==='manual'?'仅使用勾选的方法':'按输入推荐，采纳后生效'}}</small>
+            </div>
+            <p v-if="methods.loading" role="status">正在读取工作方法…</p>
+            <p v-else-if="methods.error" class="hc-warning" role="alert">{{methods.error}}<button @click="methods.load">重试</button></p>
+            <p v-else-if="!methods.matches.length && !documents.length && !visible.length && !loading">没有匹配的技能</p>
+            <div class="hc-method" v-for="m in methods.matches" :key="m.id">
+              <label>
+                <input type="checkbox" :checked="methods.ids.includes(m.id)" :aria-label="m.title"
+                  :disabled="busy || h.skillMode==='direct' || (methods.ids.length>=methods.limit&&!methods.ids.includes(m.id))"
+                  @change="methods.toggle(m.id)">
+                <div><b>{{m.title}}</b><p>{{m.description}}</p></div>
+              </label>
+              <details><summary :aria-label="m.title+'的步骤'">步骤</summary>
+                <ol><li v-for="step in m.steps">{{step}}</li></ol>
+              </details>
+            </div>
+            <div v-if="capabilities.length" class="hc-list">
+              <small v-if="documents.length">文档技能</small>
+              <button v-for="r in documents" :key="r.title" @click="pick(r)"><b>{{r.title}}</b><span>{{r.text}}</span></button>
+              <small v-if="!search || visible.length">我的技能</small>
+            </div>
+          </template>
           <div class="hc-list" v-if="!search && panel==='prompt'">
             <small>常用场景</small>
             <button v-for="text in prompts" @click="pick({kind:'prompt',text})"><b>{{text}}</b></button>
@@ -405,8 +499,14 @@ window.HomeDesk = (() => {
             </div>
             </template>
             <p v-if="loading">正在读取…</p>
-            <p v-else-if="!visible.length">{{search?'没有匹配的记录':'暂无个人记录'}}</p>
+            <p v-else-if="!visible.length && (panel!=='skill'||(!search&&capabilities.length))">{{search?'没有匹配的记录':'暂无个人记录'}}</p>
             <small v-if="panel==='recent'">可查看最近 100 条首页记录{{canQa?'和测试任务':''}}。产品问题需重新提问以核对最新授权。</small>
+          </div>
+        </template>
+        <template #footer v-if="panel==='skill'&&!editing">
+          <div class="hc-method-footer">
+            <small role="status">已选 {{methods.ids.length}} 项 · 最多 {{methods.limit}} 项</small>
+            <el-button type="primary" @click="close">完成</el-button>
           </div>
         </template>
       </el-dialog>

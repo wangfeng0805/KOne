@@ -104,7 +104,7 @@ def test_manual(client):
     assert "rd_track_plan" in guide.BY_ID["rd_qa"]["related"]
     assert "跟踪计划" in md.text and "正式绑定" in md.text
     assert "rd_testing" in guide.BY_ID["rd_qa"]["related"]
-    for source in ("work_sidebar", "navigation", "home_files", "simple_workspace", "product_workspace"):
+    for source in ("work_sidebar", "navigation", "home_files", "simple_workspace", "product_workspace", "work_skills"):
         assert "home_local" in guide.BY_ID[source]["related"]
         assert source in guide.BY_ID["home_local"]["related"]
     assert "不授予目录权限" not in md.text
@@ -120,6 +120,7 @@ def test_manual(client):
     assert "rd_project" in guide.BY_ID["roles"]["related"]
     assert "desk_assistant" in guide.BY_ID["navigation"]["related"]
     for new, sources in [
+        ("work_skills", ("navigation", "routing", "home_shortcuts", "home_files", "work_sidebar", "context_suggestions", "scene_models")),
         ("story_desk", ("desk_assistant", "rd_matrix", "routing")),
         ("story_links", ("story_desk", "pool")),
         ("group_decisions", ("decision", "edit", "matrix")),
@@ -155,6 +156,9 @@ def test_navigation_paths_in_manual(client):
                               "解除授权", "上次查询", "查看变化", "已查阅", "确认发送", "允许本次发送到云端模型",
                               "AI Native 首页", "选择产品", "记住来源", "常用资料", "取消记忆"),
         "navigation": ("首页", "首页概览", "返回首页", "传统风格", "AI Native 风格", "退出登录"),
+        "work_skills": ("工作方法", "搜索技能", "步骤", "智能推荐", "采纳", "忽略", "手动指定", "最多 3 项",
+                        "直接处理", "新任务", "资料库", "账号", "头脑风暴", "需求澄清", "制定计划", "系统化排查",
+                        "测试驱动", "反向评审", "多方案对比", "影响范围分析", "交付前验证", "复盘总结", "信息整理", "多角色评审"),
         "routing": ("最多三项", "生成测试用例", "组织用例评审", "我的 Bug", "写 PRD", "查产品规则",
                     "查研发进度", "研发人员", "多个岗位", "通用提示", "文档技能"),
         "simple_workspace": ("个人设置 → 本地记忆", "个人设置 → 我的记忆", "Ctrl+K", "⌘K", "业务规则",
@@ -168,7 +172,7 @@ def test_navigation_paths_in_manual(client):
         "knowledge_access": ("平台管理 → 成员与权限 → 安全事件",),
         "schedule": ("平台管理 → AI 服务 → 数字员工调度",),
         "modes": ("平台管理 → AI 服务 → 模型配置", "ChatGPT 模式"),
-        "scene_models": ("平台管理 → AI 服务 → 模型配置", "四种模式", "应用推荐搭配"),
+        "scene_models": ("平台管理 → AI 服务 → 模型配置", "四种模式", "应用推荐搭配", "首页工作方法", "14 个场景"),
         "model_evaluation": ("平台管理 → AI 服务 → 模型配置", "AI 服务 → AI 调用与反馈 → 调用统计"),
         "credentials": ("平台管理 → AI 服务 → 模型配置 → 云端密钥", "OpenAI"),
         "ai_usage": ("平台管理 → AI 服务 → AI 调用与反馈", "调用统计", "Token 消耗", "成本统计", "反馈与采纳率"),
@@ -212,6 +216,22 @@ def test_chapter_questions(client):
         ("navigation", "怎么退出登录？", "个人设置"),
         ("navigation", "个人设置里有哪些功能？", "我的意见"),
         ("navigation", "首页有哪些快捷操作？", "产品知识问答"),
+        ("work_skills", "首页推荐的技能会自动使用吗？", "采纳"),
+        ("work_skills", "技能的智能推荐和推荐参考有什么区别？", "确认复用"),
+        ("work_skills", "如何同时使用多个技能？", "最多 3 项"),
+        ("work_skills", "怎样移除一个技能或关闭本次推荐？", "直接处理"),
+        ("work_skills", "追问时需要重新选技能吗？", "资料库"),
+        ("work_skills", "头脑风暴追问时能参考几轮对话？", "最近连续 3 轮"),
+        ("work_sidebar", "继续原任务能找回勾选的技能吗？", "上次发送"),
+        ("modes", "普通账号能单独切换首页工作方法的模型模式吗？", "普通账号跟随平台"),
+        ("work_skills", "选了技能为什么查进度时没有调用模型？", "业务数据"),
+        ("work_skills", "用头脑风暴设计方案时会读取业务资料吗？", "不读取业务库"),
+        ("work_skills", "工作方法暂时无法读取怎么办？", "重试"),
+        ("work_skills", "选择技能后会自动把项目里的本地资料发给模型吗？", "确认发送给 AI"),
+        ("home_local", "用工作方法分析项目里的本地资料要怎么操作？", "所选方法"),
+        ("work_skills", "选了交付前验证就能自动发版吗？", "审核"),
+        ("home_shortcuts", "工作方法、文档技能和我的技能有什么区别？", "个人指令"),
+        ("home_files", "选了工作方法会自动把文档发给模型吗？", "用模型深入分析"),
         ("work_sidebar", "怎么收起首页左侧栏？", "展开"),
         ("work_sidebar", "首页对话怎么右键置顶或重命名？", "取消置顶"),
         ("work_sidebar", "右键删除对话会删掉测试任务吗？", "测试任务"),
@@ -438,6 +458,9 @@ def test_chapter_questions(client):
         ("collaboration", "停止协作会撤销工时吗？", "保留"),
         ("routing", "首页点用模型识别会发送哪些内容？", "问题"),
         ("scene_models", "管理员在哪里设置首页意图识别模型？", "首页意图识别"),
+        ("scene_models", "管理员在哪里设置首页工作方法模型？", "首页工作方法"),
+        ("ai_activity", "怎么核对首页工作方法实际用了哪个模型？", "AI 处理过程"),
+        ("scene_models", "推荐搭配会把首页工作方法切到 DeepSeek 吗？", "仍用 GPT-6 Luna"),
         ("modes", "如何一键切换到 ChatGPT 模式？", "GPT-6"),
         ("modes", "点击 ChatGPT 模式没有反应怎么办？", "刷新配置"),
         ("credentials", "云端视觉已配置，为什么还不能切换 ChatGPT 模式？", "独立"),
@@ -832,6 +855,8 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("首页怎么同时提交多个测试问题？", "tabs"),
         ("首页怎么同时提交多个任务？", "tabs"),
         ("首页工作侧栏如何展开？", "work_sidebar"),
+        ("怎么在首页手动指定技能？", "work_skills"),
+        ("如何关闭技能的智能推荐？", "work_skills"),
         ("怎么用以此新建复用方法？", "work_sidebar"),
         ("首页新任务怎么查看推荐参考？", "context_suggestions"),
         ("如何取消复用当前任务参考？", "context_suggestions"),
@@ -1329,6 +1354,8 @@ def test_guide_current_paths_and_discovery():
     assert "点击 ChatGPT 模式没有反应怎么办" in guide.manual()
     assert "云端视觉已配置" in guide.manual()
     assert "小卡对话和首页意图识别" in guide.manual()
+    assert "其余 12 个场景" in guide.excerpt(guide.BY_ID["scene_models"])
+    assert "13 个场景" not in guide.manual()
     assert "默认用 GPT-5.4" not in guide.manual()
     assert "恢复为 GPT-5.4" not in guide.manual()
     for phrase in ("模型对比评测", "应用推荐搭配", "GPT-6.3 Astra", "确认评测", "全部切回 ChatGPT"):
@@ -1378,6 +1405,17 @@ def test_guide_current_paths_and_discovery():
     ('怎么用 Tab 补齐上次的问题？', 'simple_workspace', '灰字'),
     ('怎样清空本地记忆又保留历史对话？', 'simple_workspace', '本地记忆'),
     ('如何在首页创建自己的 Skill？', 'home_shortcuts', '新建 Skill'),
+    ('首页怎么用头脑风暴技能？', 'work_skills', '手动指定'),
+    ('怎样编辑个人指令？', 'home_shortcuts', '我的技能'),
+    ('我的技能在哪里？', 'home_shortcuts', '新建 Skill'),
+    ('如何编辑我的技能？', 'home_shortcuts', '编辑'),
+    ('文档技能怎么使用？', 'home_files', '选择需求文档'),
+    ('头脑风暴怎么用？', 'work_skills', '多方案对比'),
+    ('为什么不能勾选第四个技能？', 'work_skills', '最多 3 项'),
+    ('如何打开首页技能？', 'work_skills', '工作方法'),
+    ('如何切换首页工作方法模型？', 'scene_models', '首页工作方法'),
+    ('怎样查看通用技能的步骤？', 'work_skills', '搜索技能'),
+    ('怎么移除已选技能？', 'work_skills', '×'),
     ('怎么从首页导入离线用例？', 'case_import', '智能导入'),
     ('默认路径是什么？', 'case_import', '暂不分模块'),
     ('怎样继续上次的聊天？', 'home_shortcuts', '历史对话'),
@@ -1643,6 +1681,8 @@ def test_no_confident_answer_for_unknown_or_task_specific_questions():
     assert guide.direct_match("我的项目里有多少本地文件？") is None
     assert guide.direct_match("帮我删除会员卡项目里的对话 #123") is None
     assert guide.direct_match("帮我从本地资料中查次卡转赠规则") is None
+    assert guide.direct_match("帮我用头脑风暴技能设计次卡转赠方案") is None
+    assert guide.direct_match("用多角色评审检查需求 #4482 是否能发版") is None
     assert guide.direct_match("帮我继续原任务 #4482 并提交测试结果") is None
     assert guide.direct_match("把上下文保留策略改成 360 天") is None
     assert guide.direct_match("帮我确认复用 #4482 的上次测试结果") is None
@@ -1697,7 +1737,7 @@ def test_screenshot_context_with_expanded_handbook(client, monkeypatch):
     for key in ("story_desk", "story_impact", "story_checks", "risk_followup", "prd_precheck", "rd_review", "prd_editor",
                 "business_rules", "group_decisions", "rd_cockpit", "ai_efficiency",
                 "home_local", "work_sidebar", "product_workspace",
-                "navigation", "simple_workspace", "admin", "roles", "ai_usage", "feedback", "context_suggestions"):
+                "navigation", "simple_workspace", "work_skills", "admin", "roles", "ai_usage", "feedback", "context_suggestions"):
         response = client.post("/api/guide/ask", data={"article_id": key, "question": question},
                                files=screenshot(), headers={"X-AI-Mode": "hybrid"})
         assert response.json()["route"] == "model" and sent[-1]["question"] == question

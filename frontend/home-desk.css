@@ -72,6 +72,29 @@
 .hc-edit{gap:14px}
 .hc-edit textarea{resize:vertical}
 .hc-edit>div{text-align:right}
+.hc-recommend,.hc-method-heading,.hc-method-footer{display:flex;align-items:center;gap:8px}
+.hc-recommend{margin-top:6px;font-size:13px;color:#496486;flex-wrap:wrap}
+.hc-recommend b{color:#254b83}
+.hc-recommend small{font-size:12px;color:#586f91}
+.hc-recommend button{padding:5px 8px;font-size:13px}
+.hc-recommend button:first-of-type{background:#eaf2ff;color:#174eb8}
+.hc-modes{display:flex;padding:3px;gap:3px;border-radius:10px;background:#eff4fb}
+.hc-panel .hc-modes button{flex:1;justify-content:center;padding:7px 2px}
+.hc-modes button[aria-pressed=true]{background:white;box-shadow:0 1px 3px #15347722;color:#174eb8;font-weight:600}
+.hc-method-heading,.hc-method-footer{justify-content:space-between}
+.hc-method-heading{margin:17px 0 6px;color:#254265}
+.hc-method-footer{border-top:1px solid #e4eaf3;padding-top:13px}
+.hc-method-footer small{font-variant-numeric:tabular-nums}
+.hc-method{position:relative;border-top:1px solid #e4eaf3;color:#223f67;line-height:1.5}
+.hc-method label{display:flex;align-items:baseline;padding:11px 64px 11px 6px;gap:10px;cursor:pointer}
+.hc-method label:hover,.hc-method:has(:checked){background:#f5f9ff}
+.hc-method label:has(:disabled){cursor:default}
+.hc-method input[type=checkbox]{appearance:auto;accent-color:#245dcb;width:16px;height:16px;margin:0;align-self:flex-start;flex:none;transform:translateY(2px)}
+.hc-method p,.hc-method ol{font-size:13px;color:#516a8a;overflow-wrap:anywhere;text-wrap:pretty}
+.hc-method p{margin:3px 0 0}
+.hc-method summary{position:absolute;top:4px;right:0;cursor:pointer;padding:8px 5px;font-size:13px;color:#2254ae}
+.hc-method ol{margin:0 0 12px 32px;padding:8px 12px 8px 29px;border-radius:8px;background:#f1f6fc;line-height:1.75}
+.hc-method summary:focus-visible,.hc-method input:focus-visible{outline:2px solid #306cf5;outline-offset:2px}
 @media(max-width:670px){
   .hc-composer .ai-start-row{gap:8px}
   .hc-tools{margin:0;width:100%;gap:1px;justify-content:space-between}

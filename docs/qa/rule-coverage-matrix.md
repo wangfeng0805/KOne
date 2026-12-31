@@ -16,7 +16,7 @@
 | `R-WS-07` 登录与密码重置 | `test_core.py`, `test_isolation.py` | — | `KONE-REG-05` | 重置管理员密码后旧 72h JWT 失效策略待加固 |
 | `R-WS-08` 演示态强隔离 | — | `p0-workbench.cjs` | `KONE-REG-04` | 无显著缺口 |
 | `R-WS-09` 文档澄清 | `test_home_documents.py` | `home-files.cjs` | `KONE-REG-105` | 核对真实模板的标题和章节识别 |
-| `R-WS-10` 文档模型分析 | `test_home_documents.py` | — | `KONE-REG-106` | 仅在获准环境用脱敏文档实测模型、费用与引用质量 |
+| `R-WS-10` 文档模型分析 | `test_home_documents.py`、`test_work_skills_handoff.py` | `home-skills.cjs` | `KONE-REG-106`、`KONE-REG-301` | 仅在获准环境用脱敏文档实测模型、费用与引用质量 |
 | `R-WS-11` 常用提问与个人技能 | `test_home_shelf.py`、`test_home_documents.py` | `home-files.cjs` | `KONE-REG-108` | 切换浏览器后核对同一账号的收藏与技能 |
 | `R-WS-12` 历史与权限 | `test_home_shelf.py`、`test_workbench_roles.py` | `home-files.cjs` | `KONE-REG-109` | 实际岗位变更后复核测试任务和知识权限 |
 | `R-WS-13` 首页分流、消歧和模型建议 | `test_workspace_assistant.py` | `workspace-assistant.cjs` | `KONE-REG-116`、`KONE-REG-117` | 真实模型建议的准确性及费用需按当前模式另测 |
@@ -31,7 +31,7 @@
 | `R-WS-22` 协作结束 | `test_collaboration.py`、`test_collaboration_rules.py` | `workspace-collaboration.cjs`、`collaboration-live.cjs` | `KONE-REG-135` | 停止与自动完成均不回滚业务、不再催办 |
 | `R-WS-23` 首页快捷入口与岗位提示 | `test_workbench_roles.py` | `simple-workspace.cjs`、`workspace-assistant.cjs`、`navigation.cjs`、`home-files.cjs` | `KONE-REG-149` | 切换账号核对首页入口和空输入框示例，覆盖多岗位、无岗位、权限受限及技能和附件提示 |
 | `R-WS-24` 继续上次、今日待办和进度 | `test_work_report.py`, `test_home_progress.py`, `test_operation_guide.py`, `test_collaboration.py`, `test_desk_delivery.py`, `test_personal_inbox.py`, `test_qa_inbox.py`, `test_support.py` | `next-work.cjs`, `ai-work-report.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs`, `plans-and-reviews.cjs`, `execution-center.cjs` | `KONE-REG-150`, `KONE-REG-214`, `KONE-REG-248`, `KONE-REG-249`, `KONE-REG-250`, `KONE-REG-251`, `KONE-REG-252`, `KONE-REG-253`, `KONE-REG-254`, `KONE-REG-255`, `KONE-REG-256` | 核对两种首页入口、来源筛选、权限回收及跨库隔离。验证查看待办不会提交审批、入库或发布 |
-| `R-WS-25` 全部功能与快捷键 | `test_workbench_roles.py`, `test_operation_guide.py` | `simple-workspace.cjs`, `navigation.cjs` | `KONE-REG-151`, `KONE-REG-236`, `KONE-REG-257` | 核对新旧名称、子项、规划项与换号过滤，检查驾驶舱、效能评估、业务规则、产品问答弹窗、测试执行中心及测试看板、测试报告和测试资产等搜索别名，复核 macOS 与 Windows 的快捷键及编辑器焦点 |
+| `R-WS-25` 全部功能与快捷键 | `test_workbench_roles.py`, `test_operation_guide.py` | `simple-workspace.cjs`, `navigation.cjs` | `KONE-REG-151`, `KONE-REG-236`, `KONE-REG-257` | 核对新旧名称、子项、规划项与换号过滤。纯研发可使用工作方法，文档与个人技能仍按权限隐藏。检查驾驶舱、效能评估、业务规则、产品问答弹窗、测试执行中心及测试看板、测试报告和测试资产等搜索别名，复核 macOS 与 Windows 的快捷键及编辑器焦点 |
 | `R-WS-26` 上下文与补全 | — | `assist-memory.cjs`、`simple-workspace.cjs` | `KONE-REG-152` | 用真实中文输入法核对组合键、选区和长文本滚动 |
 | `R-WS-27` 本地记忆与隔离 | `test_operation_guide.py` | `assist-memory.cjs`, `navigation.cjs` | `KONE-REG-153`, `KONE-REG-233` | 核对个人设置中的两类记忆、共享浏览器换号、存储禁用与过期清理 |
 | `R-WS-28` 本地需求全景 | `test_story_desk.py`, `test_operation_guide.py` | `story-desk.cjs`, `p0-workbench.cjs` | `KONE-REG-168`, `KONE-REG-169` | 真实需求优先，显式切换流程演示。同号禅道、同名跨团队和访问权变更分别核对 |
@@ -43,12 +43,14 @@
 | `R-WS-34` 跨来源需求全景 | `test_panorama.py`, `test_panorama_external.py`, `test_operation_guide.py` | `unified-panorama.cjs`, `story-desk.cjs` | `KONE-REG-237`, `KONE-REG-238` | 核对分页、账号和库隔离、关联资料及本地发版与禅道快照。 |
 | `R-WS-35` 本地与禅道需求关联 | `test_panorama.py`, `test_panorama_external.py`, `test_operation_guide.py` | `unified-panorama.cjs`, `story-desk.cjs` | `KONE-REG-239`, `KONE-REG-240` | 验证人工确认、取消、同类型与同库约束、冲突和权限回收。 |
 | `R-WS-36` 个人工作侧栏 | `test_home_context.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-269`、`KONE-REG-270`、`KONE-REG-290` | 核对收起、查找、对话右键菜单、置顶和删除边界、个人分组与研发项目权限。 |
-| `R-WS-37` 继续原任务 | `test_home_context.py`、`test_home_shelf.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-271`、`KONE-REG-272` | 按来源核对续接、重查、摘要与撤权后的隔离。 |
+| `R-WS-37` 继续原任务 | `test_home_context.py`、`test_home_shelf.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-271`、`KONE-REG-272`、`KONE-REG-304` | 按来源核对工作方法恢复、续接、重查、摘要与撤权后的隔离。 |
 | `R-WS-38` 以此新建 | `test_home_context.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-273` | 核对新目标与复用方法，旧证据、结论、对话及授权均不带入。 |
 | `R-WS-39` 个人项目本地授权 | `test_home_local.py`、`test_workspace_device.py`、`test_workspace_index.py`、`test_operation_guide.py` | `home-local.cjs` | `KONE-REG-285`、`KONE-REG-286`、`KONE-REG-287` | 实机复核多选与取消、受限文件、切换账号及资料库、换设备、撤权与旧凭证。 |
-| `R-WS-40` 项目内对话自动检索 | `test_home_local.py`、`test_workspace_index.py`、`test_operation_guide.py` | `home-local.cjs` | `KONE-REG-287`、`KONE-REG-288`、`KONE-REG-289` | 核对重查新版、无权与离线状态、引文范围及历史回读。模型使用模拟响应，真实云端发送另行验证。 |
+| `R-WS-40` 项目内对话自动检索 | `test_home_local.py`、`test_workspace_index.py`、`test_operation_guide.py` | `home-local.cjs` | `KONE-REG-287`、`KONE-REG-288`、`KONE-REG-289`、`KONE-REG-305` | 核对重查新版、无权与离线状态、引文范围及历史回读。模型使用模拟响应，真实云端发送另行验证。 |
 | `R-WS-41` 新任务自动推荐 | `test_context_suggestions.py`、`test_operation_guide.py` | `context-suggestions.cjs` | `KONE-REG-291` 至 `KONE-REG-293` | 核对分组与版本、相似任务来源、推荐理由、权限与保留期限。快速改写目标后复查。 |
 | `R-WS-42` 确认复用 | `test_context_suggestions.py`、`test_operation_guide.py` | `context-suggestions.cjs` | `KONE-REG-294` 至 `KONE-REG-296` | 对照预览、确认、插入和发送，复查清空、资料变化和撤权后的处理。 |
+| `R-WS-43` 通用技能选择 | `test_work_skills.py`、`test_operation_guide.py` | `home-skills.cjs`、`navigation.cjs` | `KONE-REG-297`、`KONE-REG-298`、`KONE-REG-299` | 区分技能推荐与参考资料复用。核对本地匹配、主动采纳、组合上限、步骤、直接处理、追问和跨任务隔离。切换资料库与岗位复核。 |
+| `R-WS-44` 通用技能的应用与授权 | `test_work_skills.py`、`test_work_skills_handoff.py`、`test_product_workspace.py`、`test_home_local.py`、`test_operation_guide.py` | `home-skills.cjs` | `KONE-REG-300`、`KONE-REG-301`、`KONE-REG-302`、`KONE-REG-303`、`KONE-REG-304`、`KONE-REG-305` | 核对原始提问、本机命中与片段确认、模型与直答标识、异常输入和委派审核。真实模型对步骤的遵循情况需在获准环境复核。 |
 
 ## 02 · 用例资产管理、检索与交付（`R-CASE-*`）
 
@@ -174,7 +176,7 @@
 | PRD 规则 | 后端自动化（`backend/tests/`） | 浏览器自动化（`backend/tests/`） | L2 回归用例 | 真实联调 / 覆盖缺口 |
 |---|---|---|---|---|
 | `R-GOV-01` 四种模式、旧版后端升级提示、账号权限与云端推理和向量限制 | `test_model_settings.py`, `test_model_modes.py`, `test_mode_dispatch.py`, `test_mode_embedding.py`, `test_chatgpt_runtime.py` | `model-modes.cjs`, `model-settings.cjs` | `KONE-REG-28` | 真实本机 Ollama `qwen3.8:27b` 队列并发等待与超时实测 |
-| `R-GOV-02` 密钥解密检查、Sol / Astra 工具结果回传、ChatGPT 首次切换与恢复时按场景使用 GPT-6、手选 GPT-5.4、保存选择、推荐搭配双服务校验与整批应用、图片外发与降级 | `test_model_settings.py`, `test_chatgpt_runtime.py`, `test_model_evaluation.py`, `test_cloud_retry.py`, `test_workspace_assistant.py`, `test_story_impact.py`, `test_prd_precheck_engine.py` | `model-settings.cjs`, `prd-editor.cjs`, `delivery-review.cjs` | `KONE-REG-28`、`KONE-REG-29`、`KONE-REG-117`、`KONE-REG-177`、`KONE-REG-182`、`KONE-REG-184`、`KONE-REG-185` | 抽检 GPT 图文请求，核对小卡对话和首页意图识别在默认、推荐、重置后依次调用 Luna、DeepSeek Flash、Luna，另验独立云端视觉模型（`VISION_API_KEY`） |
+| `R-GOV-02` 密钥解密检查、Sol / Astra 工具结果回传、ChatGPT 首次切换与恢复时按场景使用 GPT-6、手选 GPT-5.4、保存选择、推荐搭配双服务校验与整批应用、图片外发与降级 | `test_model_settings.py`, `test_chatgpt_runtime.py`, `test_model_evaluation.py`, `test_cloud_retry.py`, `test_workspace_assistant.py`, `test_work_skills.py`, `test_story_impact.py`, `test_prd_precheck_engine.py` | `model-settings.cjs`, `prd-editor.cjs`, `delivery-review.cjs` | `KONE-REG-28`、`KONE-REG-29`、`KONE-REG-117`、`KONE-REG-177`、`KONE-REG-182`、`KONE-REG-184`、`KONE-REG-185`、`KONE-REG-304` | 核对首页工作方法在默认及推荐搭配下均用 Luna。抽检 GPT 图文请求，核对小卡对话和首页意图识别在默认、推荐、重置后依次调用 Luna、DeepSeek Flash、Luna，另验独立云端视觉模型（`VISION_API_KEY`） |
 | `R-GOV-03` OpenAI 独立密钥与视觉密钥区分、配置引导、DeepSeek 防误填与历史误配拦截、自定义域名兼容、Fernet 加密与 HTTPS | `test_model_settings.py`, `test_chatgpt_runtime.py`, `test_model_evaluation.py` | `model-settings.cjs` | `KONE-REG-29` | 反向代理 HTTPS 环境下密钥修改与备份恢复演练 |
 | `R-GOV-04` AI 调用与反馈、模型对比评测、用量、计费日历、GPT 缓存与长输入计价 | `test_model_billing.py`, `test_chatgpt_runtime.py`, `test_model_evaluation.py`, `test_platform.py`, `test_runtime_logs.py`, `test_operation_guide.py` | `model-settings.cjs`, `model-metrics.cjs`, `navigation.cjs` | `KONE-REG-29`, `KONE-REG-235` | 核对页内四个视图的个人和团队范围，抽查真实模型权限、API 账单与额度。用脱敏样本人工复核误判与遗漏 |
 | `R-GOV-05` AI 执行追踪（仅管理员） | `test_execution_trace.py`, `test_trace_feedback.py`, `test_review_dispatch.py` | `execution-trace.cjs`, `trace-feedback.cjs` | `KONE-REG-30`, `KONE-REG-195` | 核对普通任务追踪与内部研发任务的敏感字段隔离 |

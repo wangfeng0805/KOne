@@ -91,7 +91,7 @@ def home_ask(folder_id: int, body: Analysis, response: Response, db: Session = D
     response.headers["Cache-Control"] = "private, no-store"
     _personal(db, user, folder_id, body.library_id)
     return analyze_excerpts(user, "个人项目", [], body.confirmed, body.allow_cloud,
-                            body.question, [row.model_dump() for row in body.excerpts])
+                            body.question, [row.model_dump() for row in body.excerpts], skill_ids=body.skill_ids)
 
 
 @router.post("/ticket")

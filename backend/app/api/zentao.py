@@ -15,6 +15,7 @@ from ..db import get_db
 from ..services.ai_safety import check_request
 from ..models import Attachment, GenerationJob, Library, Operation, User
 from ..schemas import DesignSources
+from ..services.work_skills import SkillIds
 from ..services import jobs, matrix_batches, yuque_browser, yuque_agent, review_files
 from ..services import external_docs as ext
 from ..services.auth import require_qa
@@ -26,6 +27,7 @@ router.websocket("/integrations/yuque/reader")(yuque_agent.connect)
 
 class StoryReq(BaseModel):
     url: str
+    skill_ids: SkillIds = Field(default_factory=list)
     design_sources: DesignSources = Field(default_factory=list)
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     library_id: int = Field(default=1, ge=1)
@@ -173,14 +175,16 @@ def _queue_story(body: StoryReq, db: Session, user: User) -> dict:
     options = body.model_dump(exclude={"request_id"})
     job = jobs.create(db, user.username, f"#{info['story_id']} 禅道需求", "reading", [])
     job.id = key
-    job.state.update(personal_story=options, library_id=body.library_id, design_sources=body.design_sources)
+    job.state.update(personal_story=options, library_id=body.library_id, design_sources=body.design_sources,
+                     skill_ids=body.skill_ids)
     jobs.append(job, body.note or f"禅道需求 #{info['story_id']}", role="user")
     try:
         db.flush()
     except IntegrityError:
         db.rollback()
         existing = jobs.load(db, user.username, key)
-        if existing.state.get("personal_story") != options:
+        previous = existing.state.get("personal_story") or {}
+        if {"skill_ids": [], **previous} != options:
             raise HTTPException(409, "本次请求已提交，请重新发起新任务")
         return dict(job_id=existing.id, status=existing.status)
     # 个人任务没有员工分配记录，借助同一事务的操作记录防止已删除的任务被重复提交。
@@ -224,7 +228,7 @@ def read_story(body: StoryReq, response: Response,
         raise
     job = jobs.story_job(db, user.username, result)
     tracing.read_snapshot(db, job, jobs.card_of(job, "zentao_story"), started)
-    job.state["design_sources"] = body.design_sources
+    job.state.update(design_sources=body.design_sources, skill_ids=body.skill_ids)
     record(db, user.username, "读取禅道需求", f"任务 {job.id}")
     db.commit()
     return dict(result, job_id=job.id)

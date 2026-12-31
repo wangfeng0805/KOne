@@ -29,7 +29,7 @@ const root = path.resolve(__dirname, '../../frontend');
     ];
     const scenes={'kasiqa.coverage':'测试点提取','kasiqa.analyze':'需求分析','kasiqa.generate':'用例生成',
       'kasiqa.chat':'小卡对话','kasiqa.resolve':'规则澄清','kasiqa.review':'用例自检','kasiqa.repair':'草稿修复',
-      'kasiqa.vision':'附件图片识别','product.answer':'产品问答','workspace.intent':'首页意图识别',
+      'kasiqa.vision':'附件图片识别','product.answer':'产品问答','workspace.intent':'首页意图识别','workspace.methods':'首页工作方法',
       'product.review':'PRD 智能评审','guide.answer':'操作指引问答','guide.image':'操作指引截图'};
     let revision=0, mode='hybrid', online=true, reads=0, status=200, release, legacy=false;
     const policy={};
@@ -58,7 +58,7 @@ const root = path.resolve(__dirname, '../../frontend');
               const available=isLocal?online:keys[opt.provider==='vision'?1:opt.provider==='openai'?3:0].configured;
               return {...opt,available,reason:available?'':isLocal?'Ollama 未连接':'未配置 API Key'};
             });
-          if(mode==='hybrid'&&['kasiqa.coverage','product.answer','kasiqa.vision','product.review','guide.answer','workspace.intent'].includes(key))
+          if(mode==='hybrid'&&['kasiqa.coverage','product.answer','kasiqa.vision','product.review','guide.answer','workspace.intent','workspace.methods'].includes(key))
             options.unshift({...options[0],id:'auto',label:'自动 · Qwen3.8 27B 优先',
               available:online || keys[key==='kasiqa.vision'?1:0].configured});
           const gptDefault=policy.chatgpt_defaults?.[key]||openai.id;
@@ -151,7 +151,7 @@ const root = path.resolve(__dirname, '../../frontend');
     assert.match(await top.innerText(),/云端模式/);
     assert.equal(await coverage.inputValue(),'auto');
     assert.equal(await chat.inputValue(),cloud.id);
-    assert.equal(await panel.getByRole('combobox').count(),13);
+    assert.equal(await panel.getByRole('combobox').count(),14);
     assert.ok((await panel.innerText()).includes('bge-m3:latest'));
     assert.equal(reads,1);
     await shot('desktop');
@@ -357,11 +357,11 @@ const root = path.resolve(__dirname, '../../frontend');
     await active('ChatGPT 模式');
     assert.match(await top.innerText(),/ChatGPT 模式/);
     assert.match(await panel.innerText(),/关闭附件图片云端传输/);
-    const allChatGPT=async()=>assert.ok(await panel.locator('.ms-route select').evaluateAll((list,id)=>list.length===13&&list.every(s=>s.value===id),openai.id));
+    const allChatGPT=async()=>assert.ok(await panel.locator('.ms-route select').evaluateAll((list,id)=>list.length===14&&list.every(s=>s.value===id),openai.id));
     await allChatGPT();
     const routes=panel.locator('.ms-routes');
     const assertRoutes=async expected=>{
-      assert.equal(await routes.locator('select').count(),13);
+      assert.equal(await routes.locator('select').count(),14);
       for(const [key,label] of Object.entries(scenes))
         assert.equal(await panel.getByLabel(label+'模型',{exact:true}).inputValue(),expected[key],key);
     };
@@ -459,7 +459,7 @@ const root = path.resolve(__dirname, '../../frontend');
     await recommend.click();
     const preview=await dialog.innerText();
     assert.match(preview,/DeepSeek Flash · 小卡对话、首页意图识别/);
-    assert.match(preview,/GPT-6 Luna · 草稿修复、产品问答、操作指引问答/);
+    assert.match(preview,/GPT-6 Luna · 草稿修复、产品问答、首页工作方法、操作指引问答/);
     assert.match(preview,/小卡对话、首页意图识别.*发送到 DeepSeek.*其余.*OpenAI.*费用/);
     await respond('取消');
     await allChatGPT();
@@ -481,7 +481,7 @@ const root = path.resolve(__dirname, '../../frontend');
     // On the newer server only the two Flash routes differ from the per-scene defaults.
     policy.chatgpt_defaults=defaults;
     await button('刷新配置').click();
-    const summary=/GPT-6\.2 Sol（5 个场景）.*GPT-6\.1 Terra（3 个场景）.*GPT-6 Luna（5 个场景）/;
+    const summary=/GPT-6\.2 Sol（5 个场景）.*GPT-6\.1 Terra（3 个场景）.*GPT-6 Luna（6 个场景）/;
     await routes.getByText(summary).waitFor();
     assert.match(await routes.innerText(),/2 个场景与默认设置不同/);
     await assertRoutes(recommended);
@@ -491,7 +491,7 @@ const root = path.resolve(__dirname, '../../frontend');
     const restore=await dialog.innerText();
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.offsetHeight<=window.innerHeight));
     assert.match(restore,/2 个场景/);
-    assert.match(restore,/GPT-6 Luna · 小卡对话、草稿修复、产品问答、首页意图识别、操作指引问答/);
+    assert.match(restore,/GPT-6 Luna · 小卡对话、草稿修复、产品问答、首页意图识别、首页工作方法、操作指引问答/);
     assert.match(restore,/GPT-6\.1 Terra · 用例生成、附件图片识别、操作指引截图/);
     assert.match(restore,/GPT-6\.2 Sol · 测试点提取、需求分析、规则澄清、用例自检、PRD 智能评审/);
     assert.doesNotMatch(restore,/GPT-5\.4/);

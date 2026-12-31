@@ -20,7 +20,7 @@ from ..services.auth import current_user, require_admin, require_qa, transfer_fl
 from ..services.audit import record
 from ..services.enterprise import Source
 from ..services import knowledge_acl as acl
-from ..services import business_rules
+from ..services import business_rules, work_skills
 from .enterprise import Label
 
 from ..services.ai_safety import check_request, record_event
@@ -57,6 +57,7 @@ class Question(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     space_id: str = Field(default="*", min_length=1, max_length=32)
     attachment_text: str = Field(default="", max_length=12000)
+    skill_ids: work_skills.SkillIds = Field(default_factory=list)
     question: str = Field(min_length=1, max_length=1600)
     conversation: str = Field(default="", max_length=32)
     project: Label = ""
@@ -144,7 +145,8 @@ def _check_product_access(body, user, db, standard_only):
         if user.role != "admin" and not registry.roles(db, user):
             record_event(user.username, "product", "denied", "permission")
             raise HTTPException(403, "需要授权岗位才能访问标准产品知识")
-        if body.space_id != "*" or any(body.model_dump(exclude={"space_id", "question", "conversation", "attachment_text"}).values()):
+        allowed = {"space_id", "question", "conversation", "attachment_text", "skill_ids"}
+        if body.space_id != "*" or any(body.model_dump(exclude=allowed).values()):
             raise HTTPException(422, "标准产品学习仅查询公开给员工的产品资料，不支持指定空间或筛选条件")
         return
     if registry.visible(db, user).get("product", {}).get("planned", True):
@@ -156,6 +158,8 @@ def _check_product_access(body, user, db, standard_only):
 
 def _product_answer(body, user, db, standard_only, progress=None):
     result = product.ask(db, user, **body.model_dump(), standard_only=standard_only, progress=progress)
+    if body.skill_ids:
+        result["methods"] = work_skills.receipt(body.skill_ids, "model" if result["mode"] == "model" else "local")
     if not standard_only:
         work_report.record_work(db, user.username, **{result["mode"]: 1})
         db.commit()

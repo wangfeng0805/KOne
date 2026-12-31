@@ -90,6 +90,8 @@ window.SimpleWorkspace = (() => {
             add('首页','上传文件',()=>openHomeTool('upload'),['文档分析']);
             for(const [id,label] of Object.entries(window.HomeDesk.panels))
               add('首页',label,()=>openHomeTool(id),id==='skill'?['Skill']:[]);
+          } else {
+            add('首页','技能',()=>openHomeTool('skill'),['Skill','工作方法']);
           }
           for(const act of p.desk.shortcuts){
             if(act.intent!=='prd')add('首页',act.label,()=>{work();p.desk.ask(act.label,act.intent)},['小卡']);

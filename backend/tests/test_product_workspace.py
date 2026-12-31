@@ -8,6 +8,7 @@ from app.config import settings
 from app.models import EnterpriseSource, Library, Profile, Space, TestCase, User
 from app.models.knowledge import KnowledgeGrant
 from app.services import ollama
+from app.services.work_skills import instructions
 from app.services.auth import create_token
 from app.services.delivery import Project
 from test_story_desk import actor, desk, engine  # noqa: F401
@@ -196,3 +197,24 @@ def test_untrusted_labels_and_unavailable_sources(team, monkeypatch):
         result = c.post(ASK, json=TURN)
         assert result.status_code == 503
         assert answer not in result.text
+
+
+def test_selected_method_preserves_consent_and_excerpt_scope(team, monkeypatch):
+    c, _, _ = team
+    seen = []
+
+    def model(payload):
+        seen.append(payload)
+        return {'message': {'content': '核验优惠券退回 [1]。'}}
+
+    monkeypatch.setattr(settings, 'LOCAL_CHAT_MODEL', 'test-model')
+    monkeypatch.setattr(ollama, '_send', model)
+    data = dict(TURN, skill_ids=['impact'])
+    assert c.post(ASK, json=dict(data, confirmed=False)).status_code == 422
+    assert not seen
+    response = c.post(ASK, json=data)
+    assert response.is_success and response.json().get('methods'), response.text
+    messages = seen[0]['messages']
+    assert instructions(data['skill_ids']) in messages[0]['content']
+    assert json.loads(messages[-1]['content'])['question'] == TURN['question']
+    assert 'PRD.md' not in str(messages)

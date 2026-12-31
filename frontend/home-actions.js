@@ -111,6 +111,7 @@ window.HomeActions = {
       const body=new FormData()
       body.append('file',f)
       body.append('library_id',p.libraryId)
+      if(p.state.skillIds?.length)body.append('skill_ids',JSON.stringify(p.state.skillIds))
       submitting.value=true
       problem.value=''
       try{

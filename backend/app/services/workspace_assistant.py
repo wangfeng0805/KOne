@@ -6,7 +6,7 @@ import unicodedata
 from fastapi import HTTPException
 
 from ..ai_platform import gateway, registry
-from . import case_reviews, feature_specs, llm, story_desk
+from . import case_reviews, feature_specs, llm, story_desk, work_skills
 from .zentao import story_command_id
 
 # key: (quick prompt, role label, continuation prompts)
@@ -176,7 +176,7 @@ def reviews(db, user, q, library_id, context):
                 action="new_review" if create else "", context=context, items=items, total=len(rows))
 
 
-def respond(db, user, body, *, project_id=0, project_ids=None):
+def respond(db, user, body, *, project_id=0, project_ids=None, discussion=()):
     # Quoted references may describe earlier tools or IDs. Route and query only the new goal.
     q = unicodedata.normalize("NFKC", body.question.split("\n\n【任务参考", 1)[0])
     agents = registry.visible(db, user)
@@ -192,6 +192,9 @@ def respond(db, user, body, *, project_id=0, project_ids=None):
                               r"(?:用例|测试点|PRD|需求文档)|怎么测|如何测|回归用例", q, re.I)):
         return dict(mode="local", label="项目本地资料", context={},
                     answer="已在本机检索。原文仅在本机展示，继续提问时会重新检索。")
+    if (body.skill_ids and not body.choice and not body.source_kind
+            and work_skills.is_discussion(q, intent, discussion)):
+        return work_skills.analyze(db, user, body, discussion)
     if intent in ("choose", "number"):
         actor = user.username
         db.commit()  # release connection before optional inference
@@ -234,6 +237,8 @@ def respond(db, user, body, *, project_id=0, project_ids=None):
         return dict(intent=intent, label=role, mode="handoff")
     data.setdefault("action", "")
     data.update(intent=intent, label=role + " Agent", mode="data", hints=hints)
+    if body.skill_ids:
+        data["methods"] = work_skills.receipt(body.skill_ids, "data")
     data["context"] = {**data.get("context", {}), "intent":intent}
     return data
 

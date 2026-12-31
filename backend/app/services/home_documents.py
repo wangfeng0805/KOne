@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from fastapi import HTTPException
 
 from ..ai_platform import gateway
-from . import doc_parser, llm, uploads
+from . import doc_parser, llm, uploads, work_skills
 from .smart_import import identify_header, module_label
 
 
@@ -284,7 +284,7 @@ _PROMPT = """你是只读文档助手。依据所给文档和用户确认项回�
 格式 {"answer":"简短中文回答","lines":[1,2]}，lines 为引用的原文行号，至少一处。"""
 
 
-def enrich(result, lines, question, answers, actor, key):
+def enrich(result, lines, question, answers, actor, key, *, skill_ids: list[str] | None = None):
     """A model may answer and cite excerpts, never choose import rows or actions."""
     excerpt = {}
     available = 8000
@@ -296,11 +296,12 @@ def enrich(result, lines, question, answers, actor, key):
                 result["warnings"].append("模型分析仅使用文档开头最多 200 行、8,000 字。")
             break
     payload = {"kind": result["kind"], "question": question, "confirmed": answers, "document": excerpt}
+    system = _PROMPT + work_skills.instructions(skill_ids)
     try:
         with gateway.track(actor, "home-doc-" + uuid4().hex):
             reply = gateway.complete(llm.chat_client(), key, temperature=0, max_tokens=900,
                                      response_format={"type": "json_object"},
-                                     messages=[{"role": "system", "content": _PROMPT},
+                                     messages=[{"role": "system", "content": system},
                                                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])
         obj = json.loads(reply.choices[0].message.content)
         answer = obj["answer"].strip()

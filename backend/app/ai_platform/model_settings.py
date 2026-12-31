@@ -25,11 +25,11 @@ SCENES = {
     "kasiqa.coverage": "测试点提取", "kasiqa.analyze": "需求分析", "kasiqa.generate": "用例生成",
     "kasiqa.chat": "小卡对话", "kasiqa.resolve": "规则澄清", "kasiqa.review": "用例自检",
     "kasiqa.repair": "草稿修复", "kasiqa.vision": "附件图片识别", "product.answer": "产品问答",
-    "workspace.intent": "首页意图识别", "product.review": "PRD 智能评审",
+    "workspace.intent": "首页意图识别", "workspace.methods": "首页工作方法", "product.review": "PRD 智能评审",
     "guide.answer": "操作指引问答", "guide.image": "操作指引截图",
 }
 VISUAL = {"guide.image", "kasiqa.vision"}
-PREFER_LOCAL = {"workspace.intent", "kasiqa.coverage", "kasiqa.vision", "product.answer", "product.review", "guide.answer"}
+PREFER_LOCAL = {"workspace.intent", "workspace.methods", "kasiqa.coverage", "kasiqa.vision", "product.answer", "product.review", "guide.answer"}
 CREDENTIALS = ("chat", "vision", "embed", "openai")
 OPENAI_BASE_URL = "https://api.openai.com/v1"
 LUNA = "openai:gpt-6-luna"
@@ -46,7 +46,7 @@ CHATGPT_DEFAULTS = {
     "kasiqa.coverage": SOL, "kasiqa.analyze": SOL, "kasiqa.generate": TERRA,
     "kasiqa.chat": LUNA, "kasiqa.resolve": SOL, "kasiqa.review": SOL,
     "kasiqa.repair": LUNA, "kasiqa.vision": TERRA, "product.answer": LUNA,
-    "workspace.intent": LUNA, "product.review": SOL, "guide.answer": LUNA, "guide.image": TERRA,
+    "workspace.intent": LUNA, "workspace.methods": LUNA, "product.review": SOL, "guide.answer": LUNA, "guide.image": TERRA,
 }
 # Using a second provider requires explicitly confirming the mixed preset.
 RECOMMENDED = {**CHATGPT_DEFAULTS, "kasiqa.chat": FLASH, "workspace.intent": FLASH}
@@ -328,10 +328,10 @@ def save(db, actor, body, secure):
             if error:
                 raise HTTPException(422, error)
             choices[mode] = RECOMMENDED.copy()
-            summary = "ChatGPT 模式应用推荐搭配（5 个 Sol、3 个 Terra、3 个 Luna，小卡对话和首页意图识别使用 DeepSeek Flash）"
+            summary = "ChatGPT 模式应用推荐搭配（5 个 Sol、3 个 Terra、4 个 Luna，小卡对话和首页意图识别使用 DeepSeek Flash）"
         elif action == "reset_chatgpt":
             choices.pop("chatgpt", None)
-            summary = "ChatGPT 模式恢复分场景默认模型（5 个 Sol、3 个 Terra、5 个 Luna）"
+            summary = "ChatGPT 模式恢复分场景默认模型（5 个 Sol、3 个 Terra、6 个 Luna）"
         elif action == "scene":
             key, model = body["scene"], body["model"]
             option = _options(state,key,inventory or []).get(model)

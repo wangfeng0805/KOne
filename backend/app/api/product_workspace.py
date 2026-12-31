@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import User
-from ..services import product_workspace as workspace
+from ..services import product_workspace as workspace, work_skills
 from ..services.auth import current_user
 
 router = APIRouter(prefix='/api/product-workspace', tags=['产品工作空间'])
@@ -31,6 +31,7 @@ class Excerpt(BaseModel):
 class Analysis(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
     library_id: int = Field(strict=True, gt=0, lt=2**31)
+    skill_ids: work_skills.SkillIds = Field(default_factory=list)
     confirmed: bool = Field(strict=True)
     allow_cloud: bool = Field(default=False, strict=True)
     question: str = Field(min_length=1, max_length=1000)

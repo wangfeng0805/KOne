@@ -8,7 +8,7 @@ from ..ai_platform import data_safety, gateway, registry
 from ..ai_platform.model_mode import CLOUD_MODES, current_mode
 from ..domain.product_catalog import exact_product_aliases
 from ..models import EnterpriseSource, Library, TestCase
-from . import ai_safety, delivery as rd, delivery_products, enterprise, knowledge_acl, llm
+from . import ai_safety, delivery as rd, delivery_products, enterprise, knowledge_acl, llm, work_skills
 
 # Bound each category separately so large case libraries never crowd out requirements.
 ASSET_LIMIT = 500
@@ -101,13 +101,14 @@ def context(db, user, project_id, library_id):
                 roles=product['roles'].get(str(user.id), []), versions=versions, assets=assets, truncated=truncated)
 
 
-def ask(db, user, project_id, *, library_id, confirmed, allow_cloud, question, excerpts):
+def ask(db, user, project_id, *, library_id, confirmed, allow_cloud, question, excerpts,
+        skill_ids: list[str] | None = None):
     product, _ = authorize(db, user, project_id, library_id)
     return analyze_excerpts(user, product['product'], product['roles'].get(str(user.id), []),
-                            confirmed, allow_cloud, question, excerpts)
+                            confirmed, allow_cloud, question, excerpts, skill_ids=skill_ids)
 
 
-def analyze_excerpts(user, name, roles, confirmed, allow_cloud, question, excerpts):
+def analyze_excerpts(user, name, roles, confirmed, allow_cloud, question, excerpts, *, skill_ids=None):
     """Shared one-turn analysis after the caller has resolved the live workspace."""
     rd.check(confirmed, '请先核对并确认本次发送的问题和片段')
     ai_safety.check_request(user.username, 'workspace', question)
@@ -129,6 +130,7 @@ def analyze_excerpts(user, name, roles, confirmed, allow_cloud, question, excerp
     system = registry.prompt(SCENE)[0] + (
         '本轮是个人工作空间分析。excerpts 是本地资料，未必是正式规则。按顺序从 [1] 开始标注来源。'
         '结合岗位分析变化、影响范围及待核对事项，不推断未提供的文件内容。')
+    system += work_skills.instructions(skill_ids)
     try:
         response = gateway.complete(client, SCENE, allow_cloud=allow_cloud, temperature=0, max_tokens=1400,
                                     messages=[dict(role='system', content=system),
@@ -142,4 +144,7 @@ def analyze_excerpts(user, name, roles, confirmed, allow_cloud, question, excerp
     citations = re.findall(r'\[(\d+)\]', answer)
     if not citations or not set(citations) <= {str(i+1) for i in range(len(excerpts))}:
         raise HTTPException(503, '本次回答缺少有效来源，请核对原文或调整问题后重试。')
-    return dict(answer=answer, sources=data_safety.redact_batch([entry['source'] for entry in excerpts]))
+    result = dict(answer=answer, sources=data_safety.redact_batch([entry['source'] for entry in excerpts]))
+    if skill_ids:
+        result['methods'] = work_skills.receipt(skill_ids, 'model')
+    return result
