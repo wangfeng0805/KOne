@@ -324,18 +324,13 @@
           <button aria-label="返回首页" class="ks-back" @click="goHome">返回首页</button>
           <strong>企业知识中心</strong>
           <div class="br-nav" role="group" aria-label="知识分类导航">
-            <small>产品知识</small>
+            <button :class="{current:!knowledge.rulesOpen && !featureState.id && !featureState.scope}"
+              @click="knowledge.rulesOpen=false;clearFeatureSelection()">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3a7 7 0 1 1 0 14 7 7 0 1 1 0-14M15 15l6 6"/></svg>知识检索</button>
             <button :class="{current:knowledge.rulesOpen}" @click="knowledge.rulesOpen=true">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v16h16V4h-5M9 3h6v4H9zM8 13l3 3 5-6"/></svg>业务规则</button>
-            <button :class="{current:!knowledge.rulesOpen && knowledge.kind==='document'}" @click="knowledge.rulesOpen=false;clearFeatureSelection();chooseKind('document')">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l4 4v14H5zM14 3v6h5M9 13h6M9 17h4"/></svg>文档资料</button>
             <button v-if="user.agents?.product" @click="knowledge.productOpen=true">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v13H9l-5 4v-4H3zM7 9h10M7 13h6"/></svg>产品知识问答</button>
-            <small>知识检索</small>
-            <button v-for="(title,k) in {all:'全部知识',case:'测试用例',image:'图片附件'}" :key="k"
-              :class="{current:!knowledge.rulesOpen && !featureState.id && !featureState.scope && knowledge.kind===k}"
-              @click="knowledge.rulesOpen=false;clearFeatureSelection();chooseKind(k)">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="k==='all'?'M10 3a7 7 0 1 1 0 14 7 7 0 1 1 0-14M15 15l6 6':k==='case'?'M4 7h3M10 7h10M4 12h3M10 12h10M4 17h3M10 17h10':'M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4M16 9h1'"/></svg>{{title}}</button>
           </div>
           <feature-tree-nav ref="featureTreeRef" :api="api" :library-id="libraryId"
             :active-feature-id="featureState.id" :active-scope="featureState.scope"

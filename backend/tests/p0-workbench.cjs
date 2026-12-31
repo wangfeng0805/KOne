@@ -234,8 +234,9 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await button('企业知识中心').click();
       if(await page.getByRole('dialog',{name:'产品知识问答'}).isVisible()) await page.keyboard.press('Escape');
       assert.doesNotMatch(await side.innerText(),/需求分析/);
-      await side.getByText('文档资料').click();
-      await side.getByText('全部知识').click();
+      await side.getByText('知识检索',{exact:true}).click();
+      await page.locator('.knowledge-filters').getByText('文档',{exact:true}).click();
+      await page.locator('.knowledge-filters').getByText('全部',{exact:true}).click();
       await page.locator('.ek-panel').getByText('管理语雀与飞书文档').click();
       await button('授权产品助手').click();
       await page.locator('.el-message-box .el-button--primary').click();

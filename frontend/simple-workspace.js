@@ -117,8 +117,7 @@ window.SimpleWorkspace = (() => {
         add('测试','新建产品/模块',()=>{p.enterQA('cases');return p.addModule(null)},['产品目录','新建节点']);
         add('测试','新建用例',()=>p.newCase(),['手动创建','测试用例']);
         add('测试','发起在线评审',()=>p.openAssistantView(null,'new_review'),['新建评审']);
-        for(const [kind,label] of Object.entries({all:'全部知识',case:'测试用例',document:'文档资料',image:'图片附件'}))
-          add('知识',label,()=>openKnowledge(kind),['知识分类']);
+        add('知识','知识检索',()=>openKnowledge('all'),['全部知识','文档资料','测试用例','图片附件','知识分类']);
         add('知识','AI 知识库',()=>openKnowledge('all',p.enterpriseRef),['企业知识服务']);
         if(user.role==='admin'){
           add('知识','管理语雀与飞书文档',()=>openKnowledge('all',p.enterpriseRef,view=>view?.manage()),['同步文档','授权','文档目录']);
