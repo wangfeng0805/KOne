@@ -15,6 +15,7 @@ const timeline = {
     {id:'1',kind:'stage',label:'读取禅道需求',status:'ok',created_at:at,summary:'已读取 2 个研发任务',code_version:'v2026.12',has_detail:true},
     {id:'2',kind:'model',label:'生成用例',status:'error',created_at:at,model:'test-model',elapsed_ms:1540,
       prompt:'draft.v1-0ce',input_tokens:128,output_tokens:0,summary:'请求超时，等待重试',has_detail:true},
+    {id:'4',kind:'model',label:'容量检查',status:'blocked',created_at:at,has_detail:false},
     {id:'3',kind:'action',label:'重试生成',created_at:at,status:'ok',has_detail:false}],
   feedback:[{id:28,created_at:at,content:'未覆盖分次退款',reply:'已补充',status:'resolved'}]
 };
@@ -49,7 +50,7 @@ const timeline = {
         if(p===base+'/'+job.job_id)return route.fulfill({json:timeline});
         if(p===base+'/'+other.job_id)return route.fulfill({json:{job:other,events:[],feedback:[],retention_days:days}});
         if(p.endsWith('/events/1'))return route.fulfill({json:{detail:{story:{id:128},sources:['测试资料'],reason:'依据审核规则'}}});
-        if(p.endsWith('/events/2'))return route.fulfill({json:{detail:{request:{messages:['<img src=x onerror=alert(1)>']},response:'ok',error:'连接超时'}}});
+        if(p.endsWith('/events/2'))return route.fulfill({json:{detail:{request:{messages:['<img src=x onerror=alert(1)>']},response:'ok',error:'连接超时',budget:{remaining:1200}}}});
       }
       const mocks={
         '/api/auth/me':{id:2,username:'demo',role,agents:{kasiqa:{name:'测试 Agent'}}},
@@ -130,11 +131,13 @@ const timeline = {
     await alertToggle.check();
     assert.equal(await drawer.getByText('重试生成',{exact:true}).count(),0);
     assert.equal(await drawer.getByText('生成用例',{exact:true}).count(),1);
+    await drawer.getByText(/超限未发送/).waitFor();
     await alertToggle.uncheck();
     await drawer.getByRole('button',{name:'查看详情',exact:true}).first().click();
     await drawer.getByText(/依据审核规则/).waitFor();
     await drawer.getByRole('button',{name:'查看详情',exact:true}).last().click();
     await drawer.getByText(/连接超时/).waitFor();
+    await drawer.getByText('请求容量',{exact:true}).waitFor();
     // Only the authenticated screenshot may render. Model output must remain plain text.
     assert.equal(await drawer.locator('img').count(),1);
     assert.match(await drawer.locator('.rating-gallery img').getAttribute('src'),/^blob:/);

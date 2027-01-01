@@ -21,6 +21,10 @@ def check_access(db, job):
 def next_action(db, job, card, *, verify_access=None):
     """Only advance unambiguous work. Run the normal card validators on every transition."""
     if job.status == JobStatus.DECISION:
+        if card.get("materials", {}).get("blocked"):
+            return None, "资料未读全，请按缺失范围补齐同版原文并重新读取。"
+        if card.get("input_warning"):
+            return None, card["input_warning"]
         if card.get("questions") or (job.state.get("attachment_ids") and db is not None):
             card.setdefault("questions", [])
             answers = resolution.questions(db, job, card)

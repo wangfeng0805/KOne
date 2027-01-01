@@ -643,3 +643,9 @@ a:hover { text-decoration: underline; }
 .draft-review .review-locate {font:inherit;font-weight:600;color:#1b53a0;border:0;background:none;padding:0;cursor:pointer;text-align:left;overflow-wrap:anywhere}
 .draft-review .review-locate:is(:hover,:focus-visible) {text-decoration:underline}
 .card>.draft[data-draft-id]:focus {outline:2px solid #5188d8;outline-offset:2px}
+
+.material-list,.draft-proof,.task-usage { overflow-wrap:anywhere; }
+.material-list ul { max-height:19rem; overflow:auto; }
+.task-usage .el-dialog__body { max-height:65vh; overflow:auto; line-height:1.65; font-variant-numeric:tabular-nums; }
+.usage-row,.draft-proof>div { border-top:1px solid #d9e4f1; padding:6px 0; margin-top:6px; }
+.assertion-summary { margin:8px 0; font-size:13px; line-height:1.6; }

@@ -5,7 +5,6 @@ from threading import Lock
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import text
 
 from ..ai_platform.gateway import track
 from ..ai_platform import tracing
@@ -14,6 +13,7 @@ from ..domain.enums import JobStatus
 from ..models import GenerationJob
 from . import delegation, job_process, jobs, matrix, matrix_recovery as recovery
 from .audit import record
+from .turn_guard import lock_writes
 
 log = logging.getLogger(__name__)
 
@@ -41,8 +41,7 @@ def edit(job_id):
 
 def lock_job(db, owner, job_id, *, authorize=True):
     # SQLite ignores FOR UPDATE. Keep the write transaction out of model inference.
-    if db.get_bind().dialect.name == "sqlite":
-        db.execute(text("BEGIN IMMEDIATE"))
+    lock_writes(db)
     return jobs.load(db, owner, job_id, lock=True, authorize=authorize)
 
 
@@ -227,7 +226,8 @@ def _advance(owner, job_id, run_id):
             if card["analysis"]["status"] == "running":
                 delegation.check_access(db, job)
                 jobs.verify_files(db, owner, job.state["attachment_ids"])
-                with job_process.operation("自动分批提取测试点"):
+                from . import task_materials
+                with task_materials.bind(db, job), job_process.operation("自动分批提取测试点"):
                     matrix.extend(db, job, card, jobs.build_coverage, automatic=True)
                 if card["cursor"] <= cursor and not retry:
                     raise ValueError("Coverage cursor did not advance")

@@ -17,7 +17,7 @@ from ..services.ai_safety import check_request
 from ..models import GenerationJob, Library, User
 from ..schemas import ChatRequest
 from ..services.work_skills import SkillIds
-from ..services import delegation, job_process, jobs, matrix_batches, review_files, yuque_agent
+from ..services import delegation, job_process, jobs, matrix_batches, review_files, turn_guard, yuque_agent
 from ..services.audit import record
 from ..services.auth import require_qa
 
@@ -156,10 +156,11 @@ def _personal_intake(db: Session, job: GenerationJob, started: float) -> None:
     record(db, job.owner, "读取禅道需求", f"任务 {job.id}")
 
 
-def _fail_read(job_id, owner, exc, started):
+def _fail_read(job_id, owner, exc, started, *, ticket_id):
     with SessionLocal() as db:
+        turn_guard.lock_writes(db)
         job = jobs.load(db, owner, job_id, lock=True)
-        if job.status != "reading":
+        if job.status != "reading" or job.state.get("interrupt_id") != ticket_id:
             return
         job.status = "failed"
         delegated = job.state.get("delegation")
@@ -185,6 +186,7 @@ def _read(ticket: dispatch.Ticket) -> None:
             job = jobs.load(db, owner, job_id)
             if job.status != "reading":
                 return
+            turn_guard.WorkerTurn(db, job, ticket.id)
             delegation.check_access(db, job)
             if ticket.personal:
                 _personal_intake(db, job, started)
@@ -203,12 +205,14 @@ def _read(ticket: dispatch.Ticket) -> None:
             # The intake and the transition to analysis are one transaction.
             jobs.prepare(db, owner, ChatRequest(job_id=job_id, library_id=job.state["library_id"],
                          message=job.state["delegation"]["note"]), automatic=True)
+    except turn_guard.StaleTurn:
+        return
     except Exception as exc:
         interrupts.seal()
         log.warning("禅道需求读取失败 %s (%s)", job_id, type(exc).__name__)
-        _fail_read(job_id, owner, exc, started)
+        _fail_read(job_id, owner, exc, started, ticket_id=ticket.id)
         return
-    chat.process(job_id, owner, None)
+    chat.process(job_id, owner, None, ticket_id=ticket.id)
 
 
 def _run_turn(ticket: dispatch.Ticket, events: Queue | None) -> None:
@@ -229,7 +233,7 @@ def _run_turn(ticket: dispatch.Ticket, events: Queue | None) -> None:
             elif batch:
                 matrix_batches.advance(ticket.actor, ticket.job_id, batch["analysis"]["run_id"])
             else:
-                chat.process(ticket.job_id, ticket.actor, events, close_stream=False)
+                chat.process(ticket.job_id, ticket.actor, events, close_stream=False, ticket_id=ticket.id)
         except interrupts.Interrupted as stop:
             # The worker sessions have rolled back any incomplete stage. Use the last durable snapshot.
             with SessionLocal() as db:

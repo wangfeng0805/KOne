@@ -1863,6 +1863,31 @@ def test_ac01_required_coverage_help(client):
         assert label in markdown
 
 
+@pytest.mark.parametrize("key, question, labels", [
+    ("files", "资料读取清单显示未读范围怎么办？", ["资料读取清单", "未读范围", "重新上传", "重新发起"]),
+    ("files", "在原任务里怎么追问长文第 81 页的内容？", ["文件名", "第 81 页", "页码标记", "分段原文"]),
+    ("batch", "怎么看分段原文的前后文？", ["查看原文", "位置", "前后文", "表头"]),
+    ("usage", "上下文不足会自动转云端吗？", ["上下文", "工具", "输出", "云端"]),
+    ("trace", "AI 执行追踪里超限未发送要收费吗？", ["管理员", "超限未发送", "余量", "不计入", "任务用量"]),
+    ("usage", "任务用量包括哪些阶段？", ["任务用量", "提取测试点", "生成", "自检", "未知", "未定价", "首页"]),
+    ("usage", "任务用量里的近日统计怎么看？", ["近日统计", "14 天", "本人", "任务类型", "P50", "P95", "重试", "未知"]),
+    ("generation", "分批生成要反复读取整份资料吗？", ["6 个", "例外", "依据"]),
+    ("draft", "逐条断言缺失如何处理？", ["逐条断言", "预期", "编辑后采纳", "剩余次数不变", "执行通过"]),
+    ("rating", "结果评分提示页面过期怎么办？", ["刷新", "重新", "旧页面"]),
+])
+def test_task_materials_handbook(client, key, question, labels):
+    article = guide.search(question, "")[0]
+    assert article["id"] == key
+    faq = next(item for item in article["questions"] if item["text"] == question)
+    markdown = client.get("/api/guide/manual.md").text.split(f'<a id="{key}"></a>')[1].split('<a id=')[0]
+    for label in labels:
+        assert label in "".join(faq["answer"]) and label in markdown
+    for mode in ("local", "hybrid", "cloud", "chatgpt"):
+        response = client.post("/api/guide/ask", headers={"X-AI-Mode": mode}, data={"question": question}).json()
+        assert response["route"] == "manual" and response["sources"][0]["id"] == key
+        assert all(label in response["answer"] for label in labels)
+
+
 def test_ac05_ac06_recovery_help(client):
     article = guide.search("规则回退后怎么继续？", "batch")[0]
     assert article["id"] == "matrix_recovery"

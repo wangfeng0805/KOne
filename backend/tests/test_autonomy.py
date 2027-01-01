@@ -280,7 +280,8 @@ def test_partial_drafts_resumable(client, two_point_queue, monkeypatch, skip):
             if len(calls) == 2:
                 return
             yield dict(type="card", card=dict(type="case_drafts", items=[
-                dict(title="检查"+pid, steps=[dict(step="查询"+pid, expected="显示"+pid)], point_ids=[pid])]))
+                dict(title="检查"+pid, steps=[dict(step="查询"+pid, expected=kw["card_action"]["selected_scopes"][0])],
+                     point_ids=[pid])]))
     monkeypatch.setattr(loop, "run_chat", generate)
     monkeypatch.setattr(qa_model, "ask", lambda task, payload: verdict(payload))
     key = assign(client)
@@ -290,7 +291,11 @@ def test_partial_drafts_resumable(client, two_point_queue, monkeypatch, skip):
     first = card(data)
     assert first["recovery"] == {"missing":["T02"], "total":2}
     draft = first["items"][0]
-    assert client.post("/api/drafts/accept", json=dict(job_id=key, drafts=[draft])).is_success
+    assert first["assertion_coverage"]["covered"] == 1
+    accepted = client.post("/api/drafts/accept", json=dict(job_id=key, drafts=[draft]))
+    assert accepted.is_success and accepted.json()["assertion_coverage"] == first["assertion_coverage"]
+    replay = client.post("/api/drafts/accept", json=dict(job_id=key, drafts=[draft])).json()
+    assert not replay["created"] and replay["accepted_ids"] == accepted.json()["accepted_ids"]
     assert detail(client, key)["retryable"]
     url = f"/api/jobs/{key}/skip-missing"
     if skip:

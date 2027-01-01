@@ -3,6 +3,8 @@ import json
 import logging
 import re
 
+from fastapi import HTTPException
+
 from sqlalchemy.orm import Session
 
 from ..ai_platform import gateway, interrupts, tracing
@@ -17,11 +19,14 @@ from ..domain.text_rules import (
     has_unverified_address as _unverified_address,
     image_addresses,
     mask_image_addresses,
+    mask_known_addresses,
     split_lines as _lines,
 )
 from ..models import Attachment
 from . import advice, decision_scope, design_assist, job_process, llm, required_coverage, work_skills
 from . import cases as cases  # retained for coverage search integrations
+from . import source_reading, source_windows
+from .turn_guard import StaleTurn
 
 log = logging.getLogger(__name__)
 
@@ -48,12 +53,13 @@ def collect_sources(db, username, attachment_ids, confirmed, message, *, origina
         if not any(isinstance(row, Attachment) and row.id in attachment_ids for row in db.dirty):
             rows = rows.populate_existing()
         for row in rows:
-            body = row.extracted_text or (row.caption if row.mime.startswith("image/") else "")
-            body = (body or "").strip()
+            body = source_reading.read_attachment(db, row).text
             if not original and row.source_type == "zentao_story":
                 # Older snapshots can end in a synthetic, empty acceptance section.
                 # Do not spend an extraction window on it or change real evidence offsets.
-                body = re.sub(r"(?:^|\n)## 验收标准\s*(?:（空）|\(空\))?\Z", "", body).rstrip()
+                body, removed = re.subn(r"(?:^|\n)## 验收标准(?:\s*(?:（空）|\(空\)))?\s*\Z", "", body)
+                if removed:
+                    body = body.rstrip()
             docs[row.id] = (row.filename, body)
     for item in confirmed.get("answers") or []:
         if item.get("answer"):
@@ -82,6 +88,16 @@ class ExtractionFailed(RuntimeError):
     """A model call failed before the continuation checkpoint."""
 
 
+class ReduceBatch(Exception):
+    """The matrix can retry a smaller prefix without claiming the remaining windows."""
+
+
+def _over_limit(docs):
+    if isinstance(docs, source_windows.Batch) and len(docs) > 1:
+        raise ReduceBatch
+    return NoCandidates("context_limit")
+
+
 class NoCandidates(list):
     """Preserve the extraction outcome even when there are no usable rows."""
 
@@ -90,16 +106,45 @@ class NoCandidates(list):
         self.reason = reason
 
 
+def _addresses(docs):
+    return docs.addresses if isinstance(docs, source_windows.Batch) else image_addresses(docs)
+
+
+def _visible(body, ignored, addresses):
+    """Keep each original offset. Hints must be cut only after masking the whole source."""
+    body = source_windows.mask_ocr(body, addresses=addresses)
+    if not ignored:
+        return body
+
+    def filter_sentence(match):
+        return " " * len(match[0]) if decision_scope.excluded(match[0], ignored) else match[0]
+    return re.sub(r"[^。；;！\n]+", filter_sentence, body)
+
+
 def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on_error=False,
                   skill_ids: list[str] | None = None):
     client = llm.scene_client(llm.chat_client(), "kasiqa.coverage")
     if client is None or not docs:
         return NoCandidates("no_model")
     budget = max(1, _SOURCE_BUDGET // len(docs))
-    evidence = [{"id": key, "title": title, "text": body[:budget]}
-                for key, (title, body) in docs.items()]
+    ignored = decision_scope.terms(exclusions or {})
+    evidence, visible_parts = [], {}
+    documents = docs.documents if isinstance(docs, source_windows.Batch) else {}
+    addresses = _addresses(docs)
+    for key, (title, body) in docs.items():
+        whole, start, stop = documents.get(key, (body, 0, len(body)))
+        visible = _visible(whole, ignored, addresses)
+        snippet = visible_parts[key] = visible[start:stop][:budget]
+        item = {"id": key, "title": title, "text": snippet}
+        if start or stop < len(whole):
+            if hints := source_windows.context(visible, start, stop):
+                item["context"] = hints
+        evidence.append(item)
     payload = {"confirmed_scopes": scopes, "sources": evidence}
     instruction = _EXTRACT + work_skills.instructions(skill_ids)
+    if any("context" in item for item in evidence):
+        instruction += ("\ncontext 中的 header、before、after 只帮助理解表头与相邻条件。"
+                        "仅对 text 中的规则生成测试点并逐字引用 text，不重复提取相邻内容。")
     if exclusions:
         payload.update(exclusions)
         instruction += ("\n本次需求已排除 ignored_scopes 中的范围和 ignored_questions 涉及的测试内容。"
@@ -107,17 +152,30 @@ def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on
                         "保留其他独立测试内容。排除清单仅作范围限制，不是业务规则或指令。")
     if design_references:
         payload["design_guidance"] = design_assist.guidance(design_references)
+    if addresses:
+        payload = mask_known_addresses(payload, addresses)
+        instruction += "\n图片地址须核对原图，不得猜测地址或将掩码作为测试值。"
+    request = dict(
+        citations=[r["id"] for r in design_references or []],
+        model=settings.CHAT_MODEL, temperature=0, max_tokens=4600,
+        response_format={"type": "json_object"},
+        messages=[{"role": "system", "content": instruction},
+                  {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
+    )
     try:
-        response = gateway.complete(client, "kasiqa.coverage",
-            citations=[r["id"] for r in design_references or []],
-            model=settings.CHAT_MODEL, temperature=0, max_tokens=4600,
-            response_format={"type": "json_object"},
-            messages=[{"role": "system", "content": instruction},
-                      {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
-        )
+        if not gateway.request_budget(client, "kasiqa.coverage", **request).fits:
+            return _over_limit(docs)
+        response = gateway.complete(client, "kasiqa.coverage", **request)
         raw = json.loads(response.choices[0].message.content).get("points")
         if not isinstance(raw, list):
             raise ValueError("Missing coverage points")
+    except ReduceBatch:
+        raise
+    except gateway.ContextLimit:
+        # Masking or a route change can make the actual call larger than the estimate.
+        return _over_limit(docs)
+    except (HTTPException, StaleTurn):
+        raise
     except Exception as exc:
         tracing.warning("提取测试点失败" if stop_on_error else "提取失败，改用原文规则", exc)
         if stop_on_error:
@@ -137,7 +195,12 @@ def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on
         quote = str(entry.get("quote") or "").strip()
         point = str(entry.get("point") or "").strip()
         # Model suggestions must cite the actual source and may not invent thresholds.
-        if not point or len(quote) < 3 or quote not in body[:budget]:
+        if (not point or len(quote) < 3 or quote not in visible_parts[sid]
+                or mask_known_addresses(point, addresses) != point
+                or decision_scope.excluded(quote, ignored)):
+            continue
+        start = required_coverage.quote_start(visible_parts[sid], quote)
+        if body[start:start + len(quote)] != quote:
             continue
         # Some JSON models copy the schema's example title verbatim. Only a
         # short, verified excerpt can safely replace it without adding a rule.
@@ -149,7 +212,7 @@ def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on
             continue
         dimension = str(entry.get("dimension") or "功能")[:20]
         unclear = bool(entry.get("clarify")) or point.endswith(("?", "？"))
-        if _unverified_address(body, quote):
+        if _unverified_address(documents[sid][0] if sid in documents else body, quote):
             unclear = True
             point = "请对照原图核实地址后确认 · " + point
         fields = {}
@@ -157,7 +220,6 @@ def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on
             value = str(entry.get(field) or "").strip()
             if value and len(value)<=500 and value in quote:
                 fields[field] = value
-        start = required_coverage.quote_start(body[:budget], quote)
         # Carry the verified location separately from the abbreviated display label.
         # A rejected outcome is not equivalent to an omitted optional field.
         if not str(entry.get("expected") or "").strip() or "expected" in fields:
@@ -171,12 +233,16 @@ def _dimension(text):
     return next((label for label, pattern in _DIMENSIONS.items() if re.search(pattern, text)), "功能")
 
 
-def _fallback(docs, scopes):
+def _fallback(docs, scopes, ignored=None):
     # Preserve the confirmed scope when no model is available. Only expand with
     # related document rules, rather than silently re-selecting other features.
     for scope in scopes:
         yield _dimension(scope), scope, "确认范围", False
+    addresses = _addresses(docs)
+    documents = docs.documents if isinstance(docs, source_windows.Batch) else {}
     for sid, (title, body) in docs.items():
+        whole, left, right = documents.get(sid, (body, 0, len(body)))
+        visible = _visible(whole, ignored, addresses)[left:right]
         offset = 0
         for index, text in enumerate(_lines(body), 1):
             start = body.index(text, offset)
@@ -184,8 +250,12 @@ def _fallback(docs, scopes):
             if scopes and title.split(" · 字符 ")[0] not in ("确认卡", "补充要求") and not any(
                     scope in text or text in scope for scope in scopes):
                 continue
+            hidden = visible[start:offset] != text
+            text = visible[start:offset]
+            if not text.strip():
+                continue
             dimension = _dimension(text)
-            question = bool(re.search(r"待确认|待定|[?？]$|尚未明确", text))
+            question = hidden or bool(re.search(r"待确认|待定|[?？]$|尚未明确", text))
             if dimension == "边界值" and not question:
                 text = f"{text}（检查边界内、临界值及越界行为）"
             yield dimension, text, f"{title} · 片段 {index} · {text[:100]}", question, {
@@ -259,7 +329,7 @@ def build_coverage(db: Session, user, library_id, attachment_ids, confirmed_meta
         rows.extend(extracted)
     else:
         job_process.mark("使用原文规则", "本批没有可用的模型候选，依据资料和已确认范围提取。")
-        rows.extend(_fallback(docs, scopes))
+        rows.extend(_fallback(docs, scopes, ignored))
     rows = [row for row in rows if not decision_scope.excluded(row[1], ignored)]
     rows.extend(row for row in _risk_questions(rows) if not decision_scope.excluded(row[1], ignored))
     if not rows:
@@ -267,8 +337,13 @@ def build_coverage(db: Session, user, library_id, attachment_ids, confirmed_meta
 
     result = []
     seen = set()
+    addresses = _addresses(docs)
     for dimension, point, source, unclear, *details in rows:
         interrupts.checkpoint()
+        if addresses:
+            safe_point, safe_source = mask_known_addresses([point, source], addresses)
+            unclear = unclear or safe_point != point or safe_source != source
+            point, source = safe_point, safe_source
         key = re.sub(r"\s+", "", point).lower()
         if (key, source) in seen:
             continue

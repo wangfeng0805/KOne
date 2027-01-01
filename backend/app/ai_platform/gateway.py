@@ -11,6 +11,7 @@ from uuid import uuid4
 from ..config import settings
 from ..db import SessionLocal
 from .records import Run
+from .request_budget import ContextLimit, RunBudget, calibrate, estimate, task_usage, usage_groups
 from .interrupts import wait as sleep
 from fastapi import HTTPException
 from . import activity, billing, data_safety, interrupts, model_settings, tracing, interactive, interactive_quota
@@ -19,6 +20,22 @@ from .model_mode import CLOUD_MODES, current_mode
 from ..services import ollama
 
 _active = ContextVar("ai_run", default=None)
+_send_checks = ContextVar("ai_before_send", default=())
+
+
+@contextmanager
+def before_send(callback):
+    """Recheck every enclosing task grant before each actual provider attempt."""
+    token = _send_checks.set((*_send_checks.get(), callback))
+    try:
+        yield
+    finally:
+        _send_checks.reset(token)
+
+
+def _check_send():
+    for check in _send_checks.get():
+        check()
 
 
 @contextmanager
@@ -36,9 +53,20 @@ def persist(records, actor):
     if records and actor:
         try:
             with SessionLocal() as db:
+                from sqlalchemy.dialects.postgresql import insert as pg_insert
+                from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+                insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+                # A repeated flush may contain a mix of old and new attempt IDs.
+                # Store each attempt and its numerical estimate in one transaction.
+                rows, details = [], []
                 for run in records:
                     run.actor = actor
-                db.add_all(records)
+                    rows.append({c.name: getattr(run, c.name) for c in Run.__table__.columns})
+                    if hasattr(run, "_budget"):
+                        details.append(dict(run_id=run.id, details=run._budget))
+                db.execute(insert(Run.__table__).on_conflict_do_nothing(index_elements=["id"]), rows)
+                if details:
+                    db.execute(insert(RunBudget.__table__).on_conflict_do_nothing(index_elements=["run_id"]), details)
                 db.commit()
         except Exception:
             logging.getLogger(__name__).warning("AI metrics unavailable; business result retained")
@@ -100,7 +128,8 @@ def missing_model_notice(scene):
 
 
 @contextmanager
-def meter(provider, model, key, version, citations=(), params=None, *, trace_content=True):
+def meter(provider, model, key, version, citations=(), params=None, *, trace_content=True,
+          budget=None, retry=False, fallback=False):
     """Record every attempt, including a failed local attempt before an automatic retry."""
     started = monotonic()
     at = datetime.now(timezone.utc)
@@ -111,8 +140,13 @@ def meter(provider, model, key, version, citations=(), params=None, *, trace_con
     ctx = _active.get()
     sources = list(citations or _evidence.get())
     if ctx:
-        event = activity.begin(ctx[0], ctx[1], at, key, provider, model, version, len(sources))
+        # A blocked preflight belongs only in diagnostics, never the stream of sent calls.
+        event = (activity.begin(ctx[0], ctx[1], at, key, provider, model, version, len(sources))
+                 if budget is None or budget.fits else None)
     try:
+        if budget is not None and not budget.fits:
+            status = "blocked"
+            raise ContextLimit(budget)
         yield result
         status = "ok"
     except Exception as exc:
@@ -122,16 +156,29 @@ def meter(provider, model, key, version, citations=(), params=None, *, trace_con
         if ctx:
             agent, task = key.split(".")
             response = result[0] if result else None
-            usage = getattr(response,"usage",None)
+            usage = getattr(response, "usage", None)
+            if response is None and isinstance(error, (ollama.LocalModelError, CloudFailure)):
+                usage = getattr(error, "usage", None)
             incoming = getattr(usage,"prompt_tokens",None)
             outgoing = 0 if task=="embedding" else getattr(usage,"completion_tokens",None)
-            ctx[2].append(Run(id=event['id'], actor=ctx[0], trace=ctx[1], agent=agent, task=task, prompt=version,
+            if type(incoming) is not int or incoming < 0:
+                incoming = None
+            if type(outgoing) is not int or outgoing < 0:
+                outgoing = None
+            calibrate(budget, incoming)
+            charge = (dict(provider=provider, pricing="blocked", cost=None) if status == "blocked" else
+                      billing.charge(provider, model, incoming, outgoing, usage=usage, at=at))
+            ctx[2].append(Run(id=event["id"] if event else uuid4().hex, actor=ctx[0], trace=ctx[1],
+                              agent=agent, task=task, prompt=version,
                               created_at=at, mode=mode, model=model, status=status,
                               elapsed_ms=int((monotonic()-started)*1000),
                               input_tokens=incoming, output_tokens=outgoing,
-                              **billing.charge(provider,model,incoming,outgoing,usage=usage,at=at),
+                              **charge,
                               citations=sources))
-            activity.finish(event, ctx[2][-1])
+            if budget is not None:
+                ctx[2][-1]._budget = budget.details(retry=retry, fallback=fallback)
+            if event:
+                activity.finish(event, ctx[2][-1])
             if params is not None:
                 # Keep timing/usage for protected turns without recording the evidence or answer.
                 tracing.model_call(ctx[2][-1], params if trace_content else {},
@@ -154,6 +201,7 @@ def job_retries(notify):
 class CloudFailure(RuntimeError):
     """Expose categories and exception types, never SDK message bodies or URLs."""
     def __init__(self, exc, retries):
+        self.usage = exc.usage if isinstance(exc, _IncompleteResponse) else None
         status = getattr(exc, "status_code", None)
         self.status = status if isinstance(status, int) else 0
         self.retries = retries
@@ -211,6 +259,12 @@ def _openai_params(model, kwargs, *, evaluation):
             kwargs["max_completion_tokens"] = min(128000, kwargs["max_completion_tokens"] + 2048)
 
 
+class _IncompleteResponse(RuntimeError):
+    def __init__(self, usage):
+        self.usage = usage
+        super().__init__("模型未完成工具请求")
+
+
 def _cloud_completion(active, provider, kwargs):
     """Use stateless Responses for Sol/Astra tool turns, including the final synthesis."""
     from types import SimpleNamespace as NS
@@ -235,15 +289,17 @@ def _cloud_completion(active, provider, kwargs):
     if kwargs.get("max_completion_tokens"):
         options["max_output_tokens"] = kwargs["max_completion_tokens"]
     response = active.responses.create(**options)
+    usage = getattr(response, "usage", None)
+    if usage:
+        usage = NS(prompt_tokens=getattr(usage, "input_tokens", None),
+                   completion_tokens=getattr(usage, "output_tokens", None),
+                   total_tokens=getattr(usage, "total_tokens", None),
+                   prompt_tokens_details=getattr(usage, "input_tokens_details", None))
     if response.status != "completed":
-        raise RuntimeError("模型未完成工具请求")
+        raise _IncompleteResponse(usage)
     calls = [NS(id=item.call_id, type="function", function=NS(name=item.name, arguments=item.arguments))
              for item in response.output if item.type == "function_call"]
     message = NS(role="assistant", content=response.output_text or "", tool_calls=calls)
-    usage = response.usage
-    if usage:
-        usage = NS(prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens,
-                   total_tokens=usage.total_tokens, prompt_tokens_details=usage.input_tokens_details)
     return NS(model=response.model, choices=[NS(message=message, finish_reason="tool_calls" if calls else "stop")],
               usage=usage)
 
@@ -261,6 +317,40 @@ def _evaluation_route(state, client, scene, route):
             raise RuntimeError(_MISSING_OPENAI_KEY)
         raise RuntimeError("评测模型未配置密钥或服务不可用")
     return [route]
+
+
+def request_budget(client, key, *, evaluation_route=None, allow_cloud=True, citations=(),
+                   allow_cloud_image=False, standard_only=False, **kwargs):
+    """Plan a batch without invoking a model or changing permissions.
+
+    The send path always rechecks grants, masks inputs and estimates the actual route.
+    """
+    from ..services import llm
+    state, mode = model_settings.snapshot(), current_mode()
+    routes = (llm.managed_routes if client is MANAGED else model_settings.routes)(state, mode, key)
+    if evaluation_route is not None:
+        routes = _evaluation_route(state, client, key, evaluation_route)
+    elif client is ollama.LOCAL_ONLY or mode == "local" or (mode == "hybrid" and key == "guide.image"):
+        routes = [r for r in routes if r.startswith("local:")] or ["local:" + settings.LOCAL_CHAT_MODEL]
+    elif mode in CLOUD_MODES:
+        routes = [r for r in routes if not r.startswith("local:")]
+    elif mode == "hybrid" and routes and not routes[0].startswith("local:"):
+        # Planning must not emit redaction audits or perform any model I/O.
+        # Include protected references found inside messages and tool arguments.
+        turn = data_safety.Turn(current_actor(), (*_evidence.get(), *(citations or ())),
+                                scope="learn" if standard_only else "product" if key.startswith("product.") else "qa",
+                                allow_cloud=allow_cloud, allow_image=settings.AI_ALLOW_CLOUD_IMAGES)
+        for message in kwargs.get("messages", []):
+            for _, _, text in turn._fields(message, outgoing=False):
+                turn.refs.update(data_safety.references((text,)))
+        if not turn.can_send() and settings.LOCAL_CHAT_MODEL:
+            routes = ["local:" + settings.LOCAL_CHAT_MODEL]
+    if not routes:
+        raise RuntimeError("尚未配置可用模型")
+    provider, _, model = routes[0].partition(":")
+    if provider == "openai":
+        _openai_params(model, kwargs, evaluation=evaluation_route is not None)
+    return estimate(provider, model, kwargs)
 
 
 def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
@@ -310,17 +400,22 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
         provider, _, model = route.partition(":")
         kwargs["model"] = model
         if provider=="local":
+            budget = estimate(provider, model, kwargs)
+            _check_send()
             try:
-                with meter(provider, model, key, version, citations, kwargs,
+                with meter(provider, model, key, version, citations, kwargs, budget=budget,
                            trace_content=evaluation_route is None and turn.trace_content()) as result:
                     if session:
                         session.step("model", "正在使用本地模型生成回答")
                         preview = interactive.Preview(turn, key)
-                        response = turn.finish(ollama.complete(**kwargs, preview=preview))
+                        response = ollama.complete(**kwargs, preview=preview, _budget=budget)
+                        result.append(response)
+                        turn.finish(response)
                         interactive.check()
                     else:
-                        response = turn.finish(ollama.complete(**kwargs))
-                    result.append(response)
+                        response = ollama.complete(**kwargs, _budget=budget)
+                        result.append(response)
+                        turn.finish(response)
                     return response
             except ollama.LocalModelError:
                 interactive.check()
@@ -348,9 +443,15 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
             if not turn.can_send():
                 turn.reject("cloud_denied")
             interactive.check()
-            ticket = interactive_quota.reserve(current_actor(), kwargs) if guarded and client is MANAGED else None
+            budget = estimate(provider, model, kwargs)
+            # A task may have changed during backoff or local fallback. Denial is
+            # neither a billable attempt nor a provider error eligible for retry.
+            _check_send()
+            ticket = (interactive_quota.reserve(current_actor(), kwargs, budget=budget)
+                      if budget.fits and guarded and client is MANAGED else None)
             try:
-                with meter(provider, model, key, version, citations, kwargs,
+                with meter(provider, model, key, version, citations, kwargs, budget=budget,
+                           retry=attempt > 0, fallback=i > 0 and attempt == 0,
                            trace_content=evaluation_route is None and turn.trace_content()) as result:
                     if client is MANAGED:
                         try:
@@ -364,6 +465,7 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
                                     response = interactive.read_cloud(stream, turn, key)
                                 else:
                                     response = _cloud_completion(active, provider, kwargs)
+                                result.append(response)
                                 if ticket:
                                     usage = getattr(response, "usage", None)
                                     ticket.settle(getattr(usage, "prompt_tokens", None),
@@ -375,8 +477,8 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
                             raise CloudFailure(exc, attempt) from None
                     else:
                         response = client.chat.completions.create(**kwargs)
+                        result.append(response)
                     turn.finish(response)
-                    result.append(response)
                     return response
             except CloudFailure as failure:
                 if session:

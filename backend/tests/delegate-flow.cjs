@@ -38,7 +38,7 @@ coverage.llm.chat_client=lambda:SimpleNamespace(chat=SimpleNamespace(completions
 def turn(*args,**kw):
     if kw['card_action']['type']=='confirm_generation':
         yield dict(type='card',card=dict(type='case_drafts',items=[
-            dict(title='检查场次',product='场次管理',steps=[dict(step='按日期查询',expected='展示该日期可用场次')],point_ids=['T01','T02'])]))
+            dict(title='检查场次',product='场次管理',steps=[dict(step='按日期查询',expected='支持按日期筛选。仅展示该日期可用场次')],point_ids=['T01','T02'])]))
 loop.run_chat=turn
 def answer(task,payload):
     if task=='resolve':
@@ -125,6 +125,9 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
     await page.locator('.ai-head b').filter({hasText:'小卡 02'}).waitFor();
     await page.locator('.draft-head .ctitle').filter({hasText:'检查场次'}).waitFor();
     await page.locator('.draft-review').getByText(/小卡自检 · 已通过/).waitFor();
+    await page.getByText('逐条断言 1 / 1').waitFor();
+    await page.locator('.draft-proof summary').click();
+    await page.getByText(/第 1 步预期.*仅展示该日期可用场次/).waitFor();
     await button('采纳').click();
     await button('确认执行').click();
     await page.locator('.draft-head a').waitFor();

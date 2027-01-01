@@ -46,6 +46,20 @@ async function main(){
     assert.ok(login.ok());
     const {token}=await login.json();
     await page.addInitScript(t=>{localStorage.setItem('tc_token',t);localStorage.setItem('kasi.uiStyle','ai')},token);
+    // Chromium may discard the SSE body once the app reads "done". Keep a copy
+    // keyed by the server's request ID without replaying the assistant request.
+    await page.addInitScript(()=>{
+      const fetch=window.fetch.bind(window);
+      window.homeStreams=new Map();
+      window.fetch=async (...args)=>{
+        const response=await fetch(...args);
+        const id=response.headers.get('x-request-id');
+        if(id && response.url.endsWith('/api/home/assistant')){
+          response.clone().text().then(text=>window.homeStreams.set(id,text),()=>{});
+        }
+        return response;
+      };
+    });
     const capture=async name=>{
       if(env.KONE_UI_OUTPUT)await page.screenshot({animations:'disabled',path:path.join(env.KONE_UI_OUTPUT,'home-skills-'+name+'.png')});
     };
@@ -136,7 +150,11 @@ async function main(){
     await capture('result');
 
     const finalResult=async response=>{
-      const frames=(await response.text()).split('\n').filter(x=>x.startsWith('data: ')).map(x=>JSON.parse(x.slice(6)));
+      const id=response.headers()['x-request-id'];
+      assert.ok(id && response.ok());
+      await page.waitForFunction(id=>window.homeStreams.has(id),id);
+      const text=await page.evaluate(id=>window.homeStreams.get(id),id);
+      const frames=text.split('\n').filter(x=>x.startsWith('data: ')).map(x=>JSON.parse(x.slice(6)));
       assert.equal(frames.at(-1).type,'done');
       return frames.at(-1).result;
     };

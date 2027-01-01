@@ -15,7 +15,9 @@ LOCAL_ONLY = object()
 
 
 class LocalModelError(RuntimeError):
-    pass
+    def __init__(self, message, *, usage=None):
+        self.usage = usage
+        super().__init__(message)
 
 
 def available():
@@ -98,36 +100,36 @@ def _messages(messages):
 
 
 def complete(*, model, messages, max_tokens=4096, tools=None, response_format=None, temperature=0, **unused):
-    ctx = settings.LOCAL_CHAT_CONTEXT
-    converted = _messages(messages)
-    # Budget text (not base64) plus a reserve for visual tokens and chat templates.
-    cost = 512 + len(json.dumps(tools or [], ensure_ascii=False))
-    for m in converted:
-        cost += (len(m['content']) + len(json.dumps(m.get('tool_calls', []), ensure_ascii=False))
-                 + 32 + 4096 * len(m.get('images', [])))
-    if cost + max_tokens > ctx:
+    from ..ai_platform.request_budget import estimate
+    budget = unused.get("_budget") or estimate("local", model, dict(
+        messages=messages, tools=tools, response_format=response_format, max_tokens=max_tokens,
+        max_completion_tokens=unused.get("max_completion_tokens")))
+    if not budget.fits:
         raise LocalModelError("本地模型上下文不足，请分段处理资料或缩短输入")
+    converted = _messages(messages)
     payload = dict(model=model, messages=converted, stream=False, think=False, truncate=False,
-                   options=dict(num_ctx=ctx, num_predict=max_tokens, temperature=temperature))
+                   options=dict(num_ctx=budget.window, num_predict=budget.output_reserve, temperature=temperature))
     if tools:
         payload["tools"] = tools
     if response_format:
         payload["format"] = "json"
+    usage = None
     try:
         data = _stream(payload, unused["preview"]) if unused.get("preview") else _send(payload)
+        usage = NS(prompt_tokens=data.get("prompt_eval_count"), completion_tokens=data.get("eval_count"))
         msg = data["message"]
         calls = [NS(id="call_" + uuid4().hex, function=NS(name=c["function"]["name"],
                  arguments=json.dumps(c["function"]["arguments"], ensure_ascii=False)))
                  for c in msg.get("tool_calls") or []]
         content = msg.get("content") or ""
         if data.get("done_reason") == "length" or not (content.strip() or calls):
-            raise LocalModelError("本地模型返回内容不完整，请缩小范围后重试")
+            raise LocalModelError("本地模型返回内容不完整，请缩小范围后重试", usage=usage)
         if response_format and not isinstance(json.loads(content), dict):
-            raise LocalModelError("本地模型返回格式不符合要求")
+            raise LocalModelError("本地模型返回格式不符合要求", usage=usage)
         message = NS(content=content, tool_calls=calls)
         return NS(model=model, choices=[NS(message=message, finish_reason="tool_calls" if calls else "stop")],
-                  usage=NS(prompt_tokens=data.get("prompt_eval_count"), completion_tokens=data.get("eval_count")))
+                  usage=usage)
     except (LocalModelError, HTTPException):
         raise
     except Exception:
-        raise LocalModelError("本地模型调用失败，请检查 Ollama 和千问模型是否就绪") from None
+        raise LocalModelError("本地模型调用失败，请检查 Ollama 和千问模型是否就绪", usage=usage) from None

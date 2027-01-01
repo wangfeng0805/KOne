@@ -591,11 +591,13 @@ def import_excel(library_id: int = Form(1), file: UploadFile = File(...),
 @router.post("/drafts/accept")
 def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User = Depends(require_qa)):
     from ..models import DraftReceipt
-    from ..services import jobs, matrix
+    from ..services import jobs, matrix, draft_assertions, matrix_batches
 
     if not body.job_id:
         raise HTTPException(422, jobs.STORY_REQUIRED)
-    job = jobs.load(db, user.username, body.job_id, lock=True)
+    # On SQLite both requests could otherwise read an unaccepted draft and
+    # create a case before the unique receipt rejects the second transaction.
+    job = matrix_batches.lock_job(db, user.username, body.job_id)
     jobs.require_source(job)
     stored = jobs.draft_map(job)
     review = jobs.draft_review(job)
@@ -619,6 +621,10 @@ def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User =
             d = {**original, **d, "point_ids": original["point_ids"]}
             if not str(d.get("title") or "").strip() or not d.get("steps"):
                 raise HTTPException(422, "请填写用例标题和步骤")
+        try:
+            priority = int(d.get("priority") or 3)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise HTTPException(422, "请将草稿优先级设为 1 至 4 的整数") from exc
         levels = [str(d.get(k) or "").strip() for k in ("product", "module_name", "menu_l1", "menu_l2")]
         mpath = str(d.get("module_path") or "").strip()
         if not any(levels) and mpath:
@@ -637,7 +643,7 @@ def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User =
             "steps": [s.model_dump() for s in steps],
             "case_type": d.get("case_type") if d.get("case_type") in CASE_TYPES else "功能测试",
             "stage": str(d.get("stage") or "功能测试阶段")[:256],
-            "priority": min(max(int(d.get("priority") or 3), 1), 4),
+            "priority": min(max(priority, 1), 4),
             "keywords": str(d.get("keywords") or "")[:512],
             "version": str(d.get("version") or "")[:64],
             "requirement_ids": str(d.get("requirement_ids") or "")[:512],
@@ -657,6 +663,7 @@ def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User =
         if job:
             from ..services import bugs
             matrix.validate_acceptance(db, job, original, data)
+            draft_assertions.validate_acceptance(db, job, original, data)
             bugs.prepare_draft(db, job, data)
         if job:
             # Bind formal cases to the requirement independently of generation provenance.
@@ -688,8 +695,16 @@ def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User =
         ids.append(case.id)
         accepted_ids.append(case.id)
     if job:
+        draft_assertions.refresh(job)
         jobs.reviewed(job)
 
+    proofs = {d["draft_id"]: stored[d["draft_id"]]["assertions"] for d in body.drafts
+              if stored[d["draft_id"]].get("assertions")}
+    result = {"created": ids, "accepted_ids": accepted_ids}
+    if proofs:
+        # An interrupted generation exposes a checkpoint, not a final message card.
+        view = jobs.recovery_card(job) or jobs.card_of(job, "case_drafts")
+        result.update(proofs=proofs, assertion_coverage=view["assertion_coverage"])
     db.commit()
     case_svc.sync_index(db, ids)
-    return {"created": ids, "accepted_ids": accepted_ids}
+    return result

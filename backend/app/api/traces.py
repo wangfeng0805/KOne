@@ -80,7 +80,7 @@ def _rows(db, results, since):
         return []
     counts = {r.trace: r for r in db.query(Run.trace, func.count().label("calls"),
               func.sum(case((Run.status=="error",1),else_=0)).label("errors"))
-              .filter(Run.trace.in_(ids)).group_by(Run.trace)}
+              .filter(Run.trace.in_(ids), Run.status != "blocked").group_by(Run.trace)}
     failures = dict(db.query(TraceEvent.job_id, func.count()).filter(
         TraceEvent.job_id.in_(ids), TraceEvent.created_at >= since,
         TraceEvent.kind != "model", TraceEvent.status == "error").group_by(TraceEvent.job_id))

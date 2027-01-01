@@ -902,6 +902,7 @@
         <case-progress v-if="activeJob || messages.length" :key="jobId" :status="activeJob?.status" :coverage="latestCoverage" :messages="messages"></case-progress>
         <div class="ai-msgs" ref="msgBox">
           <div class="conversation-view-actions">
+          <task-usage v-if="activeJob && jobId" :api="api" :job-id="jobId" :key="jobId"></task-usage>
           <el-button size="small" @click="chatExpanded=!chatExpanded" :aria-pressed="chatExpanded">{{chatExpanded?'退出全域 ↙':'全域对话 ⛶'}}</el-button>
           </div>
           <div v-if="!messages.length" class="ai-tips">
@@ -930,6 +931,8 @@
                   <el-tag v-if="card._submitted" size="small" type="success">已确认</el-tag>
                 </div>
 
+                <material-list v-if="card.materials?.total" :key="card.job_id" :card="card" :api="api"></material-list>
+                <div class="review-fallback" v-if="card.input_warning" role="alert">{{card.input_warning}}</div>
                 <auto-decisions :card="card"></auto-decisions>
                 <div v-if="card.verification?.images && !card._submitted" class="review-fallback">
                   已读取 {{card.verification.images}} 张正文图片。主机名、网址和 IP 地址容易识别错，请对照原图核实后再确认。
@@ -1060,8 +1063,9 @@
                   <scope-rules v-if="!assignment || assignment.sources.includes('knowledge')" :card="card" :library-id="assignment?.libraryId || libraryId" :api="api" :project="taskProject || ''"></scope-rules>
                   <el-input v-model="card._note" @keydown.enter="$enter($event, () => submitDecisionCard(card))" size="small" placeholder="补充说明或其他要求（选填）" />
                   <div style="margin-top:8px;text-align:right">
-                    <small v-if="needsDecision(card)" class="decision-needed" role="status">请回答或忽略待决策的问题</small>
-                    <el-button type="primary" size="small" :disabled="needsDecision(card)" :loading="chatting" @click="submitDecisionCard(card)">
+                    <small v-if="inputsBlocked(card)" class="decision-needed" role="alert">资料不完整或已变更，请补齐同版资料后重新发起分析。</small>
+                    <small v-else-if="needsDecision(card)" class="decision-needed" role="status">请回答或忽略待决策的问题</small>
+                    <el-button type="primary" size="small" :disabled="inputsBlocked(card) || needsDecision(card)" :loading="chatting" @click="submitDecisionCard(card)">
                       {{ allScopesIgnored(card) ? '确认本次不测试' : '确认范围并分析测试点' }}
                     </el-button>
                   </div>
@@ -1261,6 +1265,11 @@
                                @click="invertDrafts(card.items)">反选</el-button>
                   </span>
                 </div>
+                <div v-if="card.assertion_coverage?.total" class="assertion-summary" :class="{'cr-warning':card.assertion_coverage.missing.length}">
+                  <b>逐条断言 {{card.assertion_coverage.covered}} / {{card.assertion_coverage.total}}</b>
+                  <span v-if="card.assertion_coverage.missing.length"> · 请点「编辑后采纳」补齐对应步骤的预期结果。</span>
+                  <span v-else> · 已核对草稿设计，实际结果仍需执行验证。</span>
+                </div>
                 <div v-for="d in card.items" :key="d.draft_id" :data-draft-id="d.draft_id" tabindex="-1" :class="['draft', d._state]">
                   <div class="draft-head">
                     <span v-if="d.point_ids?.length" class="muted">{{ d.point_ids.join(' · ') }}</span>
@@ -1277,6 +1286,18 @@
                     <span v-if="d.version"> · {{ d.version }}</span>
                     <span v-if="d.requirement_ids"> · {{ d.requirement_ids }}</span>
                   </div>
+                  <details class="design-references draft-proof" v-if="d.assertions?.length || d.source_links?.length" :open="d.assertions?.some(x=>!x.covered)">
+                    <summary>{{d.assertions?.some(x=>!x.covered)?'缺少必测断言，需编辑':'查看条款与依据'}}</summary>
+                    <div v-for="a in d.assertions" :key="a.rule_id">
+                      <b>{{a.point_id}} · {{a.text}}</b>
+                      <div>{{a.source}} · 第 {{a.part_index+1}} 段 · 修订 {{a.revision.slice(0,8)}}</div>
+                      <div v-if="a.covered">第 {{a.step_index+1}} 步预期 · {{a.expected}}</div>
+                      <div v-else class="decision-needed">未在预期结果中核实该条款</div>
+                    </div>
+                    <div v-for="l in d.source_links">
+                      {{l.point_id}} · {{l.role==='constraint'?'限制或例外':'原文'}} · {{l.source}} · {{l.location}} · 修订 {{l.revision.slice(0,8)}}
+                    </div>
+                  </details>
                   <div v-if="d.quality?.length" class="cr-warning">
                     <details><summary>质量提示 {{d.quality.length}} 项 · {{d.quality[0]}}</summary>
                       <div v-for="msg in d.quality.slice(1)">{{msg}}</div>

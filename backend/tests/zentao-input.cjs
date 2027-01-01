@@ -43,6 +43,7 @@ const link = 'https://lengliwh.chandao.net/story-view-4482.html';
       if (req.method() === 'POST') errors.push('Unexpected request: '+p);
       const data = {
         '/api/auth/me':{id:1,username:'qa',agents:{product:{},kasiqa:{}}},
+        '/api/home/contexts':{items:[],total:0,folders:[],projects:[],policy:null},
         '/api/platform':{agents:{product:{},kasiqa:{}},spaces:[]},'/api/enterprise/sources':{items:[],options:{}},
         '/api/enterprise/features/tree':{products:[]},'/api/libraries':[{id:1}], '/api/libraries/1/modules':[], '/api/integrations/status':{zentao:true},
         '/api/meta':{case_types:[],stages:[],statuses:{active:'正常'},sources:{}},

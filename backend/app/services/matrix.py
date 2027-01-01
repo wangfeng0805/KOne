@@ -17,7 +17,7 @@ from ..domain.text_rules import (
     find_rule_conflicts,
     split_lines,
 )
-from . import job_process, matrix_recovery as recovery, required_coverage
+from . import job_process, matrix_recovery as recovery, required_coverage, source_windows
 from ..models import GenerationJob, Library, Profile, TestCase, User
 from . import advice, business_rules, coverage, decision_scope, design_assist, enterprise, regression_suggestions
 from .auth import require_qa
@@ -143,7 +143,7 @@ def new_analysis():
 
 def count_usage(stats, records):
     for run in records:
-        if run.agent != "kasiqa" or run.task != "coverage":
+        if run.agent != "kasiqa" or run.task != "coverage" or run.status == "blocked":
             continue
         stats["calls"] += 1
         stats["input_tokens"] += run.input_tokens or 0
@@ -227,6 +227,14 @@ def stale_source(db, job, card, windows=None):
         from .delivery_review import is_current_round
         if not is_current_round(db, **ref):
             return True
+    if job.state.get("input_version"):
+        from . import task_materials
+        try:
+            task_materials.check(db, job)
+        except HTTPException as exc:
+            if exc.status_code == 409:
+                return True
+            raise
     if not card.get("_source_version"):
         return False
     if windows is None:
@@ -274,22 +282,11 @@ def required_reason(db, job, card):
 
 def _windows(job, db):
     docs = coverage.job_sources(db, job)
-    slices = []
-    for sid, (name, body) in docs.items():
-        start = 0
-        # Use paragraph boundaries where possible. Never silently skip the remaining text.
-        while True:
-            stop = min(start + 12000, len(body))
-            segments = list(re.finditer(r"[\n。；！]+", body[start:stop]))
-            if len(segments) > 24:
-                stop = start + segments[23].end()
-            elif stop < len(body) and segments:
-                stop = start + segments[-1].end()
-            slices.append((sid, name, start, stop, body[start:stop]))
-            if stop >= len(body):
-                break
-            start = stop
-    return slices
+    return [w for sid, (name, body) in docs.items() for w in source_windows.split(sid, name, body)]
+
+
+def part_locations(db, job) -> list[dict]:
+    return source_windows.details(source_windows.masked(_windows(job, db)))
 
 
 def _rule_key(row):
@@ -337,7 +334,7 @@ def _extract(db, job, builder, windows, first, automatic, retry):
     if len(windows) <= 1 and not retry:
         job_process.mark("资料分段", f"共 {len(windows)} 段，按已确认范围提取。")
         return builder(*args, **options), len(windows)
-    parts = {}
+    parts = source_windows.Batch()
     while n < len(windows):
         sid, title, start, stop, body = windows[n]
         lengths = [len(v[1]) for v in parts.values()] + [len(body)]
@@ -353,12 +350,24 @@ def _extract(db, job, builder, windows, first, automatic, retry):
         n += 1
         if retry:
             break
-    job_process.mark("资料分段", f"本批处理第 {first+1}–{n} 段，共 {len(windows)} 段。")
-    try:
-        rows = builder(*args, documents=parts, **options)
-    except coverage.ExtractionFailed as exc:
-        exc.indices = range(first, n)
-        raise
+    parts.bind(windows, first, n)
+    while True:
+        job_process.mark("资料分段", f"本批处理第 {first+1}–{n} 段，共 {len(windows)} 段。")
+        try:
+            rows = builder(*args, documents=parts, **options)
+            break
+        except coverage.ReduceBatch:
+            # Only the prefix that fits is counted and checkpointed.
+            if len(parts) <= 1:
+                raise
+            keep = max(1, len(parts) // 2)
+            while len(parts) > keep:
+                sid, _ = parts.popitem()
+                parts.documents.pop(sid, None)
+                n -= 1
+        except coverage.ExtractionFailed as exc:
+            exc.indices = range(first, n)
+            raise
     if state.get("delivery_review"):
         from .delivery_analysis import review_visuals
         review_visuals(rows, parts)

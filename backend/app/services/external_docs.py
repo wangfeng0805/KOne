@@ -8,6 +8,7 @@ import re
 import tempfile
 import uuid
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -255,20 +256,25 @@ FETCHERS = {"yuque": fetch_yuque, "feishu": fetch_feishu, "figma": fetch_figma}
 def save_source(db: Session, user: str, *, source_type: str, title: str, url: str, kind: str,
                 text: str, data: bytes | None = None, filename: str | None = None, mime: str = "") -> Attachment:
     folder = Path(settings.DATA_DIR) / "attachments" / datetime.now().strftime("%Y%m")
+    caption = f"{SOURCE_LABELS.get(source_type, '来源')}（{len(text)} 字）"
     if data is not None:
         suffix = Path(filename or "").suffix[:16] or ".bin"
     else:
         suffix = ".md"
         data = f"# {title}\n\n来源：{url}\n\n{text}".encode()
         mime = mime or "text/markdown"
+        # Keep the snapshot for bounded recovery. Uploaded binaries already have
+        # parser limits and a second cut could drop their truncation notice.
+        if source_type != "yuque" and len(text) > doc_parser.MAX_TEXT:
+            caption += " · 正文已截断 · 原件版本 " + sha256(data).hexdigest()
+            text = text[:doc_parser.MAX_TEXT]
     # Keep a stable per-file identity for cloned attachments and search grouping.
     path = folder / f"{uuid.uuid4().hex}{suffix}"
     if settings.OBJECT_STORAGE_BACKEND == "database":
         folder.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     att = Attachment(kind=kind, filename=(filename or title)[:250], stored_path=str(path), mime=mime or "",
-                     size=len(data), caption=f"{SOURCE_LABELS.get(source_type, '来源')}（{len(text)} 字）",
-                     extracted_text=text if source_type == "yuque" else text[:60000], uploaded_by=user,
+                     size=len(data), caption=caption, extracted_text=text, uploaded_by=user,
                      source_type=source_type, source_url=url[:1000])
     object_storage.store_attachment(db, att, data)
     db.add(att)

@@ -295,8 +295,10 @@ def test_denied_rule_anchored_only_in_another_line_cannot_be_used(job, monkeypat
 
 
 def test_same_title_and_unverified_image_address_are_retained_for_review(job, monkeypatch):
-    monkeypatch.setattr(sr, '_ask', valid)
+    calls = []
+    monkeypatch.setattr(sr, '_ask', lambda payload: calls.append(payload) or valid(payload))
     job.state['attachment_ids'] = [7]
+    job.state['confirmed']['custom_note'] = "核对 host.example.test"
     doc = dict(title='需求', text='查询场次，显示全部场次。\n[正文图片1 识别文字]\nhost.example.test')
     monkeypatch.setattr(sr.resolution, '_documents', lambda *_: {'doc:7':doc})
     a, b = draft(1), draft(2, '地址为Host.Example.test')
@@ -304,6 +306,24 @@ def test_same_title_and_unverified_image_address_are_retained_for_review(job, mo
     drafts = [a, b]
     result = sr.review(None, job, [point(1),point(2)], drafts)
     assert len(drafts) == 2 and result['status'] == 'attention'
+    assert 'host.example.test' not in str(calls).lower() and '待核原图' in str(calls)
+    assert 'Host.Example.test' in b['steps'][0]['expected']
     findings = [i['message'] for i in result['issues'] if i['draft_id']=='d2']
     assert any('同名' in m for m in findings) and any('原图' in m for m in findings)
     assert not any('原图' in i['message'] for i in result['issues'] if i['draft_id']=='d1')
+
+
+@pytest.mark.parametrize("stage", ["review", "repair"])
+@pytest.mark.parametrize("revoked", [True, False])
+def test_denied_or_superseded_turn_is_not_an_offline_review(job, monkeypatch, stage, revoked):
+    from app.services import qa_model
+    from app.services.turn_guard import StaleTurn
+    failure = HTTPException(403, "已撤权") if revoked else StaleTurn()
+    def blocked(*args):
+        raise failure
+    monkeypatch.setattr(qa_model, "ask", blocked)
+    with pytest.raises(type(failure)):
+        if stage == "review":
+            sr.review(None, job, [point()], [draft()])
+        else:
+            sr.draft_repair.suggestions([dict(draft=draft())])

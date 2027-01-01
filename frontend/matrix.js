@@ -298,7 +298,12 @@ window.CoverageReview = {
       excerpt.value=request;
       try {
         const result=await props.api('/api/jobs/'+encodeURIComponent(card.job_id)+'/matrix/parts/'+index+'?revision='+(card.revision||1));
-        if(Vue.toRaw(excerpt.value)===request) excerpt.value.text=result.text||'本段没有正文';
+        if(Vue.toRaw(excerpt.value)===request) {
+          const context=result.context||{};
+          excerpt.value.text=[result.location,context.header && '表头 · '+context.header,
+            context.before && '上文 · '+context.before,result.text||'本段没有正文',
+            context.after && '下文 · '+context.after].filter(Boolean).join('\n');
+        }
       } catch {
         if(Vue.toRaw(excerpt.value)===request) excerpt.value.text='无法读取本段，请重新打开任务并核对资料权限。';
       }
@@ -1152,3 +1157,91 @@ window.matrixExample = (() => {
     point('T08',null,'范围外','已排除','甲持有储值卡','甲尝试转赠储值卡','按储值卡独立规则验证',{exclusion:'储值卡不属于本次次卡需求，不计入覆盖率。'})
   ]};
 })();
+
+window.MaterialList = {
+  props:['api','card'],
+  setup(props) {
+    const extra=Vue.ref([]), loading=Vue.ref(false);
+    const rows=Vue.computed(()=>[...props.card.materials.items,...extra.value]);
+    async function more() {
+      if (loading.value) return;
+      loading.value=true;
+      const card=props.card;
+      try {
+        const page=1+Math.ceil(rows.value.length/card.materials.items.length);
+        const data=await props.api('/api/jobs/'+encodeURIComponent(card.job_id)+'/materials?page='+page);
+        if (card===props.card) extra.value.push(...data.items);
+      } finally { loading.value=false; }
+    }
+    Vue.watch(()=>props.card,()=>{extra.value=[]});
+    return {rows,more,loading,labels:{complete:'已读取',recovered:'已补取',missing:'未读取',partial:'未读全'}};
+  },
+  template:`
+    <details class="design-references material-list" :open="!!(card.materials.blocked || card.materials.stale)">
+      <summary>资料读取清单 · {{card.materials.total}} 份<span v-if="card.materials.recovered"> · 已补取 {{card.materials.recovered}} 份</span>
+        <span v-if="card.materials.blocked"> · 未读全 {{card.materials.blocked}} 份</span>
+      </summary>
+      <div v-if="card.materials.stale" role="alert">资料版本已变化，请重新读取并确认范围。</div>
+      <ul><li v-for="item in rows" :key="item.id">
+        <b>{{item.title}}</b> · {{labels[item.status]}} · {{item.read_range}} · 修订 {{item.version.slice(0,8)}}
+        <div v-if="item.missing" class="decision-needed">未读 {{item.missing}}。{{item.reason}}。{{item.action}}。</div>
+      </li></ul>
+      <el-button v-if="rows.length<card.materials.total && !card.materials.stale" size="small" :loading="loading" @click="more">加载更多资料</el-button>
+      <small>此处记录原文读取范围。长文首轮按目录和节选分析，各段处理进度请查看测试点。追问可写明文件名及页码、行号或字符位置。</small>
+    </details>`
+};
+
+window.TaskUsage = {
+  props:['api','jobId'],
+  setup(props) {
+    const open=Vue.ref(false), usage=Vue.ref(null), report=Vue.ref(null), pending=Vue.ref(false);
+    const money=x=>x==null?'暂无计价':'¥'+x.toFixed(6);
+    const pct=x=>(x*100).toFixed(1)+'%';
+    const labels={'kasiqa.analyze':'首轮分析','kasiqa.coverage':'提取测试点','kasiqa.generate':'草稿生成',
+      'kasiqa.review':'自检','kasiqa.chat':'追问'};
+    async function load(groups=false) {
+      if (pending.value) return;
+      open.value=true;
+      pending.value=true;
+      try {
+        if (groups) report.value=await props.api('/api/task-usage/observation');
+        else usage.value=await props.api('/api/jobs/'+encodeURIComponent(props.jobId)+'/usage');
+      } finally { pending.value=false; }
+    }
+    return {usage,report,pending,open,load,labels,money,pct};
+  },
+  template:`
+    <el-button size="small" @click="load()">任务用量</el-button>
+    <el-dialog append-to-body v-model="open" title="任务用量" width="min(620px,94vw)" class="task-usage">
+      <div v-if="usage">
+        <b>已调用 {{usage.calls}} 次 · 已计价 {{money(usage.cost)}}</b>
+        <p>失败 {{usage.errors}} 次 · 重试 {{usage.retries}} 次 · 路由回退 {{usage.fallbacks}} 次 · 超限未发送 {{usage.blocked}} 次</p>
+        <div>已知输入 {{usage.input_tokens}} · 已知输出 {{usage.output_tokens}} · 估算输入 {{usage.estimated_input??'暂无'}} Token</div>
+        <div>用量未知 {{usage.unknown_usage}} 次 · 未定价 {{usage.unpriced}} 次</div>
+        <p v-if="usage.models.length">{{usage.models.join('、')}}</p>
+        <div v-for="(stage,key) in usage.stages" :key="key" class="usage-row">
+          <b>{{labels[key]||key}}</b> · {{stage.calls}} 次 · {{money(stage.cost)}}
+          <div>已知输入 / 输出 {{stage.input_tokens}} / {{stage.output_tokens}} · 未知 {{stage.unknown_usage}} 次 · 重试 {{stage.retries}} 次</div>
+        </div>
+        <p class="muted">累计用量仅供观察。估算不计入实耗，未知用量和未定价请求不能按零费用处理。</p>
+      </div>
+      <div v-if="report">
+        <b>近 {{report.days}} 天首次调用的个人任务</b>
+        <p>按任务类型、资料份数和模型分组，依次显示 P50 / P95 / 最大值。用量不全的任务不计入分位数，费用仅统计已完整计价的任务。</p>
+        <div v-if="!report.groups.length">暂无已调用的任务。</div>
+        <div v-for="g in report.groups" class="usage-row">
+          <b>{{g.task_type}} · {{g.document_count||'未知'}} 份 · {{g.models.join('、')}}</b>
+          <div>{{g.tasks}} 个任务 · 用量未知 {{g.unknown_tasks}} 个 · 未定价 {{g.unpriced_tasks}} 个</div>
+          <div>{{g.calls}} 次调用 · 失败率 {{pct(g.error_rate)}} · 重试占比 {{pct(g.retry_rate)}}</div>
+          <div>Token　{{g.tokens_p50??'—'}} / {{g.tokens_p95??'—'}} / {{g.tokens_max??'—'}}</div>
+          <div>费用　{{money(g.cost_p50)}} / {{money(g.cost_p95)}} / {{money(g.cost_max)}}</div>
+        </div>
+      </div>
+      <div v-if="pending" role="status">正在读取用量…</div>
+      <template #footer>
+        <el-button :disabled="pending" @click="load(true)">近日统计</el-button>
+        <el-button :disabled="pending" @click="load()">刷新用量</el-button>
+        <el-button type="primary" @click="open=false">关闭</el-button>
+      </template>
+    </el-dialog>`
+};

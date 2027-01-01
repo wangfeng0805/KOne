@@ -155,7 +155,7 @@ def personal(db, actor, before='', failed=False):
                 if owner == actor:
                     running.extend(active.values())
                     pending.extend(r for r in finished if not failed or r['status']=='error')
-    query = db.query(Run).filter(Run.actor == actor)
+    query = db.query(Run).filter(Run.actor == actor, Run.status != 'blocked')
     if failed:
         query = query.filter(Run.status == 'error')
     if before:

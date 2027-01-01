@@ -1,10 +1,10 @@
 """多格式需求文档与 UI 图解析：Word(.docx 含表格与内嵌截图)、PDF、Excel/CSV、Markdown/TXT、图片(OCR + 视觉描述)。"""
 import csv
-import io
 import logging
 import subprocess
 import tempfile
 import zipfile
+from hashlib import file_digest
 from pathlib import Path
 from collections.abc import Iterator
 from xml.etree.ElementTree import iterparse
@@ -17,6 +17,8 @@ from .llm import caption_image
 from .document_flow import check_office
 
 log = logging.getLogger(__name__)
+MAX_TEXT = 240_000
+MAX_PDF_PAGES = 80
 _MAC_OCR_BIN = BACKEND_DIR / "bin" / "mac_ocr"
 _IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 
@@ -135,17 +137,56 @@ def parse_docx(path: str, *, embedded_ocr: bool = True) -> str:
 _parse_docx = parse_docx
 
 
-def _parse_pdf(path: str) -> str:
+def _pages(first: int, last: int) -> str:
+    return f"第 {first} 页" if first == last else f"第 {first}–{last} 页"
+
+
+def pdf_content(path: str, *, page_limit: int, limit: int) -> tuple[str, str]:
+    """Return usable pages and unread ranges separately. Never cite an error as a rule."""
     from pypdf import PdfReader
     reader = PdfReader(path)
-    pages = []
-    for idx, page in enumerate(reader.pages[:80], 1):
-        txt = (page.extract_text() or "").strip()
-        if txt:
-            pages.append(f"--- 第 {idx} 页 ---\n{txt}")
-    if pages and len(reader.pages) > 80:
-        pages.append("【正文已截断，仅提取前 80 页，请分拆文档】")
-    return "\n\n".join(pages).strip()
+    total = len(reader.pages)
+    pages, missing = [], []
+    size = 0
+    for i in range(min(page_limit, total)):
+        reason = "无可读文字"
+        try:
+            txt = (reader.pages[i].extract_text() or "").strip()
+        except Exception as exc:
+            log.warning("PDF page %d unavailable (%s)", i+1, type(exc).__name__)
+            txt = ""
+            reason = "解析失败"
+        if not txt:
+            missing.append(f"{_pages(i+1, i+1)}（{reason}）")
+            continue
+        chunk = f"--- 第 {i+1} 页 ---\n{txt}"
+        space = limit - size - (2 if pages else 0)
+        if len(chunk) > space:
+            if space > 0:
+                pages.append(chunk[:space])
+            missing.append(_pages(i+1, total)+"（达到字符上限）")
+            break
+        pages.append(chunk)
+        size += len(chunk) + (2 if len(pages)>1 else 0)
+    else:
+        if total > page_limit:
+            missing.append(_pages(page_limit+1, total)+"（达到页数上限）")
+    return "\n\n".join(pages), "、".join(missing)
+
+
+def csv_content(path: str, limit: int) -> tuple[str, int]:
+    rows = []
+    size = 0
+    with open(path, encoding="utf-8-sig", newline="") as stream:
+        for cells in csv.reader(stream):
+            if not any(cells):
+                continue
+            line = "| " + " | ".join(_cell(c) for c in cells) + " |"
+            rows.append(line)
+            size += len(line) + (1 if len(rows)>1 else 0)
+            if size > limit:
+                break
+    return "\n".join(rows), len(rows)
 
 
 def _spans(archive: zipfile.ZipFile, sheet) -> dict:
@@ -187,7 +228,7 @@ def excel_rows(path: str | Path) -> Iterator[tuple[str, int, list[str]]]:
             wb.close()
 
 
-def _parse_xlsx(path: str) -> str:
+def _parse_xlsx(path: str, limit: int = MAX_TEXT) -> str:
     title = ""
     lines = []
     size = 0
@@ -199,19 +240,21 @@ def _parse_xlsx(path: str) -> str:
         else:
             lines.append(row)
         size += len(row) + 1
-        if size > MAX_TEXT:
+        if size > limit:
             break
     return "\n".join(lines).strip()
 
 
-MAX_TEXT = 240_000
-
-
-def _preview(kind: str, txt: str) -> tuple[str, str]:
+def _preview(kind: str, txt: str, path: str) -> tuple[str, str]:
     if len(txt) <= MAX_TEXT:
         return f"{kind}（{len(txt)} 字）", txt
     note = f"正文已截断，仅保留前 {MAX_TEXT} 字，请分拆文档"
-    return f"{kind}（{note}）", f"{txt[:MAX_TEXT]}\n【{note}】"
+    return _pinned(path, f"{kind}（{note}）"), f"{txt[:MAX_TEXT]}\n【{note}】"
+
+
+def _pinned(path: str, caption: str) -> str:
+    with open(path, "rb") as source:
+        return caption + " · 原件版本 " + file_digest(source, "sha256").hexdigest()
 
 
 def parse_file(path: str, filename: str, mime: str, *, embedded_ocr: bool = True) -> tuple[str, str]:
@@ -234,22 +277,23 @@ def parse_file(path: str, filename: str, mime: str, *, embedded_ocr: bool = True
                 txt = result.stdout.decode("utf-8", errors="replace").strip()
             else:
                 return "请将 DOC 转换为 DOCX 后上传", ""
-            return _preview("Word文档", txt)
+            return _preview("Word文档", txt, path)
         if ext == ".docx":
             txt = _parse_docx(path, embedded_ocr=embedded_ocr)
-            return _preview("Word文档", txt)
+            return _preview("Word文档", txt, path)
         if ext == ".pdf":
-            txt = _parse_pdf(path)
-            return _preview("PDF文档", txt)
+            txt, missing = pdf_content(path, page_limit=MAX_PDF_PAGES, limit=MAX_TEXT)
+            if missing:
+                return _pinned(path, f"PDF文档（未读{missing}，请核对原件）"), txt
+            return _preview("PDF文档", txt, path)
         if ext == ".xlsx":
             txt = _parse_xlsx(path)
-            return _preview("Excel表格", txt)
+            return _preview("Excel表格", txt, path)
         if ext == ".csv":
-            raw = Path(path).read_bytes().decode("utf-8-sig", errors="replace")
-            rows = ["| " + " | ".join(_cell(c) for c in r) + " |"
-                    for r in csv.reader(io.StringIO(raw)) if any(r)]
-            txt = "\n".join(rows)
-            return f"CSV表格（{len(rows)} 行）", txt[:40000]
+            txt, count = csv_content(path, MAX_TEXT)
+            if len(txt) > MAX_TEXT:
+                return _preview("CSV表格", txt, path)
+            return f"CSV表格（{count} 行）", txt
         if ext in {".md", ".txt", ".json", ".yaml", ".yml", ".html", ".htm"} or mime.startswith("text/"):
             raw = Path(path).read_bytes()
             for enc in ("utf-8-sig", "gb18030"):
@@ -258,7 +302,7 @@ def parse_file(path: str, filename: str, mime: str, *, embedded_ocr: bool = True
                     break
                 except UnicodeDecodeError:
                     txt = raw.decode("utf-8", errors="replace")
-            return _preview("文本文档", txt)
+            return _preview("文本文档", txt, path)
     except Exception as e:  # noqa: BLE001
         log.warning("parse_file failed (%s): %s", filename, e)
         return f"解析异常：{e}", ""

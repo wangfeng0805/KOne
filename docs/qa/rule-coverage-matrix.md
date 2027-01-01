@@ -113,6 +113,8 @@
 | `R-MAT-17` 同范围同主题归并澄清 | `test_group_decisions.py`, `test_operation_guide.py` | `insights.cjs`, `decision-exclusions.cjs` | `KONE-REG-196` | 核对相同问题只同步未答待决项，仍须手动确认。归并澄清仅选中项重新匹配，冲突、核图、跨厂商、旧修订和重复提交被拒绝，不提交范围或入库 |
 | `R-MAT-18` 明示验收条款逐项核对 | `test_required_coverage.py` | `matrix-required.cjs` | `KONE-REG-306`, `KONE-REG-307`, `KONE-REG-308` | AC01 核对分段与条款两种计数、错误及过宽引文、补录重匹配、旧修订和未勾选项。真实文档的同义改写仍需人工核对 |
 | `R-MAT-19` 回退核对和单段重试 | `test_matrix_recovery.py`, `test_matrix_batches.py`, `test_operation_guide.py` | `matrix-recovery.cjs`, `matrix-analysis.cjs` | `KONE-REG-309`, `KONE-REG-310`, `KONE-REG-311` | AC05 首批与续批四类原因、无结果不推进、按段预览与重试、修改保存、人工核对与刷新回读。使用隔离资料和模拟模型 |
+| `R-MAT-20` 资料补读与分段定位 | `test_source_reading.py`, `test_source_windows.py`, `test_task_materials.py`, `test_operation_guide.py` | `task-materials.cjs` | `KONE-REG-313`, `KONE-REG-314` | AC02、03 在隔离库验证正文尾部、缺页、原件版本、跨段条件、引用归属和忽略项。真实飞书权限、复杂表格及扫描页另验 |
+| `R-MAT-21` 逐点依据与逐条断言 | `test_generation_evidence.py`, `test_operation_guide.py` | `task-materials.cjs` | `KONE-REG-316` | AC07 核对分批依据、跨文档限制、缺失预期、伪造覆盖和编辑采纳。真实文档改写、例外关联须人工复核 |
 
 ## 04 · 数字员工编制、弹性调度与自主自检（`R-WF-*`）
 
@@ -134,6 +136,7 @@
 | `R-WF-14` 中断与继续 | `test_job_interrupt.py`, `test_operation_guide.py` | `job-interrupt.cjs` | `KONE-REG-215` | 核对排队移除、运行中停止、刷新后继续、权限与旧轮次隔离。外部模型在途请求的返回时间另测。 |
 | `R-WF-15` 漏提与回退暂停委派 | `test_required_coverage.py`, `test_review_dispatch.py` | `matrix-required.cjs` | `KONE-REG-306`, `KONE-REG-307`, `KONE-REG-308` | 两类委派检查缺项暂停、空候选回退、补齐后单次续办与完整放行。浏览器回归走禅道委派，研发双审使用隔离数据，真实模型效果待验证 |
 | `R-WF-16` 暂停与恢复校验 | `test_matrix_recovery.py`, `test_review_recovery.py`, `test_delivery_delegate.py`, `test_required_coverage.py`, `test_review_dispatch.py`, `test_delegate.py` | `matrix-recovery.cjs`, `matrix-required.cjs` | `KONE-REG-309`, `KONE-REG-310`, `KONE-REG-311`, `KONE-REG-312` | AC06 未核对、补齐、来源失效与重放。自检问题、不可用及人工采纳由服务端回归覆盖。真实委派与模型联调另验 |
+| `R-WF-17` 资料隔离与过期回调 | `test_task_materials.py`, `test_delivery_delegate.py`, `test_late_turn.py`, `test_matrix_batches.py`, `test_trace_feedback.py` | `matrix-analysis.cjs` | `KONE-REG-317`, `KONE-REG-318` | AC08、09 核对授权、锁定版本、图片地址、旧评价、暂停恢复、迟到回调和并发采纳。真实客户及跨进程切换另验 |
 
 ## 05 · 企业知识服务、产品问答与需求池（`R-EK-*`）
 
@@ -199,6 +202,9 @@
 | `R-GOV-18` 安全事件 | `test_ai_safety.py`, `test_transfer_permissions.py`, `test_knowledge_acl.py` | `ai-security.cjs` | `KONE-REG-229`, `KONE-REG-234` | 事件含固定原因，不含对话原文。核对筛选、分页及配置入口 |
 | `R-GOV-19` 独立演示站和整场清理 | `test_demo_server.py`, `test_demo_delivery.py`, `test_demo_product.py`, `test_demo_testing.py` | `demo-workspace.cjs` | `KONE-REG-241` | 核对五种账号、首页查询与驾驶舱，验证普通成员、未确认或过期批次无法清理，确认后只清除本场 |
 | `R-GOV-20` 上下文保留策略 | `test_context_policy.py`、`test_home_context.py`、`test_context_suggestions.py`、`test_operation_guide.py` | `context-policy.cjs`、`home-context.cjs`、`context-suggestions.cjs` | `KONE-REG-274` 至 `KONE-REG-276`、`KONE-REG-293`、`KONE-REG-296` | 核对活跃与历史期限、管理员校验及冲突处理、知识和经验推荐范围与原记录。 |
+| `R-GOV-21` 完整请求容量 | `test_request_budget.py`, `test_task_materials.py`, `test_source_windows.py`, `test_generation_evidence.py`, `test_gateway_safety.py`, `test_operation_guide.py` | — | `KONE-REG-315` | AC04 本机 32K 模拟输入、缩批及路由拦截。真实模型词表、图像用量和模板开销需按部署核实 |
+| `R-GOV-22` 任务计量与分组 | `test_request_budget.py`, `test_task_materials.py`, `test_interactive.py`, `test_operation_guide.py`, `test_insights.py`, `test_ai_activity.py` | `task-materials.cjs` | `KONE-REG-319` | AC10 比较分词估算、输出预留、已知与未知、回执去重及首页已有额度。服务商账单与真实观察期另验 |
+| `R-GOV-23` 离线对照与业务核验 | `test_reliability.py` | — | `KONE-REG-320` | AC11 合成回放验证对照条件、覆盖、执行及成本判定。独立人工标注、真实执行回读与审核证据另验 |
 
 ## 07 · 预留边界与部署验收（`R-PLAN-*`）
 

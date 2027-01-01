@@ -176,6 +176,7 @@ const workbenchApp = createApp({
     StoryDeskCenter: window.StoryDesk.Center,
     JobProcess: window.JobProcess.Timeline,
     CaseProgress: window.CaseProgress,
+    TaskUsage: window.TaskUsage, MaterialList: window.MaterialList,
     DeskPanel: window.WorkspaceAssistant.DeskPanel,
     CollaborationCenter: window.WorkspaceCollaboration.Center,
     DeliveryHub: window.DeliveryHub,
@@ -1520,9 +1521,11 @@ const workbenchApp = createApp({
       ratingPending.add(id);
       try {
         const path='/api/jobs/'+encodeURIComponent(id)+'/rating';
+        const revision=id===jobId.value && latestCoverage.value?.feedback_revision;
         const options={method:'PUT',quiet:true};
         if (photos) {
           const body=new FormData();
+          if (revision) body.append('expected_revision',revision);
           for (const file of photos.files) body.append('images',file);
           for (const key of photos.removed) body.append('removed',key);
           if (change.rating_comment !== (job.rating_comment || '')) {
@@ -1530,7 +1533,7 @@ const workbenchApp = createApp({
             else body.append('clear_comment','true');
           }
           options.body=body;
-        } else options.json=change;
+        } else options.json=revision ? {...change,expected_revision:revision} : change;
         const saved=await api(path+(photos?'/images':''),options);
         if (account !== user.value) return;
         ratingRevision++;
@@ -1542,7 +1545,7 @@ const workbenchApp = createApp({
         }
       } catch (error) {
         if (account !== user.value) return;
-        if (photos && [409,413,422].includes(error.status)) ElMessage.error(error.message);
+        if (error.status===409 || (photos && [413,422].includes(error.status))) ElMessage.error(error.message);
         else ElMessage.error(isComment?'评价保存失败，请重试。':'评分保存失败，请重试。');
       } finally {
         ratingPending.delete(id);
@@ -2705,9 +2708,10 @@ const workbenchApp = createApp({
       ['id', 'attachments', 'module_path', 'created_at', 'updated_at', 'created_by', 'updated_by', 'owner', 'reviewer', 'revision', 'zentao_id','execution_reference', 'review_badge', 'exec_summary'].forEach(k => delete body[k]);
       if (pendingDraft.value && !c.id) {
         const draft = pendingDraft.value;
-        const result = await acceptDrafts([{ ...draft, ...body }], body.attachment_ids);
+        const edited = { ...draft, ...body };
+        const result = await acceptDrafts([edited], body.attachment_ids);
         if (result) {
-          Object.assign(draft, body);
+          Object.assign(draft, body, {assertions:edited.assertions});
           draft._state = 'accepted';
           draft.accepted_case_id = result[0];
           editorOpen.value = false;
@@ -3716,11 +3720,13 @@ const workbenchApp = createApp({
       const value=card._answers[source.id];
       for (const q of matchingQuestions(card,source)) card._answers[q.id]=Array.isArray(value)?[...value]:value;
     }
+    const inputsBlocked=card=>Boolean(card.materials?.blocked || card.materials?.stale);
     function needsDecision(card) {
       return !allScopesIgnored(card) && card.questions?.some(q=>unresolvedQuestion(card, q.id));
     }
     async function submitDecisionCard(card) {
       if (busy.value || card._submitted) return;
+      if (inputsBlocked(card)) return ElMessage.warning('请补齐资料后重新发起分析');
       if (needsDecision(card)) return ElMessage.warning('请回答或忽略待决策的问题');
       const skipAll = allScopesIgnored(card);
       if (!skipAll && card.show_hierarchy && !(card.hierarchy.product || '').trim()) {
@@ -3785,9 +3791,11 @@ const workbenchApp = createApp({
     async function acceptDrafts(drafts, attIds = []) {
       if (busy.value || !drafts.length) return;
       if (reviewRequired(draftCard.value)) return ElMessage.warning('请先核对小卡自检问题');
+      const id=jobId.value, card=draftCard.value;
       const warnings = drafts.filter(d=>d.quality?.length || d.similar?.length).length;
       const tip=warnings ? `其中 ${warnings} 条存在质量或相似提示，请确认已经核对。` : '';
       if (!await confirmWrite(`将选中的 ${drafts.length} 条草稿写入用例库？`+tip)) return;
+      if (busy.value || id!==jobId.value || card!==draftCard.value) return;
       accepting.value = true;
       try {
         const payload = drafts.map(d => Object.fromEntries(Object.entries(d).filter(([k]) => !k.startsWith('_'))));
@@ -3799,7 +3807,9 @@ const workbenchApp = createApp({
         drafts.forEach((d, i) => {
           d._state = 'accepted';
           d.accepted_case_id = acceptedIds[i];
+          if (r.proofs?.[d.draft_id]) d.assertions=r.proofs[d.draft_id];
         });
+        if (card && r.assertion_coverage) card.assertion_coverage=r.assertion_coverage;
         ElMessage.success('已入库 ' + r.created.length + ' 条用例');
         loadTree(); reloadList(); refreshTotalAll(); loadJobs();
         return acceptedIds;
@@ -3819,9 +3829,11 @@ const workbenchApp = createApp({
       accepting.value = true;
       try {
         if (id) {
-          await api('/api/jobs/' + encodeURIComponent(id) + '/discard', {
+          const saved=await api('/api/jobs/' + encodeURIComponent(id) + '/discard', {
             method: 'POST', json: { draft_id: draft.draft_id },
           });
+          if (id===jobId.value && saved.assertion_coverage && draftCard.value)
+            draftCard.value.assertion_coverage=saved.assertion_coverage;
           loadJobs();
         }
         draft.discarded = true;
@@ -4144,7 +4156,7 @@ const workbenchApp = createApp({
       pendingDownloads, hasPending, pickedFiles, selectedSize, reviewFiles, processingFiles,
       zentaoFiles, uploadingKey, uploadYuqueFile, yuqueLink,
       triggerChatUpload, onChatFilesSelected, onAiPaste, kindIcon, kindText,
-      toggleDecisionIgnore, allScopesIgnored, unresolvedQuestion, matchingQuestions, copyDecision, needsDecision,
+      toggleDecisionIgnore, allScopesIgnored, unresolvedQuestion, matchingQuestions, copyDecision, inputsBlocked, needsDecision,
       draftCard, reviewRequired, acknowledgeReview,
       msgBox, resetChat, sendChat, submitDecisionCard, acceptDrafts, editDraft,
       systemParameters, saveSystemParameter, supportSection, supportJobs, onUserCmd, fmt, statusTag, renderMd, onMdClick,

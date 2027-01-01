@@ -53,7 +53,7 @@ def periods(db, user, start, end):
     sizes = [int(x.split()[0]) for x, in ops.filter(Operation.action=='归并澄清') if x and x.split()[0].isdigit()]
     result.update(combined=sum(sizes),groups=len(sizes))
 
-    runs = scoped(db.query(Run), Run)
+    runs = scoped(db.query(Run), Run).filter(Run.status != 'blocked')
     stats = runs.with_entities(Run.agent,Run.task,Run.status,func.count(),func.count(Run.cost),func.sum(Run.cost),
                                func.sum(Run.elapsed_ms)).group_by(Run.agent,Run.task,Run.status)
     calls, scenes = Counter(), defaultdict(Counter)
@@ -106,7 +106,8 @@ def delivery_stats(db, user, start, end):
     link, review = delivery_analysis.ReviewJob, delivery_review.ReviewRound
     costs=db.query(review.story_id,func.sum(Run.cost),func.count(),func.count(Run.cost)).select_from(review).join(
         link,link.review_id==review.id).join(Run,Run.trace==link.job_id).filter(
-        review.story_id.in_(accepted_stories),review.project_id.in_(ids),Run.created_at<end.astimezone(timezone.utc))
+        review.story_id.in_(accepted_stories),review.project_id.in_(ids),Run.created_at<end.astimezone(timezone.utc),
+        Run.status != 'blocked')
     if user.role!='admin':
         costs=costs.filter(link.actor_id==user.id,Run.actor==user.username)
     by_story = costs.group_by(review.story_id).all() if accepted_stories else []

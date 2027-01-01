@@ -1,6 +1,8 @@
 """One tool-free rewrite attempt for selected, directly evidenced draft scenarios."""
 import re
 
+from fastapi import HTTPException
+
 from ..domain.enums import MatrixAction
 from ..domain.text_rules import (
     MANUAL_DECISION_RE,
@@ -11,6 +13,7 @@ from ..domain.text_rules import (
     find_rule_conflicts,
 )
 from . import advice, decision_scope, qa_model, resolution
+from .turn_guard import StaleTurn
 
 _UI = re.compile(r"页面|按钮|输入框|下拉框|菜单|弹窗|点击|刷新|保存|提交表单|回显|弹出提示")
 _CONFIG = re.compile(r"配置|凭据|密钥|键值|参数|端口|协议|证书|设置|应用标识|[|].+[|]")
@@ -62,6 +65,8 @@ def suggestions(items):
     """Reject unknown or repeated IDs. No speculative model data reaches a saved draft."""
     try:
         result = qa_model.ask("repair", {"items": items})
+    except (HTTPException, StaleTurn):
+        raise
     except Exception:
         return None
     if not isinstance(result, dict) or set(result) != {"repairs"} or not isinstance(result["repairs"], list):

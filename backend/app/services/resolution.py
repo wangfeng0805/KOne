@@ -18,6 +18,7 @@ from ..domain.text_rules import (
     find_rule_conflicts,
     has_unverified_address,
     image_addresses,
+    mask_known_addresses,
 )
 from . import advice, coverage, fact_check, matrix, qa_model
 
@@ -33,6 +34,10 @@ def _documents(db, job):
 
 def load_documents(db, job):
     return _documents(db, job)
+
+
+def ocr_addresses(documents):
+    return image_addresses({k: (d.get("title", ""), d["text"]) for k, d in documents.items()})
 
 
 def _relevant(items, sources):
@@ -58,11 +63,13 @@ def _relevant(items, sources):
 def _proposals(stage, items, sources):
     if not items:
         return {}
+    addresses = ocr_addresses(sources)
     sources = _relevant(items, sources)
     if not sources:
         return {}
     with evidence(key[5:] for key in sources if key.startswith("rule:")):
-        result = qa_model.ask("resolve", dict(stage=stage, items=items, sources=list(sources.values())))
+        payload = dict(stage=stage, items=items, sources=list(sources.values()))
+        result = qa_model.ask("resolve", mask_known_addresses(payload, addresses))
     rows = result.get("decisions") if isinstance(result, dict) and set(result) == {"decisions"} else None
     if not isinstance(rows, list):
         return {}
@@ -100,7 +107,7 @@ def _citation(proposal, subject, sources):
     if not isinstance(key, str) or key not in sources or not isinstance(quote, str):
         return None
     text = sources[key]["text"]
-    if not 4 <= len(quote.strip()) <= 300 or quote not in text:
+    if not 4 <= len(quote.strip()) <= 300 or quote not in text or has_unverified_address(text, quote):
         return None
     terms = _anchors(subject)
     if not terms or len(terms & _anchors(quote)) < min(2, len(terms)):
@@ -150,7 +157,9 @@ def questions(db, job, card):
     qs = card["questions"]
     docs = _documents(db, job)
     counts = Counter(q["id"] for q in qs)
-    eligible = [q for q in qs if counts[q["id"]] == 1 and not _MANUAL.search(q["question"])]
+    addresses = ocr_addresses(docs)
+    eligible = [q for q in qs if counts[q["id"]] == 1 and not _MANUAL.search(q["question"])
+                and mask_known_addresses(q, addresses) == q]
     sources, validate = fact_check.inspect(db, job, card, eligible, docs)
     unresolved = [q for q in eligible if not fact_check.direct(q, sources)]
     proposals = _proposals("decision", unresolved, sources)
@@ -274,11 +283,11 @@ def _apply(db, job, row, item, proposal, sources, card):
 def points(db, job, card, *, check_access=None):
     rows = card["items"]
     docs = _documents(db, job)
+    addresses = ocr_addresses(docs)
     if job.state.get("delivery_review"):
         # An OCR example must never decide another rule or be auto-confirmed itself.
         docs = {key: d for key, d in docs.items() if not d["title"].startswith("Figma《")}
     sentences = list(_sentences(docs))
-    addresses = image_addresses({k:(d["title"], d["text"]) for k,d in docs.items()})
     card.update(pending_ids=[], auto_decisions=[])
     review = []
     for row in rows:
@@ -311,7 +320,8 @@ def points(db, job, card, *, check_access=None):
         for item in items.values():
             for key in item["rules"]:
                 sources[key] = dict(id=key, text=rules[key[5:]]["text"])
-        proposals = _proposals("coverage", list(items.values()), sources)
+        proposals = _proposals("coverage", mask_known_addresses(list(items.values()), addresses),
+                               mask_known_addresses(sources, addresses))
         for row in group:
             key = row["id"]
             if key in items and key in proposals and _apply(db, job, row, items[key], proposals[key], sources, card):

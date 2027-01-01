@@ -21,6 +21,7 @@ def test_batch_memory(client, monkeypatch, mode, fail):
     monkeypatch.setattr(model_mode, "current_mode", lambda: mode)
     keys = []
     def run(db, user, message, sid, *args, **kwargs):
+        assert kwargs["card_action"]["_scope_task_id"] == "batch-job"
         key = f"{mode}:{user}:{sid}"
         keys.append(key)
         loop._merge_session_attachments(key, [1])
@@ -29,7 +30,7 @@ def test_batch_memory(client, monkeypatch, mode, fail):
             raise ValueError("interrupted")
         yield {"type":"step", "label":"ok"}
     monkeypatch.setattr(loop, "run_chat", run)
-    job = SimpleNamespace(owner="qa", state=dict(library_id=1, module_id=None, attachment_ids=[]))
+    job = SimpleNamespace(id="batch-job", owner="qa", state=dict(library_id=1, module_id=None, attachment_ids=[]))
     try:
         if fail:
             with pytest.raises(ValueError):

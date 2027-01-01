@@ -10,6 +10,7 @@ from ..ai_platform.data_safety import redact
 from ..domain.text_rules import POINT_FIELDS
 
 REASONS = {
+    "context_limit": "单段超出模型容量，已保留本地规则结果，请核对或缩小范围",
     "no_model": "无可用模型，已使用本地规则",
     "model_error": "模型调用异常，已使用本地规则",
     "empty": "模型返回空候选，已使用本地规则",
@@ -178,4 +179,5 @@ def present(view, stale):
             code = outcome_of(part, i, view.get("cursor", len(view["parts"])))
             part.update(outcome=code, reason=part.get("reason") or REASONS.get(code, ""))
     view.pop("_needs_scope", None)
-    view.pop("_source_version", None)
+    if view.pop("_source_version", None):
+        view["feedback_revision"] = view["revision"]

@@ -109,6 +109,79 @@ def test_document_grant_checked_again_during_retry(monkeypatch,events):
     assert all(ids=={'br:12:7','ek:34:5:6'} for ids in decisions)
 
 
+@pytest.mark.parametrize("change", ["role", "material"])
+def test_task_authority_rechecked_after_cloud_backoff(client, monkeypatch, change):
+    """An attachment-only task has no enterprise citation to enforce these checks."""
+    from fastapi import HTTPException
+    from app.db import SessionLocal
+    from app.models import Attachment, GenerationJob
+    from app.services import task_materials
+    from test_home_shelf import account
+    from test_jobs import story_fixture
+
+    actor = "gateway_task_" + change
+    _, uid = account(client, actor, "QA")
+    key = story_fixture("当前任务专用材料")
+    with SessionLocal() as db:
+        job = db.get(GenerationJob, key)
+        job.owner = actor
+        aid, = job.state["attachment_ids"]
+        attachment = db.get(Attachment, aid)
+        attachment.uploaded_by = actor
+        job.state = dict(job.state, input_version=task_materials.revision(task_materials.read(db, [attachment])))
+        db.commit()
+
+    requests = []
+    def send(**params):
+        requests.append(params)
+        raise TimeoutError()
+
+    def during_retry(_):
+        if change == "role":
+            assert client.put("/api/platform/jobs", json={"user_id": uid, "jobs": ["PM"]}).is_success
+        else:
+            with SessionLocal() as writer:
+                writer.get(Attachment, aid).extracted_text = "资料修订"
+                writer.commit()
+
+    monkeypatch.setattr(settings, "CHAT_API_KEY", "fixture-secret")
+    monkeypatch.setattr(llm, "OpenAI", lambda **kw: remote(send))
+    monkeypatch.setattr(gateway, "sleep", during_retry)
+    with SessionLocal() as db, use_mode("cloud"), gateway.collect(actor) as runs:
+        job = db.get(GenerationJob, key)
+        with task_materials.bind(db, job), gateway.job_retries(lambda _: None), pytest.raises(HTTPException) as err:
+            gateway.complete(gateway.MANAGED, "kasiqa.coverage", max_tokens=1000,
+                             messages=[{"role": "user", "content": "当前任务专用材料"}])
+        assert err.value.status_code == (403 if change == "role" else 409)
+        assert len(requests) == len(runs) == 1
+
+
+def test_check_before_local_attempt_and_fallback_is_scoped(monkeypatch):
+    from fastapi import HTTPException
+    seen = []
+    def local(**params):
+        seen.append("local")
+        raise ollama.LocalModelError("offline")
+
+    def check():
+        seen.append("check")
+        if "local" in seen:
+            raise HTTPException(403, "任务已撤权")
+
+    monkeypatch.setattr(ollama, "complete", local)
+    monkeypatch.setattr(gateway.model_settings, "routes",
+                        lambda *args: ["local:fixture", gateway.model_settings.chat_provider() + ":fixture"])
+    cloud = remote(lambda **params: seen.append("cloud") or reply("正常"))
+    with use_mode("hybrid"), gateway.collect("fixture") as runs:
+        with gateway.before_send(check), gateway.before_send(lambda: seen.append("nested")), pytest.raises(HTTPException):
+            gateway.complete(cloud, "kasiqa.generate", messages=[])
+        assert seen == ["check", "nested", "local", "check"]
+        assert len(runs) == 1
+        with use_mode("cloud"):
+            gateway.complete(cloud, "kasiqa.generate", messages=[])
+        assert seen[-1] == "cloud" and len(seen) == 5
+
+
 def test_mixed_image_requires_deliberate_approval_and_local_failure_is_final(monkeypatch, events):
     monkeypatch.setattr(settings,'LOCAL_CHAT_MODEL','fixture')
     def offline(**kwargs):

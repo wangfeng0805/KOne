@@ -197,6 +197,8 @@ def model_call(run, params, response, error, *, local):
             "model","temperature","max_tokens","top_p","seed","response_format","tool_choice",
             "messages","tools","stop","max_completion_tokens","frequency_penalty","presence_penalty"
         ) if k in params}, "citations":run.citations}
+        if hasattr(run, "_budget"):
+            detail["budget"] = run._budget
         if error is None:
             detail["response"] = completion_data(response)
         else:

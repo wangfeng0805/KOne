@@ -3,6 +3,8 @@ import json
 import re
 from copy import deepcopy
 
+from fastapi import HTTPException
+
 from ..ai_platform.gateway import evidence
 from ..domain.cards import card_of
 from ..domain.text_rules import (
@@ -11,15 +13,17 @@ from ..domain.text_rules import (
     OCR_MARK,
     SENTENCE_SPLIT_RE,
     find_rule_conflicts,
-    image_addresses,
+    mask_known_addresses,
     split_lines,
 )
 from . import advice, delegation, draft_repair, matrix, resolution
+from .turn_guard import StaleTurn
 
 _BATCH = 6
 _UI_REPORT = re.compile(r"页面|交互|保存|回显|按钮|界面")
 _POINT_FIELDS = ("id", "point", "source", "action", "dimension", "business_object",
-                 "operation", "precondition", "expected", "clarification", "gap", "source_sentence")
+                 "operation", "precondition", "expected", "clarification", "gap", "source_sentence",
+                 "source_constraints")
 _AMBIGUOUS = re.compile(r"(?:操作|页面|功能|显示|系统|结果)?(?:正常|成功|符合预期|正确|无异常|通过|ok|待定|待确认)?")
 _NEGATIVE = re.compile(r"超时|失败|异常|无效|报错|错误|禁止|拒绝|不允许|不可|不能|不足|中断|越权|未授权|过期")
 
@@ -185,7 +189,7 @@ def _comments(values):
             all(isinstance(v, str) and 0 < len(v.strip()) <= 240 for v in values))
 
 
-def _model(job, points, drafts):
+def _model(job, points, drafts, addresses=()):
     confirmed = job.state.get("confirmed") or {}
     payload = dict(requirement=job.title,
                    confirmed=_fields(confirmed, ("selected_scopes", "answers", "custom_note")),
@@ -193,7 +197,9 @@ def _model(job, points, drafts):
                    drafts=[_case(d) for d in drafts])
     try:
         with evidence(rule["id"] for p in points for rule in p["evidence"]):
-            result = _ask(payload)
+            result = _ask(mask_known_addresses(payload, addresses))
+    except (HTTPException, StaleTurn):
+        raise
     except Exception:
         # Never copy model, network or provider exceptions into a job snapshot.
         return None
@@ -246,7 +252,7 @@ def remove_exact_repeats(drafts):
     """Only collapse identical generated records with identical provenance."""
     unique = {}
     for draft in drafts:
-        content = {k: v for k, v in draft.items() if k not in ("draft_id", "quality")}
+        content = {k: v for k, v in draft.items() if k not in ("draft_id", "quality", "assertions")}
         unique.setdefault(json.dumps(content, ensure_ascii=False, sort_keys=True), draft)
     removed = len(drafts) - len(unique)
     drafts[:] = unique.values()
@@ -290,13 +296,23 @@ def review(db, job, points, drafts):
             matrix.ensure_current(db, job, card_of(job, "coverage"))
 
     def resolve(batch):
+        nonlocal sources
         check_current()
         ids = dict.fromkeys(pid for d in batch for pid in d.get("point_ids") or [] if pid in by_id)
         attached = matrix.attach_context(db, job, [by_id[k] for k in ids])
         for point in attached:
-            point["source_sentence"] = _sentence(point, documents)
+            links = []
+            if db is not None and point.get("_citation"):
+                if sources is None:
+                    from .point_evidence import Sources
+                    sources = Sources(db, job, card_of(job, "coverage"))
+                links = sources.point(point)
+            point["source_sentence"] = links[0][1] if links else _sentence(point, documents)
+            if len(links) > 1:
+                point["source_constraints"] = [quote for _, quote in links[1:]]
         return attached
 
+    sources = None
     originals = None
 
     def documents():
@@ -306,11 +322,14 @@ def review(db, job, points, drafts):
         return originals
 
     initial = list(issues)
+    addresses = set()
     for start in range(0, len(drafts), _BATCH):
         batch = drafts[start:start+_BATCH]
         attached = resolve(batch)
         linked = {p["id"]: p for p in attached}
-        answer = _model(job, attached, batch)
+        if start == 0 and (job.state.get("attachment_ids") or job.state.get("delivery_review")):
+            addresses = sources.addresses if sources else resolution.ocr_addresses(documents())
+        answer = _model(job, attached, batch, addresses)
         if answer is None:
             model_available = False
         results, global_issues = answer or ({}, [])
@@ -346,7 +365,7 @@ def review(db, job, points, drafts):
         if rewrite:
             check_current()
             repair_attempted += len(rewrite)
-            suggestions = draft_repair.suggestions(rewrite)
+            suggestions = draft_repair.suggestions(mask_known_addresses(rewrite, addresses))
             if suggestions is None:
                 model_available = False
             originals_by_id = {draft["draft_id"]:draft for draft in batch}
@@ -370,7 +389,7 @@ def review(db, job, points, drafts):
         approved = set()
         if proposals:
             candidates = list(proposals.values())
-            checked = _model(job, resolve(candidates), candidates)
+            checked = _model(job, resolve(candidates), candidates, addresses)
             if checked is None:
                 model_available = False
             else:
@@ -404,9 +423,6 @@ def review(db, job, points, drafts):
 
     # Compare final content across batches. Preserve all drafts and their traceability.
     titles = {}
-    addresses = set()
-    if drafts and job.state.get("attachment_ids"):
-        addresses = image_addresses({k: (v["title"], v["text"]) for k, v in documents().items()})
     for index, draft in enumerate(drafts, 1):
         key = draft["draft_id"]
         signature = (advice.norm(draft.get("title")), advice.norm(draft.get("precondition")),

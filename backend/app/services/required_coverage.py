@@ -115,9 +115,8 @@ def _asserts(row, rule):
                 ("后", "时", "，", ",", "：", ":"))))
 
 
-def match(rules, rows):
-    """Return unresolved clauses and the IDs of matching but unselected points."""
-    covered, inactive = set(), {}
+def matching_rows(rules, rows):
+    """Use the same source interval, meaning and active selection for both review gates."""
     by_part = defaultdict(list)
     for rule in rules.values():
         by_part[rule.part_index].append(rule)
@@ -128,11 +127,19 @@ def match(rules, rows):
         for rule in by_part[index]:
             if not (start <= rule.start and rule.end <= end and _asserts(row, rule)):
                 continue
-            if (not row.get("selected") or row.get("exclusion") or row.get("action") == MatrixAction.PENDING
-                    or row.get("stale_evidence") or row.get("stale_case") or row.get("unclear")):
-                inactive[rule.id] = row["id"]
-            else:
-                covered.add(rule.id)
+            active = (row.get("selected") and not row.get("exclusion") and row.get("action") != MatrixAction.PENDING
+                      and not row.get("stale_evidence") and not row.get("stale_case") and not row.get("unclear"))
+            yield rule, row, active
+
+
+def match(rules, rows):
+    """Return unresolved clauses and the IDs of matching but unselected points."""
+    covered, inactive = set(), {}
+    for rule, row, active in matching_rows(rules, rows):
+        if active:
+            covered.add(rule.id)
+        else:
+            inactive[rule.id] = row["id"]
     return [rule for rule in rules.values() if rule.id not in covered], inactive
 
 

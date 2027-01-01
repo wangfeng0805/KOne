@@ -103,6 +103,14 @@ def test_ocr_host_must_be_verified():
     assert not coverage._unverified_address("smtp.example.test", "smtp.example.test")
 
 
+def test_review_snapshot_ocr_addresses_cannot_be_copied_to_other_fields():
+    docs = {
+        "doc:1": dict(title="Figma《配置》节点 1", text="主机为 smtp.exampl3.test"),
+        "doc:2": dict(title="技术设计", text="配置文件 host.example.test"),
+    }
+    assert resolution.ocr_addresses(docs) == {"smtp.exampl3.test"}
+
+
 def test_no_automatic_hostname_from_scope_or_fallback(stored, job, monkeypatch):
     _, db = stored
     a = db.get(Attachment, 1)
@@ -112,6 +120,22 @@ def test_no_automatic_hostname_from_scope_or_fallback(stored, job, monkeypatch):
                            selected=True, action="新增")])
     resolution.points(db,job,card)
     assert card["pending_ids"]==["T01"] and not card["items"][0]["selected"] and calls==[]
+
+
+@pytest.mark.parametrize("marker", ["[正文图片1 识别文字]", "[文档图片2 识别文字]",
+                                    "【UI图文字识别】", "## 文档内嵌 UI 图文字识别"])
+def test_resolution_masks_address_before_matching_and_model(stored, job, monkeypatch, marker):
+    _, db = stored
+    a = db.get(Attachment, 1)
+    host = "smtp.examp1e.test"
+    a.extracted_text = f"上传规则。\n{marker}\n主机地址 {host}\nPort: 587"
+    calls = model(monkeypatch)
+    card = question(dict(id="q2", question="主机地址是什么？", options=[host, "其他"]))
+    assert not resolution.questions(db, job, card)
+    assert len(calls) == 1 and host not in str(calls).lower()
+    assert "587" in str(calls) and "待核原图" in str(calls)
+    assert all(item["id"] != "q2" for item in calls[0]["items"])
+    assert host in a.extracted_text and "q2" in card["pending_ids"]
 
 
 def test_mask_ocr_only_when_generating(stored, job):

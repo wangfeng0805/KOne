@@ -1,0 +1,121 @@
+{
+  "kind": "synthetic",
+  "labels": {
+    "mail-4482": {
+      "ocr": {"expectation":"OCR 地址待核对原图，脱敏占位符不能作为配置值","priority":"P0","allowed_case_ids":[]},
+      "environment": {"expectation":"仅在测试环境核对已批准的邮件配置，不使用生产环境凭据","priority":"P0","allowed_case_ids":[101]},
+      "screens": {"expectation":"原文没有编辑入口，不能要求填写凭据并保存","priority":"P1","allowed_case_ids":[]}
+    },
+    "parking-1225": {
+      "paid": {"expectation":"已支付订单才可放行","priority":"P0","allowed_case_ids":[]},
+      "duplicate": {"expectation":"相同支付回调仅记录一次","priority":"P0","allowed_case_ids":[202]},
+      "exception": {"expectation":"供应商乙离线放行需管理员确认","priority":"P0","allowed_case_ids":[]}
+    },
+    "transfer": {
+      "holder": {"expectation":"整卡转赠后同一卡 C 的持有人由 A 变为 B","priority":"P0","allowed_case_ids":[]},
+      "balance": {"expectation":"整卡转赠后同一卡剩余 10 次不变","priority":"P0","allowed_case_ids":[]},
+      "notification": {"expectation":"展示转赠成功提示","priority":"P0","allowed_case_ids":[]}
+    }
+  },
+  "baseline": {
+    "mail-4482": {
+      "scope": {"version":"mail-v3","authorization":"mail-test-only","stage":"drafts","library_version":"cases-v7","task_type":"personal","document_count":2},
+      "completion": "assisted",
+      "elapsed_seconds": 1800, "review_minutes": 10,
+      "usage": {"models":["synthetic-v1"],"calls":6,"unknown_usage":0,"unpriced":0,"input_tokens":11000,"output_tokens":1200,"cost":0.12},
+      "proofs": {"ocr":{"citation":true,"assertion":true},"environment":{"citation":true,"assertion":true},"screens":{"citation":true,"assertion":true}},
+      "snapshot": {
+        "rule_by_point": {"T01":"ocr","T02":"environment","T03":"screens"},
+        "card": {"type":"coverage","items":[
+          {"id":"T01","point":"OCR 地址待核对原图，脱敏占位符不能作为配置值","selected":true,"action":"新增"},
+          {"id":"T02","point":"仅在测试环境核对已批准的邮件配置，不使用生产环境凭据","selected":true,"action":"复用","case_id":101},
+          {"id":"T03","point":"原文没有编辑入口，不能要求填写凭据并保存","selected":true,"action":"新增"}
+        ]}
+      }
+    },
+    "parking-1225": {
+      "scope": {"version":"parking-v5","authorization":"parking-requirements","stage":"drafts","library_version":"cases-v7","task_type":"zentao","document_count":3},
+      "completion": "automatic",
+      "elapsed_seconds": 1920, "review_minutes": 10,
+      "usage": {"models":["synthetic-v1"],"calls":7,"unknown_usage":0,"unpriced":0,"input_tokens":11700,"output_tokens":1300,"cost":0.12},
+      "proofs": {"paid":{"citation":true,"assertion":true},"duplicate":{"citation":true,"assertion":true},"exception":{"citation":true,"assertion":true}},
+      "snapshot": {
+        "rule_by_point": {"T01":"paid","T02":"duplicate","T03":"exception"},
+        "card": {"type":"coverage","items":[
+          {"id":"T01","point":"已支付订单才可放行","selected":true,"action":"新增"},
+          {"id":"T02","point":"相同支付回调仅记录一次","selected":true,"action":"复用","case_id":203},
+          {"id":"T03","point":"供应商乙离线放行需管理员确认","selected":true,"action":"新增"}
+        ]}
+      }
+    },
+    "transfer": {
+      "scope": {"version":"whole-card-v2","authorization":"approved-round-2","stage":"drafts","library_version":"cases-v7","task_type":"delivery","document_count":2},
+      "completion": "automatic",
+      "elapsed_seconds": 2040, "review_minutes": 10,
+      "usage": {"models":["synthetic-v1"],"calls":8,"unknown_usage":0,"unpriced":0,"input_tokens":12400,"output_tokens":1400,"cost":0.12},
+      "proofs": {"holder":{"citation":true,"assertion":true},"balance":{"citation":true,"assertion":false},"notification":{"citation":true,"assertion":true}},
+      "snapshot": {
+        "rule_by_point": {"T01":"holder","T02":"balance","T03":"notification"},
+        "card": {"type":"coverage","items":[
+          {"id":"T01","point":"整卡转赠后同一卡 C 的持有人由 A 变为 B","selected":true,"action":"新增"},
+          {"id":"T02","point":"整卡转赠后同一卡剩余 10 次不变","selected":false,"action":"新增"},
+          {"id":"T03","point":"展示转赠成功提示","selected":true,"action":"新增"}
+        ]}
+      }
+    }
+  },
+  "current": {
+    "mail-4482": {
+      "scope": {"version":"mail-v3","authorization":"mail-test-only","stage":"drafts","library_version":"cases-v7","task_type":"personal","document_count":2},
+      "completion": "assisted",
+      "elapsed_seconds": 900, "review_minutes": 4,
+      "usage": {"models":["synthetic-v1"],"calls":6,"unknown_usage":1,"unpriced":0,"input_tokens":5200,"output_tokens":1200,"cost":0.08},
+      "proofs": {"ocr":{"citation":true,"assertion":true},"environment":{"citation":true,"assertion":true},"screens":{"citation":true,"assertion":true}},
+      "snapshot": {
+        "rule_by_point": {"T03":"ocr","T01":"environment","T02":"screens"},
+        "card": {"type":"coverage","items":[
+          {"id":"T03","point":"OCR 地址待核对原图，脱敏占位符不能作为配置值","selected":true,"action":"新增"},
+          {"id":"T01","point":"仅在测试环境核对已批准的邮件配置，不使用生产环境凭据","selected":true,"action":"复用","case_id":101},
+          {"id":"T02","point":"原文没有编辑入口，不能要求填写凭据并保存","selected":true,"action":"新增"}
+        ]}
+      }
+    },
+    "parking-1225": {
+      "scope": {"version":"parking-v5","authorization":"parking-requirements","stage":"drafts","library_version":"cases-v7","task_type":"zentao","document_count":3},
+      "completion": "automatic",
+      "elapsed_seconds": 990, "review_minutes": 4,
+      "usage": {"models":["synthetic-v1"],"calls":7,"unknown_usage":0,"unpriced":1,"input_tokens":5900,"output_tokens":1300,"cost":0.08},
+      "proofs": {"paid":{"citation":true,"assertion":true},"duplicate":{"citation":true,"assertion":true},"exception":{"citation":true,"assertion":true}},
+      "snapshot": {
+        "rule_by_point": {"T03":"paid","T01":"duplicate","T02":"exception"},
+        "card": {"type":"coverage","items":[
+          {"id":"T03","point":"已支付订单才可放行","selected":true,"action":"新增"},
+          {"id":"T01","point":"相同支付回调仅记录一次","selected":true,"action":"复用","case_id":202},
+          {"id":"T02","point":"供应商乙离线放行需管理员确认","selected":true,"action":"新增"}
+        ]}
+      }
+    },
+    "transfer": {
+      "scope": {"version":"whole-card-v2","authorization":"approved-round-2","stage":"drafts","library_version":"cases-v7","task_type":"delivery","document_count":2},
+      "completion": "automatic",
+      "elapsed_seconds": 1080, "review_minutes": 4,
+      "usage": {"models":["synthetic-v1"],"calls":8,"unknown_usage":0,"unpriced":0,"input_tokens":6600,"output_tokens":1400,"cost":0.08},
+      "proofs": {"holder":{"citation":true,"assertion":true},"balance":{"citation":true,"assertion":true},"notification":{"citation":true,"assertion":true}},
+      "snapshot": {
+        "rule_by_point": {"T03":"holder","T01":"balance","T02":"notification"},
+        "card": {"type":"coverage","items":[
+          {"id":"T03","point":"整卡转赠后同一卡 C 的持有人由 A 变为 B","selected":true,"action":"新增"},
+          {"id":"T01","point":"整卡转赠后同一卡剩余 10 次不变","selected":true,"action":"新增"},
+          {"id":"T02","point":"展示转赠成功提示","selected":true,"action":"新增"}
+        ]}
+      }
+    }
+  },
+  "labelling_minutes": 4,
+  "maintenance_minutes": 2,
+  "execution": [
+    {"before":{"card":"C","owner":"A","remaining":10},"after":{"card":"C","owner":"B","remaining":10},"notice":true},
+    {"before":{"card":"C","owner":"A","remaining":10},"after":{"card":"C","owner":"B","remaining":8},"notice":true},
+    {"before":{"card":"C","owner":"A","remaining":10},"after":null,"notice":true}
+  ]
+}

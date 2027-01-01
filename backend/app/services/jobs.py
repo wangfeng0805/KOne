@@ -14,7 +14,7 @@ from ..domain.enums import JobStatus, MatrixAction, RUNNING_JOB_STATUSES
 from ..models import Attachment, GenerationJob, RatingImage, User
 from . import advice, bugs, cases, decision_scope, design_assist, job_process, matrix, scope
 from . import delegation as delegated_work
-from . import review_files, zentao
+from . import review_files, task_materials, zentao
 from .coverage import build_coverage, coverage_prompt, ExtractionFailed
 
 RUNNING = RUNNING_JOB_STATUSES
@@ -108,6 +108,8 @@ def load(db, owner, job_id, lock=False, *, authorize=True):
         raise HTTPException(404, "任务不存在")
     if authorize and job.state.get("delivery_review"):
         delegated_work.check_access(db, job)
+    if authorize and job.state.get("input_version"):
+        verify_files(db, owner, job.state["attachment_ids"])
     story = card_of(job, "zentao_story")
     if story:
         _restore_story(job, story)
@@ -185,7 +187,7 @@ def _answer_text(value):
 
 def prepare(db, owner, body, *, automatic=False):
     from .audit import record
-    action = body.card_action or {}
+    action = {k:v for k,v in (body.card_action or {}).items() if not k.startswith("_")}
     linked = {}
     kind = action.get("type", "analyze")
     if body.new_job and body.job_id:
@@ -223,6 +225,8 @@ def prepare(db, owner, body, *, automatic=False):
     allowed = RETRYABLE if retry else (expected.get(kind),)
     if job.status not in allowed:
         raise HTTPException(409, "任务状态已变化，请重新打开任务")
+    if kind != "analyze":
+        task_materials.check(db, job)
     resumed = retry and job.status == JobStatus.INTERRUPTED
     if retry:
         kind = state.get("stage")
@@ -364,9 +368,10 @@ def prepare(db, owner, body, *, automatic=False):
     return job.id, ticket_id
 
 
-def chat_cards(db, job, action, message, emit):
+def chat_cards(db, job, action, message, emit, *, ocr_addresses=()):
     interrupts.checkpoint()
     state = job.state
+    action = dict(action, _scope_task_id=job.id)
     # One self-contained model turn. No residual chat memory across jobs or retries.
     sid = uuid4().hex
     if state.get("delegation") or not matrix.source_allowed(job, "database"):
@@ -377,6 +382,10 @@ def chat_cards(db, job, action, message, emit):
     guidance = design_assist.guidance(references)
     if guidance:
         message += "\n\n" + guidance
+    if ocr_addresses:
+        from ..domain.text_rules import mask_known_addresses
+        message = mask_known_addresses(message, ocr_addresses)
+        action = mask_known_addresses(action, ocr_addresses)
     cards = []
     try:
         with gateway.evidence(r["id"] for r in references):
@@ -388,10 +397,11 @@ def chat_cards(db, job, action, message, emit):
                     emit(event)
                 elif event["type"] == "card":
                     cards.append(event["card"])
-    except gateway.CloudFailure as failure:
+    except (gateway.CloudFailure, gateway.ContextLimit) as failure:
         if not any(c["type"] == "case_drafts" for c in cards):
             raise
-        cards.append({"type":"cloud_failure", "failure":failure})
+        cards.append({"type":"batch_limit" if isinstance(failure, gateway.ContextLimit) else "cloud_failure",
+                      "failure":failure})
     finally:
         loop.clear_session(job.owner, sid)
     return cards
@@ -399,6 +409,16 @@ def chat_cards(db, job, action, message, emit):
 
 def decision(db, job, emit, files):
     state = job.state
+    docs = task_materials.read(db, files)
+    manifest = task_materials.describe(docs)
+    state["input_version"] = task_materials.revision(docs)
+    if manifest["blocked"]:
+        ctx = TurnContext(db=db, user=job.owner, library_id=state["library_id"],
+                          module_id=state["module_id"], attachment_ids=state["attachment_ids"])
+        ask_user_decision(ctx, "资料未读全，请先补齐原文")
+        card = ctx.decision_card
+        card.update(materials=manifest, attachment_ids=state["attachment_ids"], project=state.get("project",""))
+        return "decision", "资料未读全，请按缺失范围补充同版资料后重新读取。", [card]
     if "knowledge" in design_assist.selections(state) and "design_passage_ids" not in state:
         emit({"type": "step", "label": "匹配公司知识库"})
         ids = design_assist.match(db, job, files)
@@ -414,13 +434,20 @@ def decision(db, job, emit, files):
                     "表格与正文图片中的配置参数可直接核对，不代表存在可编辑的页面、自动切换、到期提醒或外部发送流程。"
                     "优先围绕有明确依据、无需外部操作的配置核验确定范围。不要把未要求的扩展功能变成前置问题。"
                     "图片的域名、地址和易混字符须对照原图，禁止自行纠正或猜测。脱敏标记只用于区分对应关系。")
-    cards = chat_cards(db, job, {"type": "analyze", "project":state.get("project","")}, message, emit)
+    warning = ""
+    try:
+        cards = chat_cards(db, job, {"type": "analyze", "project":state.get("project","")}, message, emit)
+    except gateway.ContextLimit:
+        warning = "分析请求超过模型容量，已停止发送。请在此核对范围后继续分段分析。"
+        cards = []
     card = next((c for c in cards if c["type"] == "decision_card"), None)
     if not card:
         ctx = TurnContext(db=db, user=job.owner, library_id=state["library_id"],
                           module_id=state["module_id"], attachment_ids=state["attachment_ids"])
         ask_user_decision(ctx, "请确认需求归属和测试范围")
         card = ctx.decision_card
+    if warning:
+        card["input_warning"] = warning
     story = card_of(job, "zentao_story")
     if story:
         card["meta"].update({k: v for k, v in story["meta"].items() if v})
@@ -429,6 +456,8 @@ def decision(db, job, emit, files):
     documents = zentao.attachment_documents(files, story["meta"] if story else None)
     card["meta"].update({k: v for k, v in documents.items() if v})
     zentao.clean_document_fields(card["meta"])
+    task_materials.check(db, job)
+    card["materials"] = manifest
     card["attachment_ids"] = state["attachment_ids"]
     card["project"] = state.get("project","")
     card.pop("design_references", None)
@@ -442,6 +471,15 @@ def display_card(db, job, card):
         return card
     # Never replay cached excerpts. Recheck the revision and current access before every response.
     public = dict(card)
+    if manifest := card.get("materials"):
+        public["materials"] = dict(manifest, items=manifest["items"][:task_materials.PAGE])
+        if not card.get("_submitted"):
+            try:
+                task_materials.check(db, job, allow_incomplete=True)
+            except HTTPException as exc:
+                if exc.status_code != 409:
+                    raise
+                public["materials"].update(stale=True)
     public.pop("design_references", None)
     if "design_passage_ids" in job.state and "knowledge" in design_assist.selections(job.state):
         public["design_references"] = design_assist.references(db, job)
@@ -491,6 +529,7 @@ def _review(db, job, emit, points, drafts):
 
 
 def generate(db, job, emit, *, retry_missing=True):
+    from . import draft_assertions, point_evidence, task_materials
     state = job.state
     attachments = admission_ids(job)
     coverage_card = card_of(job, "coverage")
@@ -501,17 +540,26 @@ def generate(db, job, emit, *, retry_missing=True):
     drafts = state.setdefault("generated", [])
     covered = {pid for draft in drafts for pid in draft["point_ids"]}
     pending = [p for p in requested if p["id"] not in covered]
+    sources = point_evidence.Sources(db, job, coverage_card)
+    required = draft_assertions.requirements(db, job, coverage_card)
+    message = state.get("message", "")
+    note = message if state.get("bug_id") else message.partition("\n补充要求：")[2]
     job_process.mark("核对生成范围", f"需生成 {len(requested)} 项，尚待处理 {len(pending)} 项。")
-    for start in range(0, len(pending), 6):
+    start, size = 0, 6
+    while start < len(pending):
         interrupts.checkpoint()
-        if state.get("delegation"):
-            delegated_work.check_access(db, job)
-        matrix.check_source(db, job, coverage_card)
-        batch = pending[start:start+6]
+        task_materials.authorize(db, job)
+        batch = [p for p in pending[start:start+size] if p["id"] not in covered]
+        if not batch:
+            start += size
+            continue
         emit({"type": "step", "label": f"生成测试点 {start+1}–{start+len(batch)} / {len(pending)}"})
         job_process.mark("分批处理测试点", f"第 {start+1}–{start+len(batch)} 项，共 {len(pending)} 项。")
         enriched = matrix.attach_context(db,job,batch)
-        prompt = state["message"] + "\n" + coverage_prompt(enriched)
+        excerpts, links = sources.batch(enriched)
+        prompt = (("补充要求：" + note + "\n") if note else "") + coverage_prompt(enriched)
+        prompt += ("\n按编号对照本批原文和适用例外，每条验收要求必须在对应步骤的预期结果中写明，"
+                   "保留原文条件、数值、否定与例外。标题、步骤描述或笼统的操作成功不能替代可核对的预期。")
         prompt += "\n业务规则以确认结果及来源为准。未确认预期不要编造，禁止为范围外的测试点生成用例。"
         if state.get("delegation"):
             prompt += ("\n配置核对类用例以授权环境的生效配置与经确认的源资料对照。"
@@ -521,11 +569,16 @@ def generate(db, job, emit, *, retry_missing=True):
                        "只依据资料中明确的条件和可观察结果编写，每一步都有对应预期。")
         from ..ai_platform.gateway import evidence
         with evidence(k for p in batch for k in p.get("evidence_ids", [])):
-            action = state["confirmed"]
-            if state.get("delegation"):
-                # The global list includes other batches. It must not be the draft checklist.
-                action = dict(action, selected_scopes=[p["point"] for p in batch])
-            cards = chat_cards(db, job, action, prompt, emit)
+            action = dict(state["confirmed"], selected_scopes=[p["point"] for p in batch],
+                          _point_evidence=excerpts)
+            try:
+                cards = chat_cards(db, job, action, prompt, emit, ocr_addresses=sources.addresses)
+            except gateway.ContextLimit as exc:
+                cards = [{"type": "batch_limit", "failure": exc}]
+        # Access, source versions or case revisions can change while a tool turn runs.
+        task_materials.authorize(db, job)
+        matrix.ensure_current(db, job, coverage_card)
+        matrix.attach_context(db, job, batch)
         valid = {p["id"] for p in batch}
         for card in cards:
             if card["type"] != "case_drafts":
@@ -541,6 +594,8 @@ def generate(db, job, emit, *, retry_missing=True):
                 if not ids or not draft.get("steps"):
                     continue
                 draft.update(point_ids=ids, draft_id=uuid4().hex, attachment_ids=attachments)
+                draft["source_links"] = [link for pid in dict.fromkeys(ids) for link in links.get(pid, [])]
+                draft_assertions.annotate(required, draft)
                 confirmed = state["confirmed"].get("meta") or {}
                 if confirmed.get("requirement_ids") and (state.get("delivery_review") or not draft.get("requirement_ids")):
                     draft["requirement_ids"] = confirmed["requirement_ids"]
@@ -562,6 +617,13 @@ def generate(db, job, emit, *, retry_missing=True):
         interrupts.checkpoint()
         if cards and cards[-1]["type"]=="cloud_failure":
             raise cards[-1]["failure"]
+        if cards and cards[-1]["type"] == "batch_limit" and valid - covered:
+            if len(batch) == 1:
+                raise cards[-1]["failure"]
+            size = max(1, len(batch) // 2)
+            job_process.mark("缩小草稿批次", f"上下文不足，改为每批最多 {size} 个测试点，仅重试未完成项。")
+            continue
+        start += size
     missing = [p["id"] for p in pending if p["id"] not in covered]
     if missing and state.get("delegation") and retry_missing:
         emit({"type": "step", "label": f"小卡正在补齐 {len(missing)} 个遗漏的测试点"})
@@ -580,6 +642,14 @@ def generate(db, job, emit, *, retry_missing=True):
             # Self-review deduplicates in place. Never rework a human decision.
             kept = {d["draft_id"] for d in pending_review}
             drafts[:] = [d for d in drafts if d.get("accepted_case_id") or d.get("discarded") or d["draft_id"] in kept]
+        for draft in drafts:
+            draft_assertions.annotate(required, draft)
+        gaps = draft_assertions.summarize(card)
+        if gaps:
+            message = f"有 {len(gaps)} 条必测要求缺少具体预期，请编辑对应步骤后再采纳。"
+            job_process.mark("核对草稿断言", message, warning=True)
+            if state.get("delegation"):
+                state["delegation"]["reason"] = state["delegation"].get("reason", "") + message
         state.pop("generated")
         cards.append(card)
     if state.get("delegation"):
@@ -608,6 +678,8 @@ def record_generation(db, job, points, drafts):
 def _step(db, job, emit):
     state = job.state
     files = verify_files(db, job.owner, state["attachment_ids"])
+    if state["stage"] != "analyze":
+        task_materials.check(db, job)
     job_process.mark("核对资料", "已核对本轮评审权限，使用本轮锁定资料。" if state.get("delivery_review")
                      else f"本次关联 {len(files)} 份资料，已核对归属。")
     if state.get("decision_rules"):
@@ -678,8 +750,11 @@ def execute(db, job, emit):
         delegated_work.check_access(db, job)
         try:
             started = monotonic()
-            status, text, cards = _step(db, job, emit)
+            with task_materials.bind(db, job):
+                status, text, cards = _step(db, job, emit)
             interrupts.checkpoint()
+            if turn := db.info.get("worker_turn"):
+                turn.check(db)
         except HTTPException as exc:
             pins = job.state.get("decision_rules", [])
             if assigned and pins and exc.status_code == 409 and set(matrix.evidence(db, job, pins, strict=False)) != set(pins):
@@ -719,7 +794,7 @@ def execute(db, job, emit):
         action = None
         if assigned and status in ("decision", "coverage"):
             delegated_work.check_access(db, job)
-            with job_process.operation("核对自动处理条件") as progress:
+            with task_materials.bind(db, job), job_process.operation("核对自动处理条件") as progress:
                 action, reason = delegated_work.next_action(db, job, cards[0], verify_access=delegated_work.check_access)
                 progress["detail"] = "可继续下一阶段。" if action else "需要人工核对，请查看下方提示。"
             delegated_work.check_access(db, job)
@@ -797,8 +872,11 @@ def recovery_card(job):
     missing = [pid for pid in requested if pid not in covered]
     if not missing:
         return None
-    return dict(type="case_drafts", job_id=job.id, items=drafts, attachment_ids=admission_ids(job),
+    from . import draft_assertions
+    card = dict(type="case_drafts", job_id=job.id, items=drafts, attachment_ids=admission_ids(job),
                 recovery=dict(missing=missing, total=len(requested)))
+    draft_assertions.summarize(card)
+    return card
 
 
 def draft_map(job):

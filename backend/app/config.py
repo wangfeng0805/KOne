@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     AI_INTERACTIVE_REQUEST_TOKENS: int = Field(default=16000, ge=0, le=10**7)
     LOCAL_CHAT_MODEL: str = "qwen3.8:27b-q4_K_M"
     LOCAL_CHAT_CONTEXT: int = Field(default=32768, ge=4096, le=131072)
+    AI_CONTEXT_LIMITS_JSON: str = "{}"
+    AI_TOKENIZER_FILES_JSON: str = "{}"
     LOCAL_CHAT_TIMEOUT: float = Field(default=900, gt=0)
     AI_ALLOW_CLOUD_DATA: bool = True
     AI_ALLOW_CLOUD_IMAGES: bool = False

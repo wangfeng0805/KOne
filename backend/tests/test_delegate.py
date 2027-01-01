@@ -45,7 +45,7 @@ def queue(monkeypatch):
     def fake(*args, **kwargs):
         if kwargs['card_action']['type']=='confirm_generation':
             yield dict(type='card', card=dict(type='case_drafts',items=[
-                dict(title='检查场次',steps=[dict(step='查询',expected='显示场次')],point_ids=['T01','T02'])]))
+                dict(title='检查场次',steps=[dict(step='查询',expected='显示可用场次')],point_ids=['T01','T02'])]))
     monkeypatch.setattr(loop, 'run_chat', fake)
     return pending
 

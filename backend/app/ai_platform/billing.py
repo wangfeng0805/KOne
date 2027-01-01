@@ -191,6 +191,8 @@ def _total(**labels):
 
 def report(runs):
     """All queries derive from the same caller-scoped base query."""
+    # A rejected preflight is useful for diagnostics but is not a provider attempt.
+    runs = runs.filter(Run.status != "blocked")
     summary, agents, models, scenes = _total(), {}, {}, {}
     for provider, model, agent, task, group in _groups(runs):
         source = provider if provider in {"local", "unknown"} else "cloud"

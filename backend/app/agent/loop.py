@@ -6,15 +6,17 @@ import threading
 from collections import defaultdict, deque
 from typing import Iterator
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from ..ai_platform import gateway, tracing
 from ..config import settings
-from ..domain.text_rules import mask_image_addresses
+from ..domain.text_rules import image_addresses, mask_image_addresses, mask_known_addresses
 from ..models import Attachment, Library
-from ..services import job_process, work_skills, zentao
+from ..services import job_process, task_materials, work_skills, zentao
 from ..services.llm import chat_client, scene_client
 from ..services.modules import module_paths
+from ..services.turn_guard import StaleTurn
 from ..services.external_docs import SOURCE_LABELS
 from .prompt import system_prompt
 from .tools import TOOLS, TurnContext, dispatch, allowed_tools
@@ -92,37 +94,31 @@ def _merge_session_attachments(session_key: str, new_ids: list[int]) -> list[int
         return list(_session_files.get(session_key, []))
 
 
+def _documents(db, att_ids, *, user=None, task=None, evidence=None):
+    if user:
+        ordered = task_materials.files_for(db, user, att_ids)
+    else:
+        rows = {a.id: a for a in db.query(Attachment).filter(Attachment.id.in_(att_ids))}
+        ordered = [rows[i] for i in att_ids if i in rows]
+    meta = dict(zentao.attachment_documents(ordered), requirement_ids="") if ordered else {}
+    for row in ordered:
+        if row.source_type == "zentao_story" and (match := re.search(r"#(\d+)", row.filename)):
+            meta["requirement_ids"] = f"#{match[1]}"
+            break
+    if evidence is not None:
+        return [], meta
+    if task and (task.state.get("delivery_review") or task.state.get("confirmed")):
+        from ..services.coverage import job_sources
+        docs = [task_materials.Document(sid, name, body, {"status": "complete"})
+                for sid, (name, body) in job_sources(db, task).items()]
+        # Keep the latest answers in view even when a long file list must be paged.
+        return sorted(docs, key=lambda d: d.id > 0), meta
+    return task_materials.read(db, ordered), meta
+
+
 def _build_attachments_prompt(db: Session, att_ids: list[int], *, generating=False) -> tuple[str, dict]:
-    """拼接本会话上传的 PRD/设计文档/UI图解析内容，并返回默认文件名元数据。"""
-    if not att_ids:
-        return "", {}
-    atts = db.query(Attachment).filter(Attachment.id.in_(att_ids)).all()
-    by_id = {a.id: a for a in atts}
-    ordered = [by_id[i] for i in att_ids if i in by_id]
-    if not ordered:
-        return "", {}
-    sections = []
-    doc_meta = dict(zentao.attachment_documents(ordered), requirement_ids="")
-    budget_each = max(2500, 40000 // max(len(ordered), 1))
-    truncated = 0
-    for a in ordered:
-        stype = getattr(a, "source_type", "") or "upload"
-        klabel = SOURCE_LABELS.get(stype) if stype != "upload" else _KIND_LABELS.get(a.kind, "附件")
-        if stype == "zentao_story":
-            m = re.search(r"#(\d+)", a.filename)
-            if m and not doc_meta["requirement_ids"]:
-                doc_meta["requirement_ids"] = f"#{m.group(1)}"
-        body = (a.extracted_text or a.caption or "（未提取到文本内容）").strip()
-        if generating:
-            body = mask_image_addresses(body)
-        if len(body) > budget_each:
-            truncated += 1
-            body = body[:budget_each] + "\n…（文档较长，已截断后续部分）"
-        src = f"（来源：{a.source_url}）" if a.source_url else ""
-        sections.append(f"### [{klabel}] {a.filename}{src}\n{body}")
-    job_process.mark("整理输入资料", f"整理 {len(ordered)} 份资料。"
-                     + (f"其中 {truncated} 份较长，仅使用节选。" if truncated else ""))
-    return "## 已读取的需求、任务、文档与 UI 图内容\n\n" + "\n\n".join(sections), doc_meta
+    docs, meta = _documents(db, att_ids)
+    return task_materials.directory(docs, mask=generating), meta
 
 
 def references_card(db: Session, att_ids: list[int]) -> dict | None:
@@ -236,7 +232,15 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
     from ..ai_platform.model_mode import current_mode
     session_key = _session_key(current_mode(), user, session_id)
     incoming_atts = list(attachment_ids or (card_action or {}).get("attachment_ids") or [])
-    all_att_ids = _merge_session_attachments(session_key, incoming_atts)
+    task_id = (card_action or {}).get("_scope_task_id")
+    scoped = None
+    if task_id:
+        from ..services import jobs
+        scoped = jobs.load(db, user, task_id)
+        task_materials.authorize(db, scoped)
+        all_att_ids = scoped.state["attachment_ids"]
+    else:
+        all_att_ids = _merge_session_attachments(session_key, incoming_atts)
 
     confirmed_meta: dict = {}
     user_turn_text = (message or "").strip()
@@ -246,6 +250,8 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
     elif not user_turn_text and incoming_atts:
         user_turn_text = "我上传了需求相关文档/UI图，请先解析内容、结合现有系统菜单和历史用例，弹出确认卡片让我确认归属菜单、关联信息及待定问题后，再批量生成测试用例。"
 
+    if scoped:
+        user_turn_text = mask_image_addresses(user_turn_text)
     ctx = TurnContext(db=db, user=user, library_id=lib_id, module_id=module_id,
                       stage=(card_action or {}).get("type", "question"),
                       attachment_ids=all_att_ids, confirmed_meta=confirmed_meta,
@@ -257,7 +263,18 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
 
     review_only = bool((card_action or {}).get("_review_only"))
     confirmed_turn = bool(card_action and card_action.get("type") == "confirm_generation")
-    att_prompt, doc_meta = _build_attachments_prompt(db, all_att_ids, generating=confirmed_turn)
+    evidence = (card_action or {}).get("_point_evidence") if confirmed_turn and scoped else None
+    docs, doc_meta = _documents(db, all_att_ids, user=user, task=scoped, evidence=evidence)
+    if scoped and docs:
+        addresses = image_addresses({d.id: (d.title, d.text) for d in docs})
+        user_turn_text = mask_known_addresses(user_turn_text, addresses)
+    confirmed = scoped.state.get("confirmed") if scoped else None
+    limit = task_materials.DIRECTORY_LIMIT
+    att_prompt = (evidence if evidence is not None else
+                  task_materials.directory(docs, limit=limit, question=message or "", confirmed=confirmed))
+    if all_att_ids:
+        job_process.mark("整理输入资料", "按本批测试点读取依据。" if evidence is not None
+                         else f"整理 {len(all_att_ids)} 份资料，长文节选并保留末尾。")
     if doc_meta:
         ctx.confirmed_meta.setdefault("meta", {})
         for k, v in doc_meta.items():
@@ -288,7 +305,7 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
         recalled_memories = []
         if actor:
             sys_text += "\n" + role_context(db, actor)
-        if actor and not review_only:
+        if actor and not review_only and not scoped:
             recalled_memories, mem_block = user_memory.recall_for_prompt(
                 db, actor.id, user_turn_text, product=ctx.project
             )
@@ -308,15 +325,29 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
         if confirmed_turn:
             user_turn_text += ("\n（工具调用要求：请直接调用 propose_cases；用例较多时分 2～3 次调用，"
                                "每次不超过 10 条，全部提交后再调用 final_answer(card_intent='case_drafts')。）")
-        messages = [{"role": "system", "content": sys_text}, *_history(session_key)]
+        history = [] if scoped else _history(session_key)
+        messages = [{"role": "system", "content": sys_text}, *history]
+        reference = {"role": "user", "content": json.dumps(references, ensure_ascii=False)}
         if any(references.values()):
-            messages.append({"role": "user", "content": json.dumps(references, ensure_ascii=False)})
+            messages.append(reference)
         messages.append({"role": "user", "content": user_turn_text})
         finished = False
         try:
             for _ in range(settings.AGENT_MAX_STEPS):
-                resp = gateway.complete(client, scene, model=settings.CHAT_MODEL, messages=messages, max_tokens=8192,
-                                                      tools=active_tools, tool_choice="auto", temperature=0.3)
+                options = dict(model=settings.CHAT_MODEL, messages=messages, max_tokens=8192,
+                               tools=active_tools, tool_choice="auto", temperature=0.3)
+                # Only shorten the preview. Never cut through an evidence citation, a tool
+                # argument or an answer. The gateway checks the final route on every call.
+                while docs and limit > 250 and not gateway.request_budget(client, scene, **options).fits:
+                    limit = max(250, limit // 2)
+                    references["documents"] = task_materials.directory(
+                        docs, limit=limit, question=message or "", confirmed=confirmed)
+                    reference["content"] = json.dumps(references, ensure_ascii=False)
+                if scoped:
+                    task_materials.authorize(db, scoped)
+                resp = gateway.complete(client, scene, **options)
+                if scoped:
+                    task_materials.authorize(db, scoped)
                 msg = resp.choices[0].message
                 calls = msg.tool_calls or []
                 if not calls:
@@ -356,15 +387,21 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
                             elif c.function.name == "propose_cases":
                                 step["detail"] = f"累计收到 {len(ctx.drafts)} 条候选草稿。"
                     messages.append({"role": "tool", "tool_call_id": c.id,
-                                     "content": json.dumps(result, ensure_ascii=False, default=str)[:14000]})
+                                     "content": json.dumps(result, ensure_ascii=False, default=str)})
             if not finished:
                 messages.append({"role": "user", "content": "请基于以上工具结果，直接用中文给出简洁的最终回答。"})
+                if scoped:
+                    task_materials.authorize(db, scoped)
                 resp = gateway.complete(client, scene, model=settings.CHAT_MODEL, messages=messages,
-                                                      temperature=0.3)
+                                        max_tokens=2048, temperature=0.3)
+                if scoped:
+                    task_materials.authorize(db, scoped)
                 answer = resp.choices[0].message.content or ""
                 card_intent = ("decision_card" if ctx.decision_card
                                else "case_drafts" if ctx.drafts
                                else "case_list" if ctx.seen else "none")
+        except (HTTPException, StaleTurn):
+            raise
         except Exception as e:  # noqa: BLE001
             tracing.warning("助手处理未完成", e)
             job_process.mark("助手处理未完成", "已保留本轮可用结果。", warning=True)
@@ -374,7 +411,9 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
             answer = f"模型调用失败，{message}。已保留本轮已获取的结果。"
             card_intent = "case_drafts" if ctx.drafts else ("case_list" if ctx.seen else "none")
 
-            if isinstance(e, gateway.CloudFailure) and (confirmed_turn or scene=="kasiqa.analyze"):
+            if isinstance(e, gateway.ContextLimit):
+                answer = "本轮输入超过模型容量，超限请求未发送。请缩短问题或缩小资料范围后重试。"
+            if isinstance(e, (gateway.CloudFailure, gateway.ContextLimit)) and (confirmed_turn or scene=="kasiqa.analyze"):
                 # Deliver already validated tool outputs before propagating the transport failure.
                 if ctx.drafts:
                     for card in _compose_cards(ctx, "case_drafts", []):
@@ -401,7 +440,7 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
     for card in cards:
         yield {"type": "card", "card": card}
     # Do not cache excerpts or generated answers across a permission change.
-    private = review_only or all_att_ids or ctx.seen or confirmed_turn
+    private = scoped or review_only or all_att_ids or ctx.seen or confirmed_turn
     if not private:
         _remember(session_key, user_turn_text, answer, cards)
     if client is not None and not private and answer.strip() and (message or "").strip():

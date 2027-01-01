@@ -5,7 +5,7 @@ import re
 SOURCE_BUDGET = 36000
 POINT_FIELDS = ("point", "business_object", "precondition", "operation", "expected", "clarification")
 
-OCR_MARK = re.compile(r"\[正文图片\d+ 识别文字\]")
+OCR_MARK = re.compile(r"\[(?:正文|文档)图片\d+ 识别文字\]|【UI图文字识别】|## 文档内嵌 UI 图文字识别")
 ADDRESS_RE = re.compile(r"(?<![a-zA-Z0-9_.-])(?:[a-zA-Z0-9-]+\.){2,}[a-zA-Z0-9-]+(?![a-zA-Z0-9-])")
 METADATA_LINE_RE = re.compile(
     r"^(?:禅道需求|禅道研发任务|所属产品|所属模块|需求状态|所处阶段|优先级|关键词|类别|"
@@ -34,7 +34,10 @@ def split_lines(body: str):
 def image_addresses(docs: dict) -> set[str]:
     """收集正文图片 OCR 段落中识别出的域名/主机地址。"""
     addresses = set()
-    for _, body in docs.values():
+    for title, body in docs.values():
+        if title.startswith("Figma《"):
+            addresses.update(ADDRESS_RE.findall(body.lower()))
+            continue
         split = OCR_MARK.split(body, maxsplit=1)
         if len(split) == 2:
             addresses.update(ADDRESS_RE.findall(split[1].lower()))
@@ -47,6 +50,19 @@ def mask_image_addresses(body: str) -> str:
     if not match:
         return body
     return body[:match.end()] + ADDRESS_RE.sub("〔图片地址待核原图〕", body[match.end():])
+
+
+def mask_known_addresses(data, addresses):
+    """遮蔽从图片原文复制到引文、确认项、草稿等字段的地址，保留本地核对原件。"""
+    if not addresses:
+        return data
+    if isinstance(data, str):
+        return ADDRESS_RE.sub(lambda m: "〔图片地址待核原图〕" if m[0].lower() in addresses else m[0], data)
+    if isinstance(data, list):
+        return [mask_known_addresses(item, addresses) for item in data]
+    if isinstance(data, dict):
+        return {key: mask_known_addresses(value, addresses) for key, value in data.items()}
+    return data
 
 
 def has_unverified_address(body: str, quote: str) -> bool:

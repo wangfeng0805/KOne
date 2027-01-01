@@ -3,8 +3,11 @@ import json
 import logging
 from typing import Literal
 
+from fastapi import HTTPException
+
 from ..ai_platform import gateway, registry, tracing
 from . import llm
+from .turn_guard import StaleTurn
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +45,8 @@ def ask(task: Literal["resolve", "review", "repair"], payload: dict) -> dict | N
             return None
         result = json.loads(choice.message.content, object_pairs_hook=_unique_fields, parse_constant=_invalid_number)
         return result if isinstance(result, dict) else None
+    except (HTTPException, StaleTurn):
+        raise
     except Exception as exc:
         # No source text, prompts or model output in the log.
         tracing.warning("模型结果不可用", exc, task=task)

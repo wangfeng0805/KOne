@@ -2,6 +2,7 @@ import json
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from threading import Event
 from queue import Empty, Queue
 from time import monotonic
@@ -14,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from ..ai_platform import dispatch, interrupts, work_report, tracing
+from ..ai_platform import dispatch, gateway, interrupts, work_report, tracing
 from ..ai_platform.workforce import Assignment, Worker
 from ..ai_platform.gateway import track, CloudFailure, job_retries
 from ..ai_platform.model_mode import current_mode
@@ -27,7 +28,7 @@ from ..services.review_groups import groups
 from ..db import SessionLocal, get_db
 from ..services.ai_safety import check_request
 from ..models import GenerationJob, DraftReceipt, RatingImage, User, TestCase
-from ..services import delivery_review, design_assist, matrix, matrix_batches, refinement
+from ..services import delivery_review, design_assist, matrix, matrix_batches, refinement, task_materials
 from ..schemas import ChatRequest
 from ..services import jobs, job_process, object_storage, regression_suggestions, yuque_agent
 from ..services.auth import current_user, require_qa
@@ -139,6 +140,36 @@ def get_job(job_id: str, user: User = Depends(require_qa)):
                     design_sources=design_assist.selections(job.state))
 
 
+@router.get("/task-usage/observation")
+def observation(response: Response, user: User = Depends(require_qa)):
+    from ..ai_platform.request_budget import observation as report
+    response.headers["Cache-Control"] = "private, no-store"
+    with SessionLocal() as db:
+        return report(db, user)
+
+
+@router.get("/jobs/{job_id}/usage")
+def task_usage(job_id: str, response: Response, user: User = Depends(require_qa)):
+    response.headers["Cache-Control"] = "private, no-store"
+    with SessionLocal() as db:
+        jobs.load(db, user.username, job_id)
+        return gateway.task_usage(db, user.username, job_id)
+
+
+@router.get("/jobs/{job_id}/materials")
+def material_page(job_id: str, response: Response, page: int = 1, user: User = Depends(require_qa)):
+    response.headers["Cache-Control"] = "private, no-store"
+    with SessionLocal() as db:
+        job = jobs.load(db, user.username, job_id)
+        task_materials.check(db, job, allow_incomplete=True)
+        card = jobs.card_of(job, "decision_card") or {}
+        summary = card.get("materials")
+        start = (page-1)*task_materials.PAGE
+        if not summary or start < 0 or start >= len(summary["items"]):
+            raise HTTPException(404, "没有这页资料")
+        return dict(summary, items=summary["items"][start:start+task_materials.PAGE])
+
+
 class InterruptRequest(BaseModel, extra="forbid"):
     interrupt_id: str = Field(min_length=1, max_length=64)
 
@@ -174,19 +205,19 @@ def interrupt_job(job_id: str, body: InterruptRequest, user: User = Depends(requ
 
 
 class ResultRating(BaseModel, extra="forbid"):
+    expected_revision: int | None = Field(default=None, strict=True, ge=1)
     rating: int = Field(strict=True, ge=0, le=5)
 
 
 class ResultComment(BaseModel, extra="forbid"):
+    expected_revision: int | None = Field(default=None, strict=True, ge=1)
     rating_comment: str = Field(max_length=1000, pattern=r"^[^\x00]*$")
 
 
 @router.put("/jobs/{job_id}/rating")
 def rate_result(job_id: str, body: ResultRating | ResultComment,
                 user: User = Depends(require_qa), db: Session = Depends(get_db)):
-    ref = db.query(GenerationJob.state["delivery_review"]).filter_by(id=job_id, owner=user.username).scalar()
-    if ref:
-        delivery_review.authorize_review(db, user, **ref)
+    task_materials.feedback(db, user.username, job_id, body.expected_revision)
     changes = ({"rating_comment": body.rating_comment.strip()} if isinstance(body, ResultComment)
                else {"rating": body.rating})
     # A rating must not move a past conversation into today's work or overwrite its live state.
@@ -203,18 +234,14 @@ def rate_result(job_id: str, body: ResultRating | ResultComment,
 @router.put("/jobs/{job_id}/rating/images")
 def update_rating_images(job_id: str, images: list[UploadFile] = File(default_factory=list),
                          removed: list[int] = Form(default_factory=list),
+                         expected_revision: int | None = Form(None, ge=1),
                          clear_comment: bool = Form(False),
                          rating_comment: str = Form("", max_length=1000, pattern=r"^[^\x00]*$"),
                          db: Session = Depends(get_db), user: User = Depends(require_qa)):
     if len(images) > 5 or len(removed) > 5:
         raise HTTPException(422, "每条评价最多上传 5 张图片")
     # Serialize edits to the same conversation. Keep the score and job timestamp intact.
-    job = (db.query(GenerationJob.id, GenerationJob.rating_comment, GenerationJob.state["delivery_review"].label("ref"))
-           .filter_by(id=job_id, owner=user.username).with_for_update().first())
-    if not job:
-        raise HTTPException(404, "任务不存在")
-    if job.ref:
-        delivery_review.authorize_review(db, user, **job.ref)
+    job = task_materials.feedback(db, user.username, job_id, expected_revision)
     existing = jobs.rating_images(db, [job_id]).get(job_id, [])
     if not set(removed).issubset(existing):
         raise HTTPException(409, "评价图片已变化，请重新打开对话后重试")
@@ -324,7 +351,8 @@ def review_matrix(job_id: str, body: Review, user: User = Depends(require_qa)):
         if body.more and card.get("cursor",0)<card.get("total_parts",0):
             if job.state.get("delegation"):
                 raise HTTPException(409, "请使用分批分析继续委派任务")
-            matrix.extend(db,job,card,jobs.build_coverage)
+            with task_materials.bind(db, job):
+                matrix.extend(db,job,card,jobs.build_coverage)
         card["revision"] = body.revision + 1
         jobs.save(job)
         tracing.snapshot(db, job, "核对覆盖矩阵", {"coverage":card}, kind="action")
@@ -515,11 +543,16 @@ def discard(job_id: str, body: Discard, user: User = Depends(require_qa)):
             if not draft.get("discarded"):
                 feedback(db, job, draft)
                 draft["discarded"] = True
+        from ..services import draft_assertions
+        draft_assertions.refresh(job)
         jobs.reviewed(job)
         detail = ids[0] if len(ids) == 1 else f"{len(ids)} 条"
         record(db, user.username, "丢弃草稿", f"任务 {job_id} · {detail}")
         db.commit()
-        return summary(job)
+        result = summary(job)
+        if proof := (jobs.recovery_card(job) or jobs.card_of(job, "case_drafts") or {}).get("assertion_coverage"):
+            result["assertion_coverage"] = proof
+        return result
 
 
 @router.post("/jobs/{job_id}/review-ack")
@@ -549,7 +582,8 @@ def log_job_failure(job, reason, started, cause=""):
         slow=elapsed>runtime_logs.SLOW_MS, status=0, error=reason, location=cause))
 
 
-def process(job_id, owner, queue, *, close_stream=True):
+def process(job_id, owner, queue, *, close_stream=True, ticket_id=None):
+    from ..services.turn_guard import WorkerTurn, StaleTurn, lock_writes
     emit = queue.put if queue is not None else lambda event: None
     started = monotonic()
     def retry(event):
@@ -558,22 +592,35 @@ def process(job_id, owner, queue, *, close_stream=True):
 
     with (track(owner, job_id), SessionLocal() as db, job_retries(retry),
           job_process.capture(emit, owner, job_id)):
+        turn = None
         try:
-            jobs.execute(db, jobs.load(db, owner, job_id), emit)
+            job = jobs.load(db, owner, job_id)
+            turn = WorkerTurn(db, job, ticket_id)
+            jobs.execute(db, job, emit)
+        except StaleTurn:
+            db.rollback()
         except Exception as exc:
             db.rollback()
+            # A revoked membership must still let the worker persist its failure,
+            # but an obsolete callback must never fail a later retry.
+            lock_writes(db)
+            job = jobs.load(db, owner, job_id, lock=True, authorize=False)
+            if (job.status not in jobs.RUNNING or (turn and not turn.matches(job))
+                    or (ticket_id is not None and job.state.get("interrupt_id") != ticket_id)):
+                return
             interrupts.seal()
             log.exception("生成任务 %s 中断", job_id)
             message = str(exc) if isinstance(exc, jobs.MissingPoints) else "任务执行失败，请检查模型配置和资料后重试。"
             if isinstance(exc, HTTPException):
                 message = str(exc.detail)
-            # A revoked membership must still let the worker persist its failure, never return the job.
-            job = jobs.load(db, owner, job_id, authorize=False)
             reason = type(exc).__name__
             stage = job.state.get("stage", "")
             if isinstance(exc, CloudFailure):
                 reason = str(exc)
                 message = reason + ("。请稍后点击「重试」。" if exc.retryable else "。请管理员检查模型配置后再重试。")
+            elif isinstance(exc, gateway.ContextLimit):
+                reason = "单个测试点及依据超出模型容量"
+                message = "已缩至单个测试点，仍超过模型容量。超限请求未发送，请调整可用模型容量后重试。"
             elif isinstance(exc, jobs.MissingPoints):
                 reason = "模型返回的有效草稿覆盖不完整"
                 message = reason + "。" + message
@@ -649,12 +696,16 @@ def conversation(owner, body, live):
 
     def produce():
         with (use_mode(live.ai_mode), track(owner, body.job_id), SessionLocal() as db,
-              job_process.capture(pending.put)):
+              job_process.capture(pending.put), ExitStack() as checks):
             actor = db.query(User).filter_by(username=owner).one()
             require_qa(actor, db)
             started = monotonic()
             tokens = []
             try:
+                if body.job_id:
+                    job = jobs.load(db, owner, body.job_id)
+                    task_materials.authorize(db, job)
+                    checks.enter_context(task_materials.bind(db, job))
                 for event in run_chat(db, owner, body.message, body.session_id, body.library_id, body.module_id,
                                       attachment_ids=body.attachment_ids, card_action=body.card_action,
                                       skill_ids=body.skill_ids):
@@ -717,6 +768,7 @@ def chat_stream(body: ChatRequest, user: User = Depends(require_qa), auth_db=Dep
         with SessionLocal() as db:
             job = jobs.load(db, owner, body.job_id)
             if action == "question" or job.status != "tasks":
+                task_materials.authorize(db, job)
                 database = matrix.source_allowed(job, "database")
                 review_only = bool(job.state.get("delivery_review"))
                 question = dict(session_id=f"question-{job.id}", attachment_ids=job.state["attachment_ids"],
@@ -733,7 +785,7 @@ def chat_stream(body: ChatRequest, user: User = Depends(require_qa), auth_db=Dep
     else:
         # A question can retrieve cases, but never open a decision or create drafts.
         body = body.model_copy(update={**question, "card_action": {
-            "type": "question", "_database": database, "_review_only": review_only, "project": question.get("project", body.project)}})
+            "type": "question", "_scope_task_id": body.job_id, "_database": database, "_review_only": review_only, "project": question.get("project", body.project)}})
         live = dispatch.reserve_question(owner, "kasiqa")
         source = conversation(owner, body, live)
 
@@ -779,8 +831,12 @@ def matrix_part(job_id: str, index: int, revision: int, response: Response,
         matrix.check_source(db, job, card, windows)
         if len(windows) != len(parts):
             raise HTTPException(409, "资料已变化，请重新核对来源")
-        _, title, start, stop, body = windows[index]
+        _, title, start, stop, _ = windows[index]
         part = parts[index]
         if title != part["title"] or part["range"] != f"{start + 1}–{stop}":
             raise HTTPException(409, "原文不可用，请核对来源")
-        return {"text": redact(body)}
+        from ..services import source_windows
+        visible = source_windows.masked(windows)
+        info = source_windows.details(visible)[index]
+        context = {k: redact(v) for k, v in info["context"].items()}
+        return dict(text=redact(visible[index][-1]), context=context, location=info["location"])

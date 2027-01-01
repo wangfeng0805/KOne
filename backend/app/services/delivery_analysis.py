@@ -39,6 +39,8 @@ def initialize(job, review, *, automatic=False):
                   meta=dict(requirement_ids=f"SR-{ref['story_id']}", version=docs[0]['version'],
                             prd_doc=references, design_doc=f'{title} 技术设计'))
     job.state.update(delivery_review=ref, confirmed=action, stage='confirm_generation',
+                     review_source_count=2 + len(docs) + design_count + int(bool(review.get('prd')))
+                     + sum(bool(doc.get('visual_evidence')) for doc in docs),
                      message=message, library_id=review['library_id'], module_id=None, project='',
                      design_sources=[], delegation=dict(employee='kasiqa', worker_id=None, priority=1,
                      delivery=True, auto_dispatch=automatic, sources=[], include_tasks=False, note=''))
