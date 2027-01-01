@@ -659,6 +659,16 @@ def test_chapter_questions(client):
         ("image_storage", "提示「图片存储暂不可用，图片未保存」该怎么办？", "联系管理员"),
         ("image_storage", "对象存储不可用时，图片会改存数据库吗？", "不会自动改存数据库"),
         ("matrix", "范围审核里的矩阵和已完成任务有什么区别？", "正式用例"),
+        ("required_coverage", "资料已分析 2/2，为什么必测要求只覆盖 2/3？", "剩余次数不变"),
+        ("required_coverage", "漏掉一条必测要求，怎么补录再继续？", "保存并重新匹配"),
+        ("required_coverage", "必测要求都覆盖了就算测试通过吗？", "人工审核"),
+        ("required_coverage", "勾选了对应测试点，为什么仍有必测要求未覆盖？", "上次保存结果"),
+        ("required_coverage", "验收资料已变化，还能提交原来的范围吗？", "重新读取"),
+        ("required_coverage", "单条验收要求太长，为什么不能补录？", "拆成独立条款"),
+        ("required_coverage", "测试点的意思一样，为什么必测要求还显示缺项？", "改写"),
+        ("batch", "用例生成还有几步，待分析分段怎么看原文？", "查看原文"),
+        ("delegate", "禅道委派缺少必测要求怎么办？", "我的待办"),
+        ("rd_delegate", "双审通过后小卡为什么还要核对必测要求？", "补录此条"),
         ("assist", "为什么不能勾选「获取公司代码辅助设计」？", "代码库对接中。"),
         ("assist", "辅助设计会读取公司代码吗？", "不会读取代码仓库"),
         ("assist", "自己测试时怎么使用公司知识库辅助设计？", "已授权 AI 使用"),
@@ -1037,6 +1047,8 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("测试点和测试用例有什么区别", "point"),
         ("什么是测试点覆盖矩阵？", "matrix"),
         ("怎么查看测试点覆盖矩阵？", "matrix"),
+        ("资料已分析 2/2，为什么必测要求只覆盖 2/3？", "required_coverage"),
+        ("如何补录漏掉的必测要求？", "required_coverage"),
         ("覆盖率怎么算？", "ratio"),
         ("如何委派禅道需求？", "delegate"),
         ("为什么无法确认测试点？", "disabled"),
@@ -1681,6 +1693,7 @@ def test_workflow_help(question, key, label):
 
 
 def test_no_confident_answer_for_unknown_or_task_specific_questions():
+    assert guide.direct_match("需求 #4482 还漏了哪条必测要求？") is None
     assert guide.direct_match("我的项目里有多少本地文件？") is None
     assert guide.direct_match("帮我删除会员卡项目里的对话 #123") is None
     assert guide.direct_match("帮我从本地资料中查次卡转赠规则") is None
@@ -1738,7 +1751,7 @@ def test_screenshot_context_with_expanded_handbook(client, monkeypatch):
     assert all(step in sent[-1]["manual"]["prd_publish"] for step in publication["steps"])
 
     for key in ("story_desk", "story_impact", "story_checks", "risk_followup", "prd_precheck", "rd_review", "prd_editor",
-                "business_rules", "group_decisions", "rd_cockpit", "ai_efficiency",
+                "business_rules", "group_decisions", "rd_cockpit", "ai_efficiency", "required_coverage",
                 "home_local", "work_sidebar", "product_workspace",
                 "navigation", "simple_workspace", "work_skills", "admin", "roles", "ai_usage", "feedback", "context_suggestions"):
         response = client.post("/api/guide/ask", data={"article_id": key, "question": question},
@@ -1824,6 +1837,22 @@ def test_do_not_present_case_specific_judgements_as_handbook_answers():
                      "#1234 的端口应该填多少？", "帮我把需求 #4555 的草稿全部采纳", "为啥我的第 13 行显示密钥？",
                      "可以把正文图片自动同步给钉钉吗？", "小卡能帮我重置数据库权限吗？"):
         assert guide.direct_match(question) is None
+
+
+def test_ac01_required_coverage_help(client):
+    question = "资料已分析 2/2，为什么必测要求只覆盖 2/3？"
+    article = guide.search(question, "batch")[0]
+    assert article["id"] == "required_coverage"
+    for source in ("batch", "matrix", "disabled", "rd_delegate", "delegate"):
+        assert article["id"] in guide.BY_ID[source]["related"]
+    faq = next(row for row in article["questions"] if row["text"] == question)
+    answer = " ".join(faq["answer"])
+    markdown = client.get("/api/guide/manual.md").text.split('<a id="required_coverage"></a>')[1].split('<a id=')[0]
+    for label in ("已处理 2 / 2 段", "必测要求已覆盖 2 / 3 条", "查看原文", "补录此条",
+                  "保存并重新匹配", "确认测试范围并生成用例"):
+        assert label in answer and label in markdown
+    for label in ("验收标准", "验收条件", "本地规则", "旧卡片", "人工审核", "定位测试点", "图片识别"):
+        assert label in markdown
 
 
 def test_business_rules_handbook(client, monkeypatch):

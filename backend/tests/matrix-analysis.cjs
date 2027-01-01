@@ -66,7 +66,13 @@ const root = path.resolve(__dirname, '../../frontend');
     assert.ok(await button('正在暂停').isDisabled());
     assert.equal(await page.locator('.cr-submit').count(),0);
 
-    await update({cursor:3,analysis:{...stats,status:'paused',error:'模拟服务重启，已保存进度'}});
+    const required=page.getByRole('region',{name:'必测要求'});
+    const unread='请先完成该段资料分析';
+    await update({cursor:3,analysis:{...stats,status:'paused',error:'模拟服务重启，已保存进度'},
+      required_coverage:{total:3,covered:2,missing:[{id:'unread',text:'未读条款',part_index:3,blocked:unread}]}});
+    assert.ok((await required.innerText()).includes(unread));
+    assert.equal(await button('补录此条').count(),0);
+    assert.ok(await button('继续分析').isEnabled());
     await update({batch_process:[{id:'saved',kind:'result',status:'ok',label:'本批提取完成'}]});
     await timeline.getByRole('button').click();
     assert.match(await timeline.innerText(),/本批提取完成/);
@@ -78,7 +84,7 @@ const root = path.resolve(__dirname, '../../frontend');
     assert.ok(await button('继续分析').isDisabled());
     await page.evaluate(()=>{ view.busy=false; });
     await button('继续分析').click();
-    await update({analysis:{...stats,status:'failed',error:'模拟接口超时'}});
+    await update({required_coverage:null,analysis:{...stats,status:'failed',error:'模拟接口超时'}});
     assert.match(await panel.innerText(),/模拟接口超时/);
     await button('重试分析').click();
     await update({cursor:4,analysis:{...stats,status:'completed'}});
@@ -89,6 +95,20 @@ const root = path.resolve(__dirname, '../../frontend');
     await button('保存并重新匹配').click();
     assert.deepEqual(await page.evaluate(()=>actions),
       [[true,true],[true,'pause'],[true,true],[true,true],[true,false]]);
+    // A changed source invalidates even an apparently complete previous verdict.
+    await update({required_coverage:{stale:true,missing:[]}});
+    assert.equal(await page.locator('.cr-submit button:enabled').count(),0);
+    assert.match(await required.innerText(),/验收资料已变化，请重新读取资料并核对范围/);
+    assert.equal(await button('补录此条').count(),0);
+    assert.equal(await button('补录测试点').count(),0);
+    const blocked='单条验收要求超过 2000 字，请拆成独立条款后重新读取资料';
+    await update({required_coverage:{total:1,covered:0,missing:[{id:'long',text:'长条款',part_index:0,blocked}]}});
+    assert.ok((await required.innerText()).includes(blocked));
+    assert.ok((await page.locator('.cr-reason').innerText()).includes(blocked));
+    assert.equal(await button('补录此条').count(),0);
+    assert.ok(await page.locator('.cr-submit button').isDisabled());
+    await update({required_coverage:null});
+    assert.ok(await page.locator('.cr-submit button').isEnabled());
     await update({_submitted:true,cursor:3,analysis:{...stats,status:'paused'}});
     assert.equal(await panel.getByRole('button').count(),1);
     assert.equal(await timeline.getByRole('button').getAttribute('aria-expanded'),'false');

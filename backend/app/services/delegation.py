@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from ..domain.cards import card_of
 from ..domain.enums import JobStatus
 from ..models import User
-from . import resolution
+from . import matrix, resolution
 from .auth import require_qa
 
 
@@ -45,8 +45,12 @@ def next_action(db, job, card, *, verify_access=None):
     resolution.points(db, job, card, check_access=verify_access)
     if any(part["status"] != "已分析" for part in card.get("parts", [])):
         return None, "部分资料无法提取测试点，请核对测试范围。"
-    if job.state.get("delivery_review") and any(" · 片段 " in p.get("source", "") for p in points):
-        return None, "部分测试点仅由本地规则提取，请核对本轮评审资料和范围，确认后再生成用例草稿。"
+    # Old review snapshots predate the explicit fallback marker.
+    if any(p.get("rule_fallback") or (job.state.get("delivery_review") and "_citation" not in p
+                                     and " · 片段 " in p.get("source", "")) for p in points):
+        return None, "部分测试点仅由本地规则提取，请核对本轮资料和范围，确认后再生成用例草稿。"
+    if reason := matrix.required_reason(db, job, card):
+        return None, reason
     if card["pending_ids"]:
         return None, f"请核对剩余 {len(card['pending_ids'])} 个测试点的规则依据和用例处理方式。"
     return dict(type="confirm_coverage", items=points, revision=card["revision"]), ""

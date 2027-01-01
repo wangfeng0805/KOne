@@ -17,7 +17,7 @@ from ..domain.text_rules import (
     find_rule_conflicts,
     split_lines,
 )
-from . import job_process
+from . import job_process, required_coverage
 from ..models import GenerationJob, Library, Profile, TestCase, User
 from . import advice, business_rules, coverage, decision_scope, design_assist, enterprise, regression_suggestions
 from .auth import require_qa
@@ -208,7 +208,29 @@ def display(db, job, card):
             case = db.get(TestCase, ref["id"])
             if not case or case.status != "active" or case.revision != ref["revision"]:
                 p["stale_case"] = True
+    if view.pop("_required_version", None):
+        rules = required_rules(db, job, card)
+        if rules is None:
+            view["required_coverage"] = dict(stale=True, missing=[])
+        else:
+            view["required_coverage"] = required_coverage.summary(rules, view["items"], view["cursor"])
+    for row in view["items"]:
+        row.pop("_citation", None)
     return view
+
+
+def required_rules(db, job, card):
+    if "_required_version" not in card:
+        return {}
+    rules = required_coverage.clauses(_windows(job, db), job.state["confirmed"])
+    return rules if required_coverage.version(rules) == card["_required_version"] else None
+
+
+def required_reason(db, job, card):
+    rules = required_rules(db, job, card)
+    if rules is None:
+        return required_coverage.STALE
+    return required_coverage.reason(rules, card["items"]) if rules else ""
 
 
 def _windows(job, db):
@@ -261,6 +283,8 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
     if automatic:
         options["stop_on_error"] = True
     first = n
+    if first == 0:
+        required_coverage.pin(card, windows, state["confirmed"])
     if len(windows) <= 1:
         job_process.mark("资料分段", f"共 {len(windows)} 段，按已确认范围提取。")
         rows = builder(*args, **options)
@@ -299,8 +323,11 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
     previous = len(card["items"])
     seen = {(r["source"], r["point"]) for r in card["items"]}
     rules = {_rule_key(p): p.get("rule_id", "R" + p["id"][1:]) for p in card["items"]}
+    part_indices = {windows[i][0]: i for i in range(first, n)}
     for row in rows:
         interrupts.checkpoint()
+        if citation := row.get("_citation"):
+            citation[0] = part_indices[citation[0]]
         row.setdefault("source", "本次需求")
         if (row["source"], row["point"]) in seen:
             continue
@@ -383,7 +410,14 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
         confirmed = job.state["confirmed"]
         confirmed["shortlist"] = list(evidence(db, job, confirmed["shortlist"], strict=False))
     ignored = decision_scope.terms(job.state.get("confirmed") or {})
+    requirements = required_rules(db, job, card)
+    if requirements is None:
+        raise HTTPException(409, required_coverage.STALE)
     saved = {p["id"]: p for p in card["items"]}
+    available = {}
+    if requirements and refresh:
+        missing, inactive = required_coverage.match(requirements, card["items"])
+        available = {r.id: r for r in missing if r.id not in inactive and r.part_index < card["cursor"]}
     picks = regression_suggestions.resolve(db, job, card, rows) if refresh else {}
     result = []
     seq = len(saved)
@@ -406,6 +440,10 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
             old = dict(
                 id=f"T{seq:02}", rule_id=f"R{seq:02}", source="人工补录", dimension="人工补录", point=""
             )
+            if "required_id" in raw:
+                if raw.get("split_from") or raw["id"] in picks:
+                    raise HTTPException(422, "补录验收条款不能同时作为拆分或回归建议")
+                required_coverage.bind(old, raw, available, card.get("parts", []))
             if item := picks.get(raw["id"]):
                 old.update(source=item["source"], dimension=item["kind"], unclear=True,
                            requires_clarification=True, _regression=item["_regression"])
@@ -534,6 +572,8 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
         raise HTTPException(422, "请保留全部原测试点，排除时请说明理由")
     if submitting and not any(p["selected"] for p in result):
         raise HTTPException(422, "请先选择要生成或复用的测试点")
+    if submitting and requirements and (reason := required_coverage.reason(requirements, result)):
+        raise HTTPException(409, reason)
     if card.get("refinement"):
         mark_refinement_edits(card, result)
     return result

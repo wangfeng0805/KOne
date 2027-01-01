@@ -111,6 +111,7 @@
 | `R-MAT-15` 流程分支覆盖 | `test_document_flow.py`, `test_regression_suggestions.py` | `matrix-regression.cjs` | `KONE-REG-147` | 确认分支条件不会跨测试点拼接、重复引用只计一次，区分流程缺口和实际执行结果 |
 | `R-MAT-16` 回归建议人工纳入 | `test_regression_suggestions.py`, `test_design_graph.py` | `matrix-regression.cjs` | `KONE-REG-148` | 按授权复核来源、跨模块关联与历史用例，勾选后待确认，撤权不再使用，评审委派不扩充资料 |
 | `R-MAT-17` 同范围同主题归并澄清 | `test_group_decisions.py`, `test_operation_guide.py` | `insights.cjs`, `decision-exclusions.cjs` | `KONE-REG-196` | 核对相同问题只同步未答待决项，仍须手动确认。归并澄清仅选中项重新匹配，冲突、核图、跨厂商、旧修订和重复提交被拒绝，不提交范围或入库 |
+| `R-MAT-18` 明示验收条款逐项核对 | `test_required_coverage.py` | `matrix-required.cjs` | `KONE-REG-306`, `KONE-REG-307`, `KONE-REG-308` | AC01 核对分段与条款两种计数、错误及过宽引文、补录重匹配、旧修订和未勾选项。真实文档的同义改写仍需人工核对 |
 
 ## 04 · 数字员工编制、弹性调度与自主自检（`R-WF-*`）
 
@@ -130,6 +131,7 @@
 | `R-WF-12` 双审后自动委派小卡 | `test_review_dispatch.py`, `test_operation_guide.py`, `test_personal_inbox.py` | `delivery-review.cjs`, `next-work.cjs` | `KONE-REG-193`, `KONE-REG-194`, `KONE-REG-251` | 个人确认本团队订阅，核对同轮去重、模型与权限变化、未入队提示和补派，不回退评审 |
 | `R-WF-13` 研发委派脱敏追踪 | `test_review_dispatch.py`, `test_execution_trace.py`, `test_operation_guide.py` | `execution-trace.cjs` | `KONE-REG-195` | 核对 SR 与同号禅道需求隔离，管理员仅见研发任务元数据，不展示评审原文和模型输入输出 |
 | `R-WF-14` 中断与继续 | `test_job_interrupt.py`, `test_operation_guide.py` | `job-interrupt.cjs` | `KONE-REG-215` | 核对排队移除、运行中停止、刷新后继续、权限与旧轮次隔离。外部模型在途请求的返回时间另测。 |
+| `R-WF-15` 漏提与回退暂停委派 | `test_required_coverage.py`, `test_review_dispatch.py` | `matrix-required.cjs` | `KONE-REG-306`, `KONE-REG-307`, `KONE-REG-308` | 两类委派检查缺项暂停、空候选回退、补齐后单次续办与完整放行。浏览器回归走禅道委派，研发双审使用隔离数据，真实模型效果待验证 |
 
 ## 05 · 企业知识服务、产品问答与需求池（`R-EK-*`）
 

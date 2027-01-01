@@ -96,6 +96,10 @@ def test_real_clarification_passes_matrix_review(stored, job, monkeypatch):
 def test_live_case_and_authorized_revision_required(stored, job, monkeypatch, action):
     coverage, db = stored
     job.state["delegation"]["sources"] = ["database"]
+    # Test live reuse after a successful extraction. Offline fallback requires human review.
+    monkeypatch.setattr(coverage, "_model_points", lambda *_: [
+        ("权限", CITE["quote"], "上传规则.docx · 第 1 行 · " + CITE["quote"], False),
+    ])
     row = next(p for p in coverage.build_coverage(db, "qa", 1, [1], {}, "") if p["action"] == "复用")
     if action == "补充":
         row["operation"] = "管理员上传图片"

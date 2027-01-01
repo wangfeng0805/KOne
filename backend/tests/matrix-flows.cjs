@@ -46,6 +46,7 @@ let card={job_id:job.id,type:'coverage',revision:4,items,total_parts:1,cursor:1,
         return route.fulfill({json:card});
       }
       const data={
+        '/api/enterprise/features/tree':{products:[],feature_total:0,verified_total:0,archive_total:0},
         '/api/auth/me':{id:1,username:'qa',agents:{kasiqa:{name:'测试 Agent'}}},
         '/api/libraries':[{id:1}], '/api/libraries/1/modules':[],
         '/api/libraries/1/scope':{projects:[],customers:[],tags:[]},

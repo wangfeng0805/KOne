@@ -20,7 +20,7 @@ from ..domain.text_rules import (
     split_lines as _lines,
 )
 from ..models import Attachment
-from . import advice, decision_scope, design_assist, job_process, llm, work_skills
+from . import advice, decision_scope, design_assist, job_process, llm, required_coverage, work_skills
 from . import cases as cases  # retained for coverage search integrations
 
 log = logging.getLogger(__name__)
@@ -142,7 +142,11 @@ def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on
             value = str(entry.get(field) or "").strip()
             if value and len(value)<=500 and value in quote:
                 fields[field] = value
-        start = body.index(quote)
+        start = required_coverage.quote_start(body[:budget], quote)
+        # Carry the verified location separately from the abbreviated display label.
+        # A rejected outcome is not equivalent to an omitted optional field.
+        if not str(entry.get("expected") or "").strip() or "expected" in fields:
+            fields["_citation"] = [sid, start, start + len(quote)]
         origin = f"{title} · 第 {body.count(chr(10), 0, start)+1} 行 · {quote[:180]}"
         points.append((dimension, point[:240], origin, unclear, fields))
     return points
@@ -157,8 +161,11 @@ def _fallback(docs, scopes):
     # related document rules, rather than silently re-selecting other features.
     for scope in scopes:
         yield _dimension(scope), scope, "确认范围", False
-    for title, body in docs.values():
-        for index,text in enumerate(_lines(body),1):
+    for sid, (title, body) in docs.items():
+        offset = 0
+        for index, text in enumerate(_lines(body), 1):
+            start = body.index(text, offset)
+            offset = start + len(text)
             if scopes and title.split(" · 字符 ")[0] not in ("确认卡", "补充要求") and not any(
                     scope in text or text in scope for scope in scopes):
                 continue
@@ -166,7 +173,9 @@ def _fallback(docs, scopes):
             question = bool(re.search(r"待确认|待定|[?？]$|尚未明确", text))
             if dimension == "边界值" and not question:
                 text = f"{text}（检查边界内、临界值及越界行为）"
-            yield dimension, text, f"{title} · 片段 {index} · {text[:100]}", question
+            yield dimension, text, f"{title} · 片段 {index} · {text[:100]}", question, {
+                "_citation": [sid, start, offset],
+            }
 
 
 def _risk_questions(rows):
@@ -255,6 +264,8 @@ def build_coverage(db: Session, user, library_id, attachment_ids, confirmed_meta
         seen.add((key, source))
         row = {"id": f"T{len(result)+1:02}", "dimension": dimension, "point": point,
                "source": source, "unclear": unclear, **(details[0] if details else {})}
+        if not extracted:
+            row["rule_fallback"] = True
         match_point(db, library_id, row, confirmed, database=database)
         result.append(row)
     if database:

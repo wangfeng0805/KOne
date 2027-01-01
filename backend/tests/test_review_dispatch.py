@@ -114,6 +114,7 @@ def test_approved_once_under_owner_mode_to_self_review(prep, project, materials,
             data = dict(points=[dict(source_id=d['id'], quote=d['text'].splitlines()[0],
                                      point='验证' + d['text'].splitlines()[0], clarify=False)
                                 for d in payload['sources']])
+            data['points'].append(dict(source_id=1, quote='已退款不可重退', point='验证已退款不可重退'))
         else:
             data = {}
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(data)))])
@@ -126,6 +127,7 @@ def test_approved_once_under_owner_mode_to_self_review(prep, project, materials,
         assert job.status == 'drafts', job.state['messages'][-1]['text']
         review = jobs.card_of(job, 'case_drafts')['self_review']
         count = len(jobs.card_of(job, 'coverage')['items'])
+        assert jobs.display_card(db, job, jobs.card_of(job, 'coverage'))['required_coverage']['covered'] == 1
         assert review['checked'] > 0 and count > 0
         assert not db.query(DraftReceipt).count() and not db.query(Case).count()
     assert not turns

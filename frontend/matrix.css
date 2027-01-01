@@ -32,6 +32,10 @@
 .cr-analysis progress::-moz-progress-bar { background:var(--progress-color); }
 .cr-usage b { color:#203958; font-size:13px; }
 .cr-analysis > :last-child { margin-bottom:0; }
+.cr-required { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.cr-required:focus { outline:2px solid #2763c7; border-radius:5px; }
+.cr-clause { margin-top:6px; padding-top:6px; border-top:1px solid #ebd5ae; }
+.cr-clause b { color:#533812; }
 .cr-refine,.cr-systems,.cr-assessment { font-variant-numeric:tabular-nums; }
 .cr-refine {
   padding:6px 12px;

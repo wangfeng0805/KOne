@@ -201,6 +201,7 @@ def test_model_evidence_and_explicit_draft(handoff, materials, monkeypatch):
                      point='核实' + d['text'].splitlines()[0], clarify=False)
                 for d in docs if d['text']]
         rows.append(dict(source_id=1, quote='伪造引文', point='不应保留'))
+        rows.append(dict(source_id=1, quote='已退款不可重退', point='验证已退款不可重退'))
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
             content=json.dumps(dict(points=rows))))])
 
@@ -217,15 +218,18 @@ def test_model_evidence_and_explicit_draft(handoff, materials, monkeypatch):
         assert '不应保留' not in str(card)
         assert job.state['confirmed']['hierarchy']['module_name'] == '下单'
         selected = next(p for p in card['items'] if p['source'].startswith('技术设计'))
-        items = [dict(p, selected=p['id'] == selected['id']) for p in card['items']]
+        criterion = next(p for p in card['items'] if p['point'] == '验证已退款不可重退')
+        point_ids = [selected['id'], criterion['id']]
+        items = [dict(p, selected=p['id'] in point_ids) for p in card['items']]
         jobs.prepare(db, 'qa', ChatRequest(job_id=key, card_action=dict(
             type='confirm_coverage', revision=card['revision'], items=items)))
 
     def drafts(*args, **kwargs):
         yield dict(type='card', card=dict(type='case_drafts', items=[
             dict(title='重复提交订单只扣款一次', requirement_ids='#99999',
-                 steps=[dict(step='重复提交相同订单号', expected='返回原订单')],
-                 point_ids=[selected['id']])]))
+                 steps=[dict(step='重复提交相同订单号', expected='返回原订单'),
+                        dict(step='再次退款', expected='已退款不可重退')],
+                 point_ids=point_ids)]))
 
     monkeypatch.setattr(jobs.loop, 'run_chat', drafts)
     monkeypatch.setattr(self_review, '_ask', lambda payload: None)

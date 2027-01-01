@@ -2984,7 +2984,7 @@ const workbenchApp = createApp({
       return card.items.map((row)=>{
         const {id,split_from,point,business_object,precondition,operation,expected,clarification,exclusion,gap,selected,
                               case_ids,evidence_ids,action}=row;
-        return {regression_pick:row._regressionPick,confirm_new:!!needsNewConfirmation(row),id,split_from,point,business_object,precondition,operation,expected,
+        return {required_id:row._requiredId,regression_pick:row._regressionPick,confirm_new:!!needsNewConfirmation(row),id,split_from,point,business_object,precondition,operation,expected,
                                 clarification,exclusion,gap,selected:!!selected && !exclusion,case_ids,evidence_ids,action};
       });
     }
@@ -2997,6 +2997,7 @@ const workbenchApp = createApp({
       const changed = matrixRunning(card) !== matrixRunning(result);
       if (result.items) {
         delete card._refineError;
+        if (!result.required_coverage) delete card.required_coverage;
         if (!result.refinement) delete card.refinement;
         if (!result.scenarios) delete card.scenarios;
       }
@@ -3127,7 +3128,12 @@ const workbenchApp = createApp({
       }
       const manual = card.items.filter(needsNewConfirmation);
       const notice = manual.length ? `其中 ${manual.length} 项尚未补充澄清依据，确认后将按当前描述新增草稿，请核对业务规则。` : '';
-      if (!await confirmWrite(`确认 ${selectedCount(card)} 个测试点？${notice}复用项将关联已有用例，Bug 回归任务会同步关联缺陷，其余选中项将生成草稿。`)) return;
+      // Guard the dialog itself, before the asynchronous submission sets _submitted.
+      taskBusy.value=true;
+      try {
+        if (!await confirmWrite(`确认 ${selectedCount(card)} 个测试点？${notice}复用项将关联已有用例，Bug 回归任务会同步关联缺陷，其余选中项将生成草稿。`)) return;
+      } finally { taskBusy.value=false; }
+      if (card!==latestCoverage.value || card._submitted) return;
       card._submitted = true;
       const ok = await streamChatRequest({
         job_id: card.job_id || jobId.value, library_id: libraryId.value,

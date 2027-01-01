@@ -303,6 +303,16 @@ window.CoverageReview = {
       }
     }
     const gaps = computed(()=>(props.card.parts||[]).filter(p=>['未提取测试点','资料缺失'].includes(p.status)));
+    // The server checks the saved selection against the original clauses. A local
+    // addition can be located immediately but must not improve the saved count.
+    const required = computed(()=>props.card.required_coverage);
+    const missing = computed(()=>{
+      if (!required.value?.missing?.length || required.value.stale) return [];
+      const points=new Map(rows.value.map(row=>[row._requiredId || row.id,row]));
+      return required.value.missing.map(rule=>({
+        rule,part:props.card.parts?.[rule.part_index],row:points.get(rule.point_id || rule.id)
+      }));
+    });
     const selection = computed(() => rows.value.filter(r=>r.selected && !r.exclusion));
     const retained = computed(()=>rows.value.filter(r=>!r.exclusion).length);
     const unsaved = computed(()=>rows.value.some(r=>r._dirty || r.id.startsWith('new-')));
@@ -415,7 +425,7 @@ window.CoverageReview = {
       await nextTick();
       root.value?.querySelector('.cr-tabs')?.scrollIntoView({block:'start'});
     }
-    const locked = computed(() => props.card._submitted || props.card.example);
+    const locked = computed(() => props.card._submitted || props.card.example || required.value?.stale);
     const analysis = computed(() => props.card.analysis);
     const status = computed(() => analysis.value?.status || 'idle');
     const running = computed(() => !locked.value && ['running','pausing'].includes(status.value));
@@ -431,6 +441,8 @@ window.CoverageReview = {
     const percent = computed(() => props.card.total_parts
       ? Math.min(100, Math.floor((props.card.cursor||0)*100/props.card.total_parts)) : 0);
     const progressLabel = computed(() => {
+      if (required.value?.stale) return '资料已变化';
+      if (missing.value.length && !pending.value) return '资料已处理，必测要求待核对';
       if (locked.value) return pending.value ? '已跳过剩余资料' : '分析完成';
       if (props.card.queued && status.value==='running') return '分批分析排队中';
       return ({running:'正在分批分析',pausing:'本批完成后暂停',paused:'已暂停',failed:'分析中断'})[status.value]
@@ -465,6 +477,8 @@ window.CoverageReview = {
       if (props.busy) blockers.push({text:'任务处理中，请稍候'});
       if (pending.value>0 && !props.card.skipped_reason?.trim())
         blockers.push({text:pending.value+' 段资料未分析，请继续分析或填跳过理由',pending:true});
+      if (missing.value.length)
+        blockers.push({text:missing.value[0].rule.blocked || '还有 '+missing.value.length+' 条必测要求未覆盖，请核对后保存并重新匹配',required:true});
       for (const row of rows.value) {
         const text=needsWork(row);
         if (text && (row.selected || row._dirty || !row.point?.trim())) blockers.push({row,text});
@@ -480,7 +494,8 @@ window.CoverageReview = {
       const index=issue.row ? rows.value.findIndex(r=>r.id===issue.row.id) : 0;
       page.value=1+Math.floor(Math.max(0,index)/pageSize);
       await nextTick();
-      const el=issue.pending ? root.value?.querySelector('.cr-pending input')
+      const el=issue.required ? root.value?.querySelector('.cr-required')
+        : issue.pending ? root.value?.querySelector('.cr-pending input')
         : Array.from(root.value?.querySelectorAll('.cr-row')||[]).find(el=>el.dataset.point===issue.row.id);
       el?.focus({preventScroll:true});
       el?.scrollIntoView({block:'center'});
@@ -556,9 +571,15 @@ window.CoverageReview = {
       rows.value.unshift(...added);
       locate({row:added[0]});
     }
-    function add(base) {
+    function add(base,rule) {
+      if (readonly.value) return;
       const row = {id:'new-'+Date.now()+'-'+rows.value.length,point:base?.point||'',dimension:'人工补录',
         source:base?.source || '人工补录',split_from:base?.id,rule_id:base?.rule_id,_dirty:true,selected:false,action:'新增',candidates:[],case_ids:[],evidence_ids:[]};
+      if (rule) {
+        const existing=rows.value.find(item=>item._requiredId===rule.id);
+        if (existing) return locate({row:existing});
+        Object.assign(row,{_requiredId:rule.id,point:rule.text,expected:rule.text,source:'必测要求 · 第 '+(rule.part_index+1)+' 段'});
+      }
       const i = base ? rows.value.indexOf(base)+1 : 0;
       rows.value.splice(i,0,row);
       locate({row});
@@ -583,7 +604,7 @@ window.CoverageReview = {
       scenes,flows,view,showingScenes,preselection,narrow,undoNarrow,
       assessment,canRefine,retained,stale,unsaved,markChanged,filters,options,systems,system,filterBy,resetFilters,editingExclusion,
       pageSize,page,pageCount,pageRows,turnPage,expanded,toggleDetail,mergeOptions,markedIds,
-      locked,analysis,status,running,batchProcess,progressLabel,startLabel,percent,number,hasUsage,hasTokens,
+      locked,required,missing,analysis,status,running,batchProcess,progressLabel,startLabel,percent,number,hasUsage,hasTokens,
       root,rowName,review,locate,changeAction,restore,batching,marked,targets,allMarked,toggleBatch,applyBatch};
   },
   template:`
@@ -593,7 +614,7 @@ window.CoverageReview = {
       <span v-if="card.project">{{card.project==='*'?'标准通用':card.project}}</span>
       <el-tag v-if="card.example" size="small">只读样例</el-tag>
       <el-tag v-else-if="card._submitted" type="success" size="small">已确认</el-tag>
-      <el-button v-else-if="!batching && !running && !showingScenes" size="small" :disabled="busy" @click="add()">补录测试点</el-button>
+      <el-button v-else-if="!locked && !batching && !running && !showingScenes" size="small" :disabled="busy" @click="add()">补录测试点</el-button>
       <el-button v-if="regressionAvailable" size="small" type="primary" link
         :disabled="busy || unsaved" :aria-expanded="regressionOpen" @click="regressionOpen=!regressionOpen">
         {{regressionOpen?'收起回归建议':'流程覆盖与回归建议'}}
@@ -636,6 +657,26 @@ window.CoverageReview = {
         class="cr-warning" role="alert">{{analysis.error || '分析未完成，请重试。'}}</div>
     </section>
     <template v-if="!running">
+    <section v-if="required" class="cr-required" :class="{'cr-warning':required.stale || missing.length}"
+      tabindex="-1" aria-label="必测要求">
+      <strong v-if="required.stale" role="alert">验收资料已变化，请重新读取资料并核对范围</strong>
+      <template v-else>
+        <strong role="status">必测要求已覆盖 {{required.covered}} / {{required.total}} 条</strong>
+        <span v-if="!locked && (localChanges || unsaved)"> · 上次保存结果</span>
+        <div v-if="!locked && missing.some(item=>!item.rule.blocked)">请核对原文，补录缺项或重新勾选对应测试点，再点「保存并重新匹配」。</div>
+        <div v-for="{rule,part,row} in missing" :key="rule.id" class="cr-clause">
+          <b>{{rule.text}}</b>
+          <div v-if="rule.blocked">{{rule.blocked}}</div>
+          <div>第 {{rule.part_index+1}} 段 · {{part?.title}}
+            <button v-if="part && card.job_id && api" type="button" class="cr-link"
+              @click="preview(part,rule.id)">{{excerpt?.area===rule.id?'收起原文':'查看原文'}}</button>
+            <el-button v-if="!locked && !batching && !historical && !rule.blocked" size="small" type="primary" plain :disabled="busy"
+              @click="row ? locate({row}) : add(null,rule)">{{row ? (row._requiredId?'定位补录项':'定位测试点') : '补录此条'}}</el-button>
+          </div>
+          <div v-if="excerpt?.area===rule.id" class="cr-excerpt" role="status">{{excerpt.text}}</div>
+        </div>
+      </template>
+    </section>
     <slot></slot>
     <details v-if="reviewMatrix?.length" open class="cr-round-matrix">
       <summary>本轮测试覆盖矩阵 · {{reviewMatrix.length}} 个测试点</summary>
@@ -794,7 +835,7 @@ window.CoverageReview = {
           <el-option value="忽略"/>
         </el-select>
       </div>
-      <strong v-if="locked || batching || r._regressionPick">{{r.point}}</strong>
+      <strong v-if="locked || batching || r._regressionPick || r._requiredId">{{r.point}}</strong>
       <el-input v-else v-model="r.point" type="textarea" autosize :disabled="busy" @input="edit(r)" placeholder="输入操作、条件和可观察的结果" />
       <div v-if="r.refinement" class="cr-assessment">
         <strong :data-priority="r.refinement.priority">{{r.refinement.priority}} · {{r.refinement.necessity}}</strong>
@@ -819,6 +860,7 @@ window.CoverageReview = {
         <span>已排除 · {{r.exclusion}}</span>
         <el-button v-if="!locked && !batching" link type="primary" size="small" :disabled="busy" @click="restore(r)">恢复</el-button>
       </div>
+      <div v-else-if="r._requiredId" class="cr-warning">待补录的必测要求。请保存并重新匹配，核对后再生成用例。</div>
       <div v-else-if="r._dirty || r.stale_case || r.stale_evidence" class="cr-warning">内容或引用有变化，请重新匹配并核对</div>
       <div v-else-if="r.unclear && !r.clarification && r.action!=='待确认' && !locked" class="cr-warning">{{r.action==='新增' ? '按当前描述新增，请在提交前核对测试点和依据。' : '填写澄清结果并重新匹配后才能勾选，或选择忽略。'}}</div>
       <div v-else-if="!locked" class="cr-hint">{{r.reason}}</div>
@@ -853,8 +895,8 @@ window.CoverageReview = {
         <summary>{{r.unclear?'澄清规则':'对象、条件、操作与预期'}}{{locked?'':' · 拆分或排除'}}</summary>
         <template v-if="expanded.has(r.id)">
         <template v-for="(name,k) in fields" :key="k">
-          <p v-if="locked && r[k]">{{name}} · {{r[k]}}</p>
-          <el-input v-if="!locked && !r._regressionPick" v-model="r[k]" @keydown.enter="$enter($event, () => !batching && refresh(false))" :disabled="busy" size="small" :placeholder="name" @input="edit(r)" />
+          <p v-if="(locked || r._requiredId) && r[k]">{{name}} · {{r[k]}}</p>
+          <el-input v-if="!locked && !r._regressionPick && !r._requiredId" v-model="r[k]" @keydown.enter="$enter($event, () => !batching && refresh(false))" :disabled="busy" size="small" :placeholder="name" @input="edit(r)" />
         </template>
         <div v-if="!locked">
           <el-input v-model.trim="r.exclusion" @keydown.enter="$enter($event, () => !batching && refresh(false))" clearable :disabled="busy" size="small" placeholder="排除本项时填写理由"
@@ -862,7 +904,7 @@ window.CoverageReview = {
           <div class="cr-bar">
             <el-button v-if="r.id.startsWith('new-')" size="small" @click="rows.splice(rows.indexOf(r),1)" :disabled="busy">取消补录</el-button>
             <el-button v-else size="small" @click="add(r)" :disabled="busy">拆分出一项</el-button>
-            <el-select-v2 v-if="!r.regression && !r._regressionPick" placeholder="合并至其他测试点" aria-label="合并至其他测试点" filterable :model-value="null"
+            <el-select-v2 v-if="!r.regression && !r._regressionPick && !r._requiredId" placeholder="合并至其他测试点" aria-label="合并至其他测试点" filterable :model-value="null"
               :disabled="busy" size="small" style="width:180px" :options="mergeOptions.filter(t=>t.value!==r.id)"
               @change="v=>merge(r,v)"/>
           </div>
@@ -894,7 +936,7 @@ window.CoverageReview = {
       </template>
       <template v-else>
         <small v-if="review.blockers.length" class="cr-reason">{{review.blockers[0].row?rowName(review.blockers[0].row)+' · ':''}}{{review.blockers[0].text}}
-          <button type="button" class="cr-link" v-if="review.blockers[0].pending || review.blockers[0].row" @click="locate(review.blockers[0])">定位 →</button>
+          <button type="button" class="cr-link" v-if="review.blockers[0].pending || review.blockers[0].row || review.blockers[0].required" @click="locate(review.blockers[0])">定位 →</button>
         </small>
         <small v-else-if="assessment">当前范围 {{retained}} 项，已勾选 {{selection.length}} 项。提交包括筛选外的已勾选项。</small>
         <small v-else>已勾选 {{selection.length}} / {{rows.length}} 个测试点，只提交已勾选项。忽略项归入「已排除」，提交前可恢复。</small>
@@ -913,9 +955,9 @@ window.CoverageReview = {
             <div class="cr-explanation" @mouseenter="showHelp" @mouseleave="leaveHelp" @focusin="showHelp" @focusout="leaveHelp" @keydown.esc="closeHelp">
               <strong>暂时无法确认测试点</strong>
               <template v-for="(group,i) in [review.blockers,review.skipped]" :key="i">
-                <div v-if="i && group.length" class="cr-other">另有 {{group.length}} 项未勾选，不影响其他测试点提交</div>
+                <div v-if="i && group.length" class="cr-other">另有 {{group.length}} 项未勾选{{required?'，请核对必测要求':'，不影响其他测试点提交'}}</div>
                 <template v-for="issue in group" :key="issue.row?.id || issue.text">
-                  <button type="button" v-if="issue.row || issue.pending" @click="locate(issue)">
+                  <button type="button" v-if="issue.row || issue.pending || issue.required" @click="locate(issue)">
                     <template v-if="issue.row"><b>{{rowName(issue.row)}}</b> {{issue.row.point?.slice(0,36)}}<br></template>
                     {{issue.text}} <span>定位 →</span>
                   </button>
