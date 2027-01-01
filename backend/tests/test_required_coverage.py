@@ -25,6 +25,7 @@ def task(request, stored, monkeypatch):
     second = f"## 验收标准\n{NOTICE}。"
     if request.param == "review":
         job.state.update(attachment_ids=[], delivery_review=dict(project_id=1, story_id=8, round_id=2))
+        monkeypatch.setattr("app.services.delivery_review.is_current_round", lambda *a, **kw: True)
         # The authorized, locked round resolved by delivery_analysis.sources, no live documents.
         job._review_sources = {1: ("研发需求 SR #8 · 第 2 轮", "整卡转赠\n验收标准：" + first),
                                3: ("PRD《提示》修订 4", second)}

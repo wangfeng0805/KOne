@@ -43,6 +43,22 @@ def turn(client, **payload):
     return events[0]["job_id"], [e["card"] for e in events if e["type"] == "card"]
 
 
+def checked_coverage(client, card, *, save=False):
+    """Review the actual offline suggestions through the same API as the matrix UI."""
+    url = f"/api/jobs/{card['job_id']}/matrix"
+    payload = dict(items=card["items"], revision=card["revision"])
+    if save:
+        result = client.post(url, json=payload)
+        assert result.status_code == 200, result.text
+        saved = result.json()
+        payload = dict(items=saved["items"], revision=saved["revision"])
+    ack = client.post(url + "/recovery", json=dict(payload, action="ack", basis="已对照本轮原文逐项核对测试点与选择"))
+    assert ack.status_code == 200, ack.text
+    checked = ack.json()
+    assert not checked["recovery"]["reason"]
+    return dict(type="confirm_coverage", items=checked["items"], revision=checked["revision"])
+
+
 def test_workflow(client, monkeypatch):
     from app.agent import loop
 
@@ -61,7 +77,7 @@ def test_workflow(client, monkeypatch):
     _, cards = turn(client, job_id=jid, card_action={"type": "confirm_generation", "hierarchy": {"product": "测试"}})
     assert cards[0]["type"] == "coverage" and "批次乙" in str(cards[0]["items"]) and "批次甲" not in str(cards[0]["items"])
     monkeypatch.setattr(loop, "run_chat", fake_chat)
-    _, cards = turn(client, job_id=jid, card_action={"type": "confirm_coverage", "items": cards[0]["items"]})
+    _, cards = turn(client, job_id=jid, card_action=checked_coverage(client, cards[0]))
     stored = client.get("/api/jobs/"+jid).json()
     assert stored["status"] == "drafts"
     drafts = next(c for c in cards if c["type"] == "case_drafts")["items"]
@@ -125,8 +141,7 @@ def test_retry_keeps_finished_points_and_discard(client, monkeypatch):
         yield {"type": "card", "card": {"type": "case_drafts", "items": [
             dict(title=key, point_ids=[key], steps=[{"step": "提交", "expected": "成功"}])]}}
     monkeypatch.setattr(loop, "run_chat", partial)
-    response = client.post("/api/chat/stream", json={"job_id": jid, "card_action": {
-        "type": "confirm_coverage", "items": cards[0]["items"]}})
+    response = client.post("/api/chat/stream", json={"job_id": jid, "card_action": checked_coverage(client, cards[0])})
     assert "T02" in response.text
     assert client.get("/api/jobs/"+jid).json()["retryable"]
     with SessionLocal() as db:

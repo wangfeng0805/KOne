@@ -68,7 +68,7 @@ def test_interrupt_before_read_isolated(client, queue, monkeypatch):
 
 def test_interrupt_delegated_segments_resume_at_checkpoint(client, queue, monkeypatch):
     monkeypatch.setattr(ZentaoClient, "get_story", lambda self, sid, eid: self._story_out(
-        dict(id=sid, title="查看场次", spec="展示可用场次。" * 60), "场次", "", []))
+        dict(id=sid, title="查看场次", spec="展示可用场次。" * 60, verify="展示可用场次"), "场次", "", []))
     entered, release = Event(), Event()
     calls = []
     build = jobs.build_coverage

@@ -1,5 +1,5 @@
 from test_core import client, _fake_external
-from test_jobs import turn, story_turn
+from test_jobs import checked_coverage, turn, story_turn
 
 
 def test_document_lists_exclude_work_items():
@@ -36,7 +36,7 @@ def test_confirmed_lists_survive_generation_and_acceptance(client, monkeypatch):
     for point in points:
         point["selected"] = point["id"] == "T01"
     monkeypatch.setattr(loop, "run_chat", fake_chat)
-    _, cards = turn(client, job_id=jid, card_action={"type": "confirm_coverage", "items": points})
+    _, cards = turn(client, job_id=jid, card_action=checked_coverage(client, cards[0], save=True))
     drafts = next(c for c in cards if c["type"] == "case_drafts")["items"]
     assert drafts[0]["prd_doc"] == "手动添加；甲.txt" and drafts[0]["design_doc"] == ""
     case_id = client.post("/api/drafts/accept", json={"job_id": jid, "drafts": drafts}).json()["created"][0]

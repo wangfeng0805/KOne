@@ -1231,12 +1231,12 @@
               </div>
 
               <coverage-review :api="api" v-if="card.type==='coverage'" :review-matrix="assignment?.delivery && card===latestCoverage ? matrixRows : null"
-                :open-deferred="openGuideDeferred && card===latestCoverage" :card="card" :busy="busy" :label="coverageLabel" :historical="card!==latestCoverage"
-                @decide="decideTogether" @refresh="refreshMatrix" @refine="refineMatrix" @scenarios="(target,undo)=>refineMatrix(target,undo,'scenarios')"
+                :open-deferred="openGuideDeferred && card===latestCoverage" :card="card" :busy="busy" :label="coverageLabel" :historical="card!==latestCoverage" :delegated="!!assignment"
+                @decide="decideTogether" @refresh="refreshMatrix" @recover="recoverMatrix" @refine="refineMatrix" @scenarios="(target,undo)=>refineMatrix(target,undo,'scenarios')"
                 @flows="(target,undo)=>refineMatrix(target,undo,'flows')" @risk="(target,undo)=>refineMatrix(target,undo,'risk')"
                 @impact="(target,undo)=>refineMatrix(target,undo,'impact')"
                 @pause="pauseMatrix" @submit="confirmCoverage" @open="openCase"><auto-decisions :card="card"></auto-decisions></coverage-review>
-              <div v-if="card.recovery && canRetry" class="card generation-recovery">
+              <div v-if="card.type==='case_drafts' && card.recovery && canRetry" class="card generation-recovery">
                 <strong>已生成 {{ card.items.length }} 条草稿，完成 {{ card.recovery.total - card.recovery.missing.length }}/{{ card.recovery.total }} 个测试点</strong>
                 <p>待生成 {{ card.recovery.missing.join('、') }}。可先人工审核下方草稿，已采纳和已丢弃的决定会保留。</p>
                 <el-button type="primary" :disabled="busy" @click="retryJob">继续生成剩余 {{ card.recovery.missing.length }} 个测试点</el-button>

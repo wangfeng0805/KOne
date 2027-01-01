@@ -4,6 +4,7 @@ import re
 from copy import deepcopy
 
 from ..ai_platform.gateway import evidence
+from ..domain.cards import card_of
 from ..domain.text_rules import (
     ADDRESS_RE,
     MANUAL_DECISION_RE,
@@ -283,9 +284,13 @@ def review(db, job, points, drafts):
     for pid in sorted(by_id.keys() - covered):
         flag("", f"{pid} 缺少对应的用例草稿")
 
-    def resolve(batch):
+    def check_current():
         if db is not None:
             delegation.check_access(db, job)
+            matrix.ensure_current(db, job, card_of(job, "coverage"))
+
+    def resolve(batch):
+        check_current()
         ids = dict.fromkeys(pid for d in batch for pid in d.get("point_ids") or [] if pid in by_id)
         attached = matrix.attach_context(db, job, [by_id[k] for k in ids])
         for point in attached:
@@ -339,8 +344,7 @@ def review(db, job, points, drafts):
 
         # One bounded rewrite. Generated text is untrusted and cannot change draft metadata.
         if rewrite:
-            if db is not None:
-                delegation.check_access(db, job)
+            check_current()
             repair_attempted += len(rewrite)
             suggestions = draft_repair.suggestions(rewrite)
             if suggestions is None:

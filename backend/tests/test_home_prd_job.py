@@ -8,7 +8,7 @@ from app.db import SessionLocal
 from app.models import Attachment, GenerationJob, User
 from app.services.auth import create_token
 from test_core import client
-from test_jobs import turn
+from test_jobs import checked_coverage, turn
 from test_object_images import bucket
 
 
@@ -68,7 +68,7 @@ def test_prd_job_waits_for_confirmation_and_reaches_real_matrix(client, bucket, 
              "point_ids": [item["id"] for item in points]}]}}
 
     monkeypatch.setattr("app.agent.loop.run_chat", propose)
-    _, cards = turn(client, job_id=jid, card_action={"type": "confirm_coverage", "items": points})
+    _, cards = turn(client, job_id=jid, card_action=checked_coverage(client, cards[0]))
     drafts = next(card["items"] for card in cards if card["type"] == "case_drafts")
     accepted = client.post("/api/drafts/accept", json={"job_id": jid, "drafts": drafts})
     assert accepted.status_code == 200, accepted.text

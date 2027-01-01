@@ -173,7 +173,7 @@ def test_bug_manual_link_scopes_and_revision(client, transport, monkeypatch):
 def test_bug_admission_and_reentry(client, transport, monkeypatch):
     """The endpoint, matrix, fake generator and admission use the same saved scope."""
     from app.agent import loop
-    from test_jobs import turn
+    from test_jobs import checked_coverage, turn
 
     def fake_generate(*args, **kwargs):
         yield {
@@ -206,7 +206,7 @@ def test_bug_admission_and_reentry(client, transport, monkeypatch):
     _, cards = turn(
         client,
         job_id=job,
-        card_action=dict(type="confirm_coverage", items=points, revision=card["revision"]),
+        card_action=checked_coverage(client, card),
     )
     drafts = next(c["items"] for c in cards if c["type"] == "case_drafts")
     payload = dict(job_id=job, drafts=drafts)
@@ -225,7 +225,7 @@ def test_bug_admission_and_reentry(client, transport, monkeypatch):
 
 
 def test_bug_reuse_updates_pinned_revision(client, transport):
-    from test_jobs import turn
+    from test_jobs import checked_coverage, turn
 
     scope = dict(REF, project="客户 / 甲")
     source = client.post("/api/bugs/source", json=dict(scope, facts=FACTS, confirmed=True)).json()
@@ -243,7 +243,7 @@ def test_bug_reuse_updates_pinned_revision(client, transport):
     turn(
         client,
         job_id=job,
-        card_action=dict(type="confirm_coverage", items=card["items"], revision=card["revision"]),
+        card_action=checked_coverage(client, card, save=True),
     )
     refreshed = client.get("/api/jobs/" + job).json()
     assert refreshed["status"] == "completed"

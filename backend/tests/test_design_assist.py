@@ -8,7 +8,7 @@ import pytest
 from test_core import client, _fake_external
 from test_enterprise import offline
 from test_home_shelf import account
-from test_jobs import turn, story_turn, story_fixture
+from test_jobs import checked_coverage, turn, story_turn, story_fixture
 from test_knowledge_acl import PROJECT, grant
 from app.ai_platform import gateway
 from app.db import SessionLocal
@@ -77,7 +77,7 @@ def test_design_inputs_are_scoped_to_this_job(client, monkeypatch, sources):
     assert [r["text"] for r in data["sources"]] == [original]
     points = cards[0]["items"]
     assert all(rule not in p["source"] for p in points)
-    _, drafts = turn(client, job_id=jid, card_action=dict(type="confirm_coverage", items=points))
+    _, drafts = turn(client, job_id=jid, card_action=checked_coverage(client, cards[0]))
     assert drafts[0]["type"] == "case_drafts"
     assert len(messages) == 2
     assert evidence == [[r["id"] for r in refs]] * 3

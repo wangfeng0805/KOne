@@ -12,6 +12,15 @@ from app.db import SessionLocal
 from app.models import DraftReceipt, Operation, User
 from app.services import jobs, qa_model, self_review
 from app.services.auth import create_token
+from app.services.zentao import ZentaoClient
+
+
+@pytest.fixture
+def two_point_queue(queue, monkeypatch):
+    monkeypatch.setattr(ZentaoClient, "get_story", lambda self, sid, eid: self._story_out(
+        dict(id=sid, title="查看场次", spec="查询场次与场地", verify="展示可用场次。查看场地"),
+        "场次管理", "", []))
+    return queue
 
 
 def card(data, kind="case_drafts"):
@@ -126,9 +135,7 @@ def test_review_retry_preserves_drafts_counts_once(client,queue,monkeypatch):
         assert not db.query(DraftReceipt).filter_by(job_id=key).count()
 
 
-def test_partial_generation_repairs_missing_once_and_reviews_all(client,queue,monkeypatch):
-    original=jobs.build_coverage
-    monkeypatch.setattr(jobs,"build_coverage",lambda *a,**kw:[original()[0],dict(original()[0],id="T02",point="查看场地")])
+def test_partial_generation_repairs_missing_once_and_reviews_all(client,two_point_queue,monkeypatch):
     calls=[]
     def one(*args,**kw):
         if kw["card_action"]["type"]=="confirm_generation":
@@ -139,7 +146,7 @@ def test_partial_generation_repairs_missing_once_and_reviews_all(client,queue,mo
     monkeypatch.setattr(loop,"run_chat",one)
     monkeypatch.setattr(qa_model,"ask",lambda task, payload:verdict(payload))
     key=assign(client)
-    queue.pop()()
+    two_point_queue.pop()()
     assert calls==[1,2]
     result=card(detail(client,key))
     assert [d["point_ids"] for d in result["items"]]==[["T01"],["T02"]]
@@ -186,8 +193,6 @@ def test_rule_change_during_review_reopens_scope(client,queue,monkeypatch):
     available = [dict(id="pin",text="展示可用场次",revision=1)]
     monkeypatch.setattr(matrix.enterprise,"retrieve",lambda *a,**kw:available)
     monkeypatch.setattr(matrix.enterprise,"resolve",lambda *a,**kw:available)
-    original=jobs.build_coverage
-    monkeypatch.setattr(jobs,"build_coverage",lambda *a,**kw:[dict(original()[0],point="展示可用场次")])
     def model(task,payload):
         if task=="resolve":
             return dict(decisions=[dict(id="T01",action="新增",source="rule:pin",quote="展示可用场次")])
@@ -225,9 +230,8 @@ def test_exact_generated_repeat_is_removed_without_combining_different_scenarios
 
 
 def test_long_assignment_runs_through_final_segment(client,queue,monkeypatch):
-    from app.services.zentao import ZentaoClient
     monkeypatch.setattr(ZentaoClient,"get_story",lambda self,sid,eid:self._story_out(
-        dict(id=sid,title="查看场次",spec="展示可用场次。"*255),"场次管理","",[]))
+        dict(id=sid,title="查看场次",spec="展示可用场次。"*255,verify="展示可用场次"),"场次管理","",[]))
     counter=[]
     def one(*args,**kw):
         if kw["card_action"]["type"]=="confirm_generation":
@@ -246,10 +250,8 @@ def test_long_assignment_runs_through_final_segment(client,queue,monkeypatch):
     assert data["status"]=="drafts"
 
 
-def test_cloud_outage_saves_partial_and_skips_missing_pass(client,queue,monkeypatch):
+def test_cloud_outage_saves_partial_and_skips_missing_pass(client,two_point_queue,monkeypatch):
     from app.ai_platform import gateway
-    original=jobs.build_coverage
-    monkeypatch.setattr(jobs,"build_coverage",lambda *a,**kw:[original()[0],dict(original()[0],id="T02",point="查看场地")])
     calls=[]
     def partial(*args,**kw):
         if kw["card_action"]["type"]=="confirm_generation":
@@ -259,7 +261,7 @@ def test_cloud_outage_saves_partial_and_skips_missing_pass(client,queue,monkeypa
             raise gateway.CloudFailure(TimeoutError("private"),3)
     monkeypatch.setattr(loop,"run_chat",partial)
     key=assign(client)
-    queue.pop()()
+    two_point_queue.pop()()
     item=detail(client,key)
     message=item["messages"][-1]["text"]
     assert calls==[1] and item["status"]=="failed"
@@ -269,10 +271,7 @@ def test_cloud_outage_saves_partial_and_skips_missing_pass(client,queue,monkeypa
 
 
 @pytest.mark.parametrize("skip", [True, False])
-def test_partial_drafts_resumable(client, queue, monkeypatch, skip):
-    original = jobs.build_coverage
-    monkeypatch.setattr(jobs, "build_coverage", lambda *a, **kw: [
-        original()[0], dict(original()[0], id="T02", point="查看场地")])
+def test_partial_drafts_resumable(client, two_point_queue, monkeypatch, skip):
     calls = []
     def generate(*args, **kw):
         if kw["card_action"]["type"] == "confirm_generation":
@@ -285,7 +284,7 @@ def test_partial_drafts_resumable(client, queue, monkeypatch, skip):
     monkeypatch.setattr(loop, "run_chat", generate)
     monkeypatch.setattr(qa_model, "ask", lambda task, payload: verdict(payload))
     key = assign(client)
-    queue.pop()()
+    two_point_queue.pop()()
     data = detail(client, key)
     assert data["retryable"]
     first = card(data)

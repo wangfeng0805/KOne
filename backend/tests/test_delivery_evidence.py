@@ -158,7 +158,21 @@ def test_acceptance_trace_is_personal_and_revision_specific(assigned, handoff, m
     with session() as db:
         job = db.get(GenerationJob, key)
         point = jobs.card_of(job, 'coverage')['items'][0]
+        # A historical candidate is not an acceptance receipt. Include it in the
+        # reviewed snapshot so the draft does not silently change the matrix.
+        point['candidates'] = [dict(id=9999, title='历史候选', revision=1, action='新增')]
         point['case_ids'] = [9999]
+        jobs.save(job)
+        db.commit()
+    path = '/api/jobs/' + key
+    detail = client.get(path, headers=auth['qa']).json()
+    scope, = [c for m in detail['messages'] for c in m['cards'] if c['type'] == 'coverage']
+    action = dict(action='ack', revision=scope['revision'], items=scope['items'], basis='已核对本轮冻结资料')
+    checked = client.post(path + '/matrix/recovery', json=action, headers=auth['qa'])
+    assert checked.is_success, checked.text
+    assert checked.json()['recovery']['verified'] == scope['total_parts']
+    with session() as db:
+        job = db.get(GenerationJob, key)
         jobs.append(job, '', [dict(type='case_drafts', items=[
             dict(draft_id='accepted1', title='原稿标题', point_ids=[point['id']],
                  steps=[dict(step='提交', expected='成功')])])])

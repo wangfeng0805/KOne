@@ -1,4 +1,7 @@
 """Native review automation uses the owner's authority, never the approver's."""
+import json
+from types import SimpleNamespace
+
 import pytest
 from fastapi import HTTPException
 from sqlalchemy.orm import sessionmaker
@@ -13,6 +16,22 @@ from test_delivery_review import materials, ref
 URL = '/api/delivery/delegate'
 CONTROL = URL + '/automation'
 TRACE = '/api/platform/traces'
+
+
+def enable_coverage_model(monkeypatch):
+    def model(client, scene, **kw):
+        payload = json.loads(kw['messages'][-1]['content'])
+        if scene == 'kasiqa.coverage':
+            data = dict(points=[dict(source_id=d['id'], quote=d['text'].splitlines()[0],
+                                     point='验证' + d['text'].splitlines()[0], clarify=False)
+                                for d in payload['sources']])
+            data['points'].append(dict(source_id=1, quote='已退款不可重退', point='验证已退款不可重退'))
+        else:
+            data = {}
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(data)))])
+
+    monkeypatch.setattr(llm, 'chat_client', lambda: object())
+    monkeypatch.setattr(gateway, 'complete', model)
 
 
 @pytest.fixture
@@ -100,26 +119,12 @@ def test_approved_once_under_owner_mode_to_self_review(prep, project, materials,
         assert model_mode.current_mode() == 'hybrid'
         assert kwargs['card_action']['_database'] is False
         assert kwargs['card_action']['_review_only'] is True
-        import json
         points = json.loads(args[2].split('测试点清单：\n')[-1].split('\n')[0])
         yield dict(type='card', card=dict(type='case_drafts', items=[
             dict(title='核实' + p['id'], steps=[dict(step='提交重复退款', expected='返回原订单')],
                  point_ids=[p['id']]) for p in points]))
 
-    import json
-    from types import SimpleNamespace
-    def model(client, scene, **kw):
-        payload = json.loads(kw['messages'][-1]['content'])
-        if scene == 'kasiqa.coverage':
-            data = dict(points=[dict(source_id=d['id'], quote=d['text'].splitlines()[0],
-                                     point='验证' + d['text'].splitlines()[0], clarify=False)
-                                for d in payload['sources']])
-            data['points'].append(dict(source_id=1, quote='已退款不可重退', point='验证已退款不可重退'))
-        else:
-            data = {}
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(data)))])
-    monkeypatch.setattr(llm, 'chat_client', lambda: object())
-    monkeypatch.setattr(gateway, 'complete', model)
+    enable_coverage_model(monkeypatch)
     monkeypatch.setattr(jobs.loop, 'run_chat', drafts)
     turns.pop()()
     with session() as db:
@@ -228,6 +233,7 @@ def test_automatic_visual_review_and_admin_metadata_only(prep, materials, projec
     def fake(stage, items, sources):
         assert not any(d['title'].startswith('Figma') for d in sources.values())
         return {}
+    enable_coverage_model(monkeypatch)
     monkeypatch.setattr(resolution, '_proposals', fake)
     turns.pop()()
     with session() as db:

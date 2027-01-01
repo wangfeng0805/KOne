@@ -247,8 +247,8 @@ const RegressionSuggestions = {
 // A row stays local until its server-owned sources and candidates have been rechecked.
 window.CoverageReview = {
   components:{ScenarioReview,RegressionSuggestions,JobProcess:window.JobProcess?.Timeline,SharedDecisions:window.SharedDecisions},
-  props: ['card', 'busy', 'label', 'historical', 'openDeferred', 'reviewMatrix','api'],
-  emits: ['decide', 'refresh', 'refine', 'scenarios', 'flows', 'risk', 'impact', 'pause', 'submit', 'open'],
+  props: ['card', 'busy', 'label', 'historical', 'delegated', 'openDeferred', 'reviewMatrix','api'],
+  emits: ['decide', 'refresh', 'recover', 'refine', 'scenarios', 'flows', 'risk', 'impact', 'pause', 'submit', 'open'],
   setup(props, {emit}) {
     const {computed, ref, watch, nextTick} = Vue;
     const assessment = computed(()=>props.card.refinement);
@@ -288,7 +288,8 @@ window.CoverageReview = {
       return [...groups.values()];
     });
     const excerpt = ref(null);
-    watch(()=>[props.card,props.card.revision,props.card.job_id],()=>{excerpt.value=null});
+    const canPreview = part=>part?.range && part.range!=='无正文' && props.card.job_id && props.api &&
+      !props.card.recovery?.stale && !props.card.required_coverage?.stale;
     async function preview(part,area) {
       if(excerpt.value?.part===part && excerpt.value.area===area){excerpt.value=null;return}
       const card=props.card;
@@ -302,7 +303,22 @@ window.CoverageReview = {
         if(Vue.toRaw(excerpt.value)===request) excerpt.value.text='无法读取本段，请重新打开任务并核对资料权限。';
       }
     }
-    const gaps = computed(()=>(props.card.parts||[]).filter(p=>['未提取测试点','资料缺失'].includes(p.status)));
+    const recovery = computed(()=>props.card.recovery);
+    const attention = computed(()=>{
+      const state=recovery.value;
+      if (!state?.reason) return [];
+      const retry=new Set(state.retryable);
+      const indices=new Set([...state.pending,...retry]);
+      return (props.card.parts||[]).flatMap((part,index)=>indices.has(index) ||
+        ['failed','missing'].includes(part.outcome) || (state.scope_pending && part.outcome==='model_verified')
+        ? [{part,index,retry:retry.has(index)}] : []);
+    });
+    const outcomeLabel = part=>({
+      rule_fallback:'规则回退',model_verified:'模型完成',human_verified:'人工核对',
+      missing:'资料缺失',failed:'分析失败',partial:'部分提取',pending:'未处理',unknown:'尚未核实'
+    })[part.outcome] || part.status;
+    const gaps = computed(()=>recovery.value ? [] :
+      (props.card.parts||[]).filter(p=>['未提取测试点','资料缺失'].includes(p.status)));
     // The server checks the saved selection against the original clauses. A local
     // addition can be located immediately but must not improve the saved count.
     const required = computed(()=>props.card.required_coverage);
@@ -425,7 +441,7 @@ window.CoverageReview = {
       await nextTick();
       root.value?.querySelector('.cr-tabs')?.scrollIntoView({block:'start'});
     }
-    const locked = computed(() => props.card._submitted || props.card.example || required.value?.stale);
+    const locked = computed(() => props.card._submitted || props.card.example || required.value?.stale || recovery.value?.stale);
     const analysis = computed(() => props.card.analysis);
     const status = computed(() => analysis.value?.status || 'idle');
     const running = computed(() => !locked.value && ['running','pausing'].includes(status.value));
@@ -435,17 +451,42 @@ window.CoverageReview = {
       get process(){return this.loading ? props.card.batch_current : props.card.batch_process},
     };
     const readonly = computed(() => props.busy || locked.value || running.value);
+    const dirty = computed(()=>unsaved.value || localChanges.value || rows.value.some(r=>r._reviewChanged));
+    const checked = computed(()=>!!(recovery.value?.verified || recovery.value?.scope_verified));
+    const ackOpen=ref(false), basis=ref('');
+    function cancelAck() {
+      ackOpen.value=false;
+      basis.value='';
+    }
+    watch(()=>[props.card,props.card.revision,props.card.job_id],()=>{
+      excerpt.value=null;
+      cancelAck();
+    });
+    function recover(index) {
+      const state=recovery.value;
+      if (!state?.reason || props.historical || readonly.value || dirty.value) return;
+      if (index!=null) {
+        if (state.retryable.includes(index)) emit('recover',props.card,{action:'retry',part_index:index});
+      } else if (ackOpen.value && state.can_ack && basis.value.trim() && basis.value.trim().length<=500) {
+        emit('recover',props.card,{action:'ack',basis:basis.value.trim()});
+      }
+    }
     const pending = computed(() => Math.max(0, (props.card.total_parts||0) - (props.card.cursor||0)));
     const canRefine = computed(()=>!props.historical && !locked.value && rows.value.length && props.card.total_parts>0 &&
       props.card.cursor===props.card.total_parts && (!analysis.value || status.value==='completed'));
     const percent = computed(() => props.card.total_parts
       ? Math.min(100, Math.floor((props.card.cursor||0)*100/props.card.total_parts)) : 0);
     const progressLabel = computed(() => {
-      if (required.value?.stale) return '资料已变化';
-      if (missing.value.length && !pending.value) return '资料已处理，必测要求待核对';
+      if (required.value?.stale || recovery.value?.stale) return '资料已变化';
+      if (running.value && status.value==='running' && analysis.value.retry_index!=null)
+        return (props.card.queued?'排队重试第 ':'正在重试第 ')+(analysis.value.retry_index+1)+' 段';
+      if (!locked.value && status.value==='failed') return '分析中断';
+      if (!running.value && recovery.value?.reason) return '资料待核对';
+      if (!running.value && missing.value.length && !pending.value) return '资料已处理，必测要求待核对';
+      if (!pending.value && !running.value && checked.value) return '资料已人工核对';
       if (locked.value) return pending.value ? '已跳过剩余资料' : '分析完成';
       if (props.card.queued && status.value==='running') return '分批分析排队中';
-      return ({running:'正在分批分析',pausing:'本批完成后暂停',paused:'已暂停',failed:'分析中断'})[status.value]
+      return ({running:'正在分批分析',pausing:'本批完成后暂停',paused:'已暂停'})[status.value]
         || (pending.value ? (props.card.cursor ? '待继续分析' : '待分析') : '分析完成');
     });
     const startLabel = computed(() => ({paused:'继续分析',failed:'重试分析'})[status.value] || '自动分批分析');
@@ -475,8 +516,11 @@ window.CoverageReview = {
     const review = computed(()=>{
       const blockers=[], skipped=[];
       if (props.busy) blockers.push({text:'任务处理中，请稍候'});
-      if (pending.value>0 && !props.card.skipped_reason?.trim())
-        blockers.push({text:pending.value+' 段资料未分析，请继续分析或填跳过理由',pending:true});
+      if (recovery.value?.reason) blockers.push({text:recovery.value.reason,recovery:true});
+      else if (checked.value && dirty.value)
+        blockers.push({text:'核对后测试点或勾选有改动，请保存并重新匹配，再核对范围'});
+      if (pending.value>0 && (props.delegated || !props.card.skipped_reason?.trim()))
+        blockers.push({text:pending.value+' 段资料未分析，请继续分析'+(props.delegated?'':'或填跳过理由'),pending:true});
       if (missing.value.length)
         blockers.push({text:missing.value[0].rule.blocked || '还有 '+missing.value.length+' 条必测要求未覆盖，请核对后保存并重新匹配',required:true});
       for (const row of rows.value) {
@@ -494,8 +538,9 @@ window.CoverageReview = {
       const index=issue.row ? rows.value.findIndex(r=>r.id===issue.row.id) : 0;
       page.value=1+Math.floor(Math.max(0,index)/pageSize);
       await nextTick();
-      const el=issue.required ? root.value?.querySelector('.cr-required')
-        : issue.pending ? root.value?.querySelector('.cr-pending input')
+      const el=issue.recovery ? root.value?.querySelector('.cr-recovery')
+        : issue.required ? root.value?.querySelector('.cr-required')
+        : issue.pending ? root.value?.querySelector(props.delegated ? '.cr-analysis-head button' : '.cr-pending input')
         : Array.from(root.value?.querySelectorAll('.cr-row')||[]).find(el=>el.dataset.point===issue.row.id);
       el?.focus({preventScroll:true});
       el?.scrollIntoView({block:'center'});
@@ -602,6 +647,7 @@ window.CoverageReview = {
     }
     return {localChanges,regressionAvailable,regressionOpen,addRegression,helpOpen,showHelp,leaveHelp,closeHelp,active,actions,fields,rows,rules,gaps,preview,excerpt,selection,matrixPage,matrixPageRows,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
       scenes,flows,view,showingScenes,preselection,narrow,undoNarrow,
+      recovery,attention,outcomeLabel,ackOpen,basis,dirty,checked,cancelAck,recover,canPreview,
       assessment,canRefine,retained,stale,unsaved,markChanged,filters,options,systems,system,filterBy,resetFilters,editingExclusion,
       pageSize,page,pageCount,pageRows,turnPage,expanded,toggleDetail,mergeOptions,markedIds,
       locked,required,missing,analysis,status,running,batchProcess,progressLabel,startLabel,percent,number,hasUsage,hasTokens,
@@ -621,10 +667,11 @@ window.CoverageReview = {
       </el-button>
     </div>
     <shared-decisions v-if="regressionAvailable && (!analysis || status==='completed')"
-      :api="api" :card="card" :busy="readonly" :dirty="unsaved || localChanges || rows.some(r=>r._reviewChanged)" @decide="body=>$emit('decide',card,body)"/>
+      :api="api" :card="card" :busy="readonly" :dirty="dirty" @decide="body=>$emit('decide',card,body)"/>
     <regression-suggestions v-if="regressionAvailable && regressionOpen && !unsaved"
       :api="api" :card="card" :busy="readonly" @pick="addRegression"/>
-    <section v-if="!card.example && (card.total_parts || analysis)" class="cr-analysis" aria-label="资料分析" :data-status="status">
+    <section v-if="!card.example && (card.total_parts || analysis)" class="cr-analysis" aria-label="资料分析" :data-status="status"
+      :class="{'cr-attention':!running && recovery?.reason}">
       <div class="cr-analysis-head">
         <div class="cr-progress" role="status">
           <strong>{{progressLabel}}</strong>
@@ -636,6 +683,14 @@ window.CoverageReview = {
         <el-button v-else-if="pending && !locked" type="primary" size="small" :disabled="busy" @click="refresh(true)">{{startLabel}}</el-button>
       </div>
       <progress v-if="card.total_parts" aria-label="分析进度" :value="card.cursor || 0" :max="card.total_parts"></progress>
+      <div v-if="recovery && !running" class="cr-usage">
+        <span>模型完成 <b>{{recovery.model}}</b> 段</span>
+        <span>规则回退 <b>{{recovery.fallback}}</b> 段</span>
+        <span>人工核对 <b>{{recovery.verified}}</b> 段</span>
+        <span>未处理 <b>{{recovery.unprocessed}}</b> 段</span>
+        <span v-if="recovery.scope_verified">已人工核对范围</span>
+        <span v-if="checked && dirty">以上为上次保存结果</span>
+      </div>
       <div v-if="hasUsage || (running && card.point_count!=null)" class="cr-usage">
         <span v-if="running && card.point_count!=null">已有 <b>{{number(card.point_count)}}</b> 个测试点</span>
         <template v-if="hasUsage">
@@ -657,6 +712,40 @@ window.CoverageReview = {
         class="cr-warning" role="alert">{{analysis.error || '分析未完成，请重试。'}}</div>
     </section>
     <template v-if="!running">
+    <section v-if="recovery?.reason" class="cr-recovery cr-warning" tabindex="-1" aria-label="资料核对">
+      <strong role="alert">资料核对 · {{recovery.reason}}</strong>
+      <div v-if="recovery.scope_pending && !recovery.stale">请对照原文和测试点核对范围。</div>
+      <div v-if="!locked && !historical && dirty">测试点或勾选有变动，请先「保存并重新匹配」。</div>
+      <div v-for="{index,part,retry} in attention" :key="index" class="cr-clause">
+        <b>第 {{index+1}} 段 · {{part.title}}</b>
+        <span v-if="part.range && part.range!=='无正文'"> · 字符 {{part.range}}</span>
+        <div class="cr-bar">
+          <span>{{outcomeLabel(part)}}<template v-if="part.reason"> · {{part.reason}}</template></span>
+          <div class="cr-tools">
+            <button v-if="canPreview(part)" type="button"
+              class="cr-link" @click="preview(part,'recovery')">{{excerpt?.part===part && excerpt.area==='recovery'?'收起原文':'查看原文'}}</button>
+            <el-button v-if="retry && !locked && !historical" size="small" plain type="primary"
+              :disabled="busy || dirty || ackOpen" @click="recover(index)">缩小批次重试</el-button>
+          </div>
+        </div>
+        <div v-if="excerpt?.part===part && excerpt.area==='recovery'" class="cr-excerpt" role="status">{{excerpt.text}}</div>
+      </div>
+      <template v-if="!locked && !historical">
+        <div v-if="recovery.retryable.length">重试只分析所选一段，会消耗模型用量。</div>
+        <div v-if="recovery.can_ack" class="cr-clause">
+          <el-button v-if="!ackOpen" size="small" type="primary" :disabled="busy || dirty" @click="ackOpen=true">核对已有结果</el-button>
+          <template v-else>
+            <div>请逐段核实所有待核对内容和范围。确认只记录本次核对，仍需单独确认生成和采纳。</div>
+            <el-input v-model="basis" type="textarea" aria-label="核对依据" :rows="2" maxlength="500" show-word-limit
+              :disabled="busy" placeholder="填写核对依据，例如已逐条核对的原文、范围和补录内容" />
+            <div class="cr-tools">
+              <el-button size="small" type="primary" :disabled="busy || dirty || !basis.trim()" @click="recover()">确认核对</el-button>
+              <el-button size="small" :disabled="busy" @click="cancelAck">取消</el-button>
+            </div>
+          </template>
+        </div>
+      </template>
+    </section>
     <section v-if="required" class="cr-required" :class="{'cr-warning':required.stale || missing.length}"
       tabindex="-1" aria-label="必测要求">
       <strong v-if="required.stale" role="alert">验收资料已变化，请重新读取资料并核对范围</strong>
@@ -668,7 +757,7 @@ window.CoverageReview = {
           <b>{{rule.text}}</b>
           <div v-if="rule.blocked">{{rule.blocked}}</div>
           <div>第 {{rule.part_index+1}} 段 · {{part?.title}}
-            <button v-if="part && card.job_id && api" type="button" class="cr-link"
+            <button v-if="canPreview(part)" type="button" class="cr-link"
               @click="preview(part,rule.id)">{{excerpt?.area===rule.id?'收起原文':'查看原文'}}</button>
             <el-button v-if="!locked && !batching && !historical && !rule.blocked" size="small" type="primary" plain :disabled="busy"
               @click="row ? locate({row}) : add(null,rule)">{{row ? (row._requiredId?'定位补录项':'定位测试点') : '补录此条'}}</el-button>
@@ -706,8 +795,8 @@ window.CoverageReview = {
     <div class="cr-bar cr-source" v-if="card.parts?.length">
       <details>
         <summary>资料范围 · 查看分段明细</summary>
-        <div v-for="(p,i) in card.parts" :key="i">{{p.title}} · {{p.range==='无正文'?'无正文':'字符 '+p.range}} · {{p.status}}
-        <button type="button" class="cr-link" v-if="p.range && p.range!=='无正文' && card.job_id && api"
+        <div v-for="(p,i) in card.parts" :key="i">第 {{i+1}} 段 · {{p.title}} · {{p.range==='无正文'?'无正文':'字符 '+p.range}} · {{outcomeLabel(p)}}<template v-if="p.reason"> · {{p.reason}}</template>
+        <button type="button" class="cr-link" v-if="canPreview(p)"
           @click="preview(p,'card.parts')">{{excerpt?.part===p && excerpt.area==='card.parts'?'收起原文':'查看原文'}}</button>
         <div class="cr-excerpt" role="status" v-if="excerpt?.part===p && excerpt.area==='card.parts'">{{excerpt.text}}</div>
       </div>
@@ -716,7 +805,7 @@ window.CoverageReview = {
     <div v-if="gaps.length" class="cr-warning">
       <b>有 {{gaps.length}} 段资料缺少依据或未提取测试点，请核对范围。</b>
       <div v-for="p in gaps">{{p.title}} · {{p.range==='无正文'?'无正文':'字符 '+p.range}} · {{p.status}}
-        <button type="button" class="cr-link" v-if="p.range && p.range!=='无正文' && card.job_id && api"
+        <button type="button" class="cr-link" v-if="canPreview(p)"
           @click="preview(p,'gaps')">{{excerpt?.part===p && excerpt.area==='gaps'?'收起原文':'查看原文'}}</button>
         <div class="cr-excerpt" role="status" v-if="excerpt?.part===p && excerpt.area==='gaps'">{{excerpt.text}}</div>
       </div>
@@ -726,8 +815,9 @@ window.CoverageReview = {
       <div class="cr-meta" v-for="r in rules" :key="r.id">{{r.id}} → {{r.points.join('、')}} · {{r.source}}</div>
     </details>
     <div v-if="pending" class="cr-warning cr-pending">还有 {{pending}} 段资料未分析。
-      <span v-if="locked">本轮跳过原因 · {{card.skipped_reason}}</span>
-      <el-input v-else v-model.trim="card.skipped_reason" @keydown.enter="$enter($event, () => !batching && !review.blockers.length && $emit('submit', card))" size="small" placeholder="如仅处理当前范围，请填写理由" :disabled="busy"/>
+      <span v-if="locked && card.skipped_reason">本轮跳过原因 · {{card.skipped_reason}}</span>
+      <span v-else-if="delegated">委派任务需要完成全部分段分析。</span>
+      <el-input v-else-if="!locked" v-model.trim="card.skipped_reason" @keydown.enter="$enter($event, () => !batching && !review.blockers.length && $emit('submit', card))" size="small" placeholder="如仅处理当前范围，请填写理由" :disabled="busy"/>
     </div>
     <section v-if="assessment || (canRefine && !batching)" class="cr-refine" aria-label="测试点评估">
       <div class="cr-bar">
@@ -936,7 +1026,7 @@ window.CoverageReview = {
       </template>
       <template v-else>
         <small v-if="review.blockers.length" class="cr-reason">{{review.blockers[0].row?rowName(review.blockers[0].row)+' · ':''}}{{review.blockers[0].text}}
-          <button type="button" class="cr-link" v-if="review.blockers[0].pending || review.blockers[0].row || review.blockers[0].required" @click="locate(review.blockers[0])">定位 →</button>
+          <button type="button" class="cr-link" v-if="review.blockers[0].pending || review.blockers[0].row || review.blockers[0].required || review.blockers[0].recovery" @click="locate(review.blockers[0])">定位 →</button>
         </small>
         <small v-else-if="assessment">当前范围 {{retained}} 项，已勾选 {{selection.length}} 项。提交包括筛选外的已勾选项。</small>
         <small v-else>已勾选 {{selection.length}} / {{rows.length}} 个测试点，只提交已勾选项。忽略项归入「已排除」，提交前可恢复。</small>
@@ -957,7 +1047,7 @@ window.CoverageReview = {
               <template v-for="(group,i) in [review.blockers,review.skipped]" :key="i">
                 <div v-if="i && group.length" class="cr-other">另有 {{group.length}} 项未勾选{{required?'，请核对必测要求':'，不影响其他测试点提交'}}</div>
                 <template v-for="issue in group" :key="issue.row?.id || issue.text">
-                  <button type="button" v-if="issue.row || issue.pending || issue.required" @click="locate(issue)">
+                  <button type="button" v-if="issue.row || issue.pending || issue.required || issue.recovery" @click="locate(issue)">
                     <template v-if="issue.row"><b>{{rowName(issue.row)}}</b> {{issue.row.point?.slice(0,36)}}<br></template>
                     {{issue.text}} <span>定位 →</span>
                   </button>

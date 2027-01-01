@@ -591,7 +591,7 @@ def import_excel(library_id: int = Form(1), file: UploadFile = File(...),
 @router.post("/drafts/accept")
 def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User = Depends(require_qa)):
     from ..models import DraftReceipt
-    from ..services import jobs
+    from ..services import jobs, matrix
 
     if not body.job_id:
         raise HTTPException(422, jobs.STORY_REQUIRED)
@@ -603,6 +603,7 @@ def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User =
         raise HTTPException(409, "请先核对小卡自检发现的问题，再审核入库")
     if job and job.state["library_id"] != body.library_id:
         raise HTTPException(409, "用例库与任务不匹配")
+    matrix.ensure_current(db, job, jobs.card_of(job, "coverage"))
     name = user.display_name or user.username
     lib_id = _default_lib_id(db, body.library_id)
     ids = []
@@ -654,7 +655,7 @@ def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User =
         if not data["title"]:
             continue
         if job:
-            from ..services import bugs, matrix
+            from ..services import bugs
             matrix.validate_acceptance(db, job, original, data)
             bugs.prepare_draft(db, job, data)
         if job:

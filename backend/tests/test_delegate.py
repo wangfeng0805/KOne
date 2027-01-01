@@ -10,7 +10,7 @@ from app.agent import loop
 from app.config import settings
 from app.db import SessionLocal
 from app.models import User, DraftReceipt
-from app.services import jobs
+from app.services import coverage, jobs, required_coverage
 from app.services.auth import create_token
 from app.ai_platform.records import Profile
 from app.services.zentao import ZentaoClient, ZentaoError
@@ -26,12 +26,21 @@ def queue(monkeypatch):
     monkeypatch.setattr(settings, 'ZENTAO_PASSWORD', 'fixture')
     monkeypatch.setattr(ZentaoClient, 'login', lambda self: None)
     monkeypatch.setattr(ZentaoClient, 'get_story', lambda self, sid, eid: self._story_out(
-        dict(id=sid, title='查看场次', spec='展示可用场次'), '场次管理', '', []))
+        dict(id=sid, title='查看场次', spec='展示可用场次', verify='展示可用场次'), '场次管理', '', []))
     monkeypatch.setattr(chat.workers, 'submit', lambda fn, *args: pending.append(lambda: fn(*args)))
-    def extract(*a, **kw):
-        docs = (kw.get('documents') or {1: ('禅道需求 #4482 查看场次', '')}).values()
-        return [dict(id='T01', point='核对场次', source=title, dimension='功能',action='新增',selected=True)
-                for title, body in docs]
+    def extract(db, user, library_id, ids, confirmed, message, **kw):
+        docs = kw.get('documents') or coverage.collect_sources(db, user, ids, confirmed, message)
+        rows = []
+        for sid, (title, body) in docs.items():
+            if not body:
+                continue
+            quotes = [text for text in ('展示可用场次', '查看场地') if text in body]
+            for quote in quotes or [body.splitlines()[0]]:
+                start = required_coverage.quote_start(body, quote)
+                point = '核对已选答案' + body.rsplit('：', 1)[-1] if title.startswith('确认卡') else quote
+                rows.append(dict(point=point, source=title, dimension='功能', action='新增', selected=True,
+                                 _citation=[sid, start, start + len(quote)]))
+        return rows
     monkeypatch.setattr(jobs, 'build_coverage', extract)
     def fake(*args, **kwargs):
         if kwargs['card_action']['type']=='confirm_generation':
@@ -144,7 +153,7 @@ def test_approval_then_continue(client,queue,monkeypatch):
 @pytest.mark.parametrize('change',[dict(unclear=True),dict(action='复用',selected=False),dict(action='待确认')])
 def test_ambiguous_points_do_not_auto_confirm(client,queue,monkeypatch,change):
     original=jobs.build_coverage
-    monkeypatch.setattr(jobs,'build_coverage',lambda *a,**kw:[dict(original()[0],**change)])
+    monkeypatch.setattr(jobs,'build_coverage',lambda *a,**kw:[dict(original(*a, **kw)[0],**change)])
     key=assign(client)
     queue.pop()()
     assert detail(client,key)['status']=='coverage'
@@ -185,7 +194,7 @@ def test_unrelated_task_is_not_used(client, queue, monkeypatch, result):
 
 def test_delegated_story_reads_the_rest_of_the_source(client, queue, monkeypatch):
     monkeypatch.setattr(ZentaoClient, 'get_story', lambda self, sid, eid: self._story_out(
-        dict(id=sid, title='查看场次', spec='展示可用场次。' * 30), '场次', '', []))
+        dict(id=sid, title='查看场次', spec='展示可用场次。' * 30, verify='展示可用场次'), '场次', '', []))
     key = assign(client)
     queue.pop()()
     data = detail(client, key)

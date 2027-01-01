@@ -22,12 +22,12 @@ const root = path.resolve(__dirname, '../../frontend');
         cursor:1,total_parts:4,parts:[{title:'示例片段',status:'待分析'}]};
       window.view = Vue.createApp({
         components:{CoverageReview},
-        data:()=>({card,busy:false}),
+        data:()=>({card,busy:false,delegated:false}),
         methods:{
           refresh(target, more){ actions.push([target === this.card,more]); },
           pause(target){ actions.push([target === this.card,'pause']); }
         },
-        template:'<coverage-review :card="card" :busy="busy" :label="r=>r.action" @refresh="refresh" @pause="pause" />'
+        template:'<coverage-review :card="card" :busy="busy" :delegated="delegated" :label="r=>r.action" @refresh="refresh" @pause="pause" />'
       }).use(ElementPlus).mount('#app');
     });
     const button = name=>page.getByRole('button',{name,exact:true});
@@ -80,6 +80,13 @@ const root = path.resolve(__dirname, '../../frontend');
     assert.equal(await progress.evaluate(el=>el.position),0.75);
     assert.match(await panel.innerText(),/模拟服务重启/);
     assert.ok(await page.locator('.cr-pending input').isEnabled());
+    await page.evaluate(()=>{ view.delegated=true; view.card.skipped_reason='仅处理已分析段'; });
+    await update({required_coverage:null});
+    assert.equal(await page.locator('.cr-pending input').count(),0);
+    assert.ok(await page.locator('.cr-submit button').isDisabled());
+    await page.locator('.cr-reason button').click();
+    assert.ok(await button('继续分析').evaluate(el=>el===document.activeElement));
+    await page.evaluate(()=>{ view.delegated=false; view.card.skipped_reason=''; });
     await page.evaluate(()=>{ view.busy=true; });
     assert.ok(await button('继续分析').isDisabled());
     await page.evaluate(()=>{ view.busy=false; });
@@ -109,6 +116,39 @@ const root = path.resolve(__dirname, '../../frontend');
     assert.ok(await page.locator('.cr-submit button').isDisabled());
     await update({required_coverage:null});
     assert.ok(await page.locator('.cr-submit button').isEnabled());
+    // A filled cursor alone is not model completion. Pending recoveries are read-only on history.
+    const recovery={model:1,fallback:1,verified:0,unprocessed:2,pending:[1],retryable:[1,3],
+      reason:'部分资料还需核对',can_ack:false,scope_pending:false};
+    const attention=page.getByRole('region',{name:'资料核对'});
+    await update({recovery,parts:[
+      {title:'正确',outcome:'model_verified'},
+      {title:'原文规则',outcome:'rule_fallback',reason:'模型返回空候选'},
+      {title:'缺失',outcome:'missing',reason:'原文不可读'},
+      {title:'超时',outcome:'failed',reason:'模型调用失败'}
+    ]});
+    assert.match(await attention.innerText(),/模型返回空候选/);
+    assert.match(await attention.innerText(),/原文不可读/);
+    assert.match(await attention.innerText(),/模型调用失败/);
+    assert.doesNotMatch(await attention.innerText(),/正确/);
+    assert.equal(await button('缩小批次重试').count(),2);
+    assert.equal(await button('核对已有结果').count(),0);
+    assert.ok(await page.locator('.cr-submit button').isDisabled());
+    assert.ok(await attention.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await update({recovery:{...recovery,scope_pending:true}});
+    assert.match(await attention.innerText(),/核对范围/);
+    assert.match(await attention.innerText(),/正确/);
+    await update({recovery:{...recovery,stale:true,reason:'原资料已更改，请重新读取'}});
+    assert.match(await attention.innerText(),/重新读取/);
+    assert.equal(await attention.getByRole('button').count(),0);
+    assert.equal(await page.locator('.cr-submit button:enabled').count(),0);
+    await update({recovery,analysis:{...stats,status:'running',retry_index:1}});
+    assert.match(await panel.innerText(),/正在重试第 2 段/);
+    assert.doesNotMatch(await panel.innerText(),/模型完成|资料待核对/);
+    assert.equal(await attention.count(),0);
+    await update({analysis:{...stats,status:'completed'}});
+    await update({recovery:{...recovery,can_ack:true},_submitted:true});
+    assert.equal(await attention.getByRole('button').count(),0);
+    await update({recovery:null});
     await update({_submitted:true,cursor:3,analysis:{...stats,status:'paused'}});
     assert.equal(await panel.getByRole('button').count(),1);
     assert.equal(await timeline.getByRole('button').getAttribute('aria-expanded'),'false');

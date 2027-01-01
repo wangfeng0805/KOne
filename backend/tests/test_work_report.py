@@ -133,7 +133,7 @@ def test_product_scope(client, monkeypatch):
 
 
 def test_generation_report(client,monkeypatch):
-    from test_jobs import story_turn,turn
+    from test_jobs import checked_coverage, story_turn,turn
     from app.agent import loop
     from app.services import jobs
     before=client.get(URL).json()['kasiqa']
@@ -145,7 +145,7 @@ def test_generation_report(client,monkeypatch):
         yield dict(type='card',card=dict(type='case_drafts',items=[
             dict(title='检查场次',steps=[dict(step='查询',expected='显示场次')],point_ids=['T01'])]))
     monkeypatch.setattr(loop,'run_chat',generate)
-    turn(client,job_id=jid,card_action={'type':'confirm_coverage','items':cards[0]['items']})
+    turn(client,job_id=jid,card_action=checked_coverage(client, cards[0]))
     qa=client.get(URL).json()['kasiqa']
     for key in ['generated','analyses','reviews']:
         assert qa[key]==before[key]+1

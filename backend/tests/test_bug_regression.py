@@ -6,7 +6,7 @@ from openpyxl import load_workbook
 
 from test_core import client
 from test_bugs import FACTS, REF, URL, transport
-from test_jobs import turn
+from test_jobs import checked_coverage, turn
 from app.agent import loop
 from app.db import SessionLocal
 from app.models import Attachment
@@ -53,9 +53,7 @@ def test_bug_evidence_stays_out_of_rules_and_export_tracks_project(client, trans
     assert FACTS["expected"] in points[0]["point"]
     assert all(FACTS["actual"] not in p["point"] for p in points)
     assert received == [[reviewed_id]]
-    _, cards = turn(client, job_id=job, card_action={
-        "type": "confirm_coverage", "items": points, "revision": matrix["revision"],
-    })
+    _, cards = turn(client, job_id=job, card_action=checked_coverage(client, matrix))
     assert received[-1] == [reviewed_id]
     refs = next(c["items"] for c in cards if c["type"] == "references")
     assert {item["attachment_id"] for item in refs} == {reviewed_id, log_id}

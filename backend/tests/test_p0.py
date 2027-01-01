@@ -1,7 +1,7 @@
 """End-to-end safety and matching checks for the P0 assistant."""
 
 from test_core import client, _xlsx
-from test_jobs import turn, story_turn
+from test_jobs import checked_coverage, turn, story_turn
 
 
 def test_match_and_recheck(client, monkeypatch):
@@ -88,11 +88,7 @@ def test_matrix_revise_accept_trace(client, monkeypatch):
     _, cards = turn(
         client,
         job_id=jid,
-        card_action={
-            "type": "confirm_coverage",
-            "items": updated["items"],
-            "revision": updated["revision"],
-        },
+        card_action=checked_coverage(client, updated),
     )
     d = cards[0]["items"][0]
     r = client.post("/api/drafts/accept", json={"job_id": jid, "drafts": [d]})
@@ -153,7 +149,9 @@ def test_citation_scope_revocation_and_prompt(client, monkeypatch):
 
     monkeypatch.setattr(loop, "run_chat", fake)
     items[0]["sources"][0]["text"] = "篡改规则"
-    assert submit(jid, items).is_success
+    action = checked_coverage(client, dict(job_id=jid, items=items, revision=1), save=True)
+    action["items"][0]["sources"][0]["text"] = "篡改规则"
+    assert client.post("/api/chat/stream", json=dict(job_id=jid, card_action=action)).is_success
     assert "篡改规则" not in received[0] and "872" in received[0]
     d = next(
         c
@@ -224,9 +222,7 @@ def test_ignore_survives_rematch_and_only_selected_points_generate(client, monke
         ]}}
 
     monkeypatch.setattr(loop, "run_chat", fake_chat)
-    _, drafts = turn(client, job_id=jid, card_action={
-        "type": "confirm_coverage", "items": current["items"], "revision": current["revision"]
-    })
+    _, drafts = turn(client, job_id=jid, card_action=checked_coverage(client, current))
     assert drafts[0]["items"][0]["point_ids"] == ["T01"]
     assert len(prompts) == 1 and '"T01"' in prompts[0]
     saved = client.get(f"/api/jobs/{jid}").json()

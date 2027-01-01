@@ -1,6 +1,6 @@
 """Case / draft / import round-trips must retain the exact file on its step."""
 from test_core import client, _xlsx
-from test_jobs import story_turn, turn
+from test_jobs import checked_coverage, story_turn, turn
 
 
 def upload(client, filename="条件说明.txt"):
@@ -107,7 +107,7 @@ def test_draft_step_refers_to_its_clone(client, monkeypatch):
     for point in points:
         point["selected"] = point["id"] == "T01"
     monkeypatch.setattr(loop, "run_chat", fake_chat)
-    _, cards = turn(client, job_id=jid, card_action={"type": "confirm_coverage", "items": points})
+    _, cards = turn(client, job_id=jid, card_action=checked_coverage(client, cards[0], save=True))
     drafts = next(c for c in cards if c["type"] == "case_drafts")["items"]
     aid = upload(client, "step-ref.txt")
     drafts[0]["steps"][0]["attachment_ids"] = [aid]

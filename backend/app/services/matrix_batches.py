@@ -12,7 +12,7 @@ from ..ai_platform import tracing
 from ..db import SessionLocal, engine
 from ..domain.enums import JobStatus
 from ..models import GenerationJob
-from . import delegation, job_process, jobs, matrix
+from . import delegation, job_process, jobs, matrix, matrix_recovery as recovery
 from .audit import record
 
 log = logging.getLogger(__name__)
@@ -39,11 +39,11 @@ def edit(job_id):
             _editing.remove(job_id)
 
 
-def lock_job(db, owner, job_id):
+def lock_job(db, owner, job_id, *, authorize=True):
     # SQLite ignores FOR UPDATE. Keep the write transaction out of model inference.
     if db.get_bind().dialect.name == "sqlite":
         db.execute(text("BEGIN IMMEDIATE"))
-    return jobs.load(db, owner, job_id, lock=True)
+    return jobs.load(db, owner, job_id, lock=True, authorize=authorize)
 
 
 _locked = lock_job
@@ -63,6 +63,7 @@ def _checkpoint(job, card, status, error=""):
             cursor=card["cursor"], total_parts=card["total_parts"], revision=card["revision"],
             point_count=len(card["items"]), analysis=card["analysis"])
     else:
+        card["analysis"].pop("retry_index", None)
         job.status = JobStatus.COVERAGE
         job.state.pop("matrix_run", None)
     jobs.save(job)
@@ -84,11 +85,51 @@ def start(db, owner, job_id, items, revision):
     card = jobs.card_of(job, "coverage")
     if not card or job.status != JobStatus.COVERAGE or card.get("_submitted"):
         raise HTTPException(409, "任务正在处理或已提交，请重新打开任务")
+    delegation.check_access(db, job)
+    jobs.verify_files(db, owner, job.state["attachment_ids"])
     if card.get("cursor", 0) >= card.get("total_parts", 0):
         raise HTTPException(409, "资料已全部分析")
+    matrix.pin_sources(db, job, card)
     # Save the current choices once. Batches only append to this reviewed snapshot.
     card["items"] = matrix.review(db, job, card, items, revision, refresh=True, changed_only=True)
+    return _enqueue(db, job, card, revision)
+
+
+def resolve(db, owner, job_id, body):
+    job = lock_job(db, owner, job_id)
+    card = jobs.card_of(job, "coverage")
+    if not card or job.status != JobStatus.COVERAGE or card.get("_submitted"):
+        raise HTTPException(409, "当前任务正在处理或已提交，请重新打开")
+    delegation.check_access(db, job)
+    jobs.verify_files(db, owner, job.state["attachment_ids"])
+    matrix.check_source(db, job, card)
+    if body.revision != card.get("revision", 1):
+        raise HTTPException(409, "矩阵已更新，请重新打开任务")
+    checked = matrix.review(db, job, card, body.items, body.revision, decisions_only=True)
+    if recovery.decisions(checked) != recovery.decisions(card["items"]):
+        raise HTTPException(409, "测试点已修改，请先保存并重新匹配")
+    matrix.pin_sources(db, job, card)
+    if body.action == "retry":
+        if body.part_index not in recovery.status(card)["retryable"]:
+            raise HTTPException(409, "该段无需重试或已变化，请重新打开任务")
+        return _enqueue(db, job, card, body.revision, body.part_index)
+    recovery.acknowledge(card, owner, body.basis)
+    card["revision"] = body.revision + 1
+    if job.state.get("delegation"):
+        job.state["delegation"]["reason"] = matrix.blocking_reason(db, job, card) or "已核对已有结果，请确认测试点后继续。"
+    jobs.save(job)
+    record(db, owner, "核对已有结果", job_id, f"矩阵修订 {body.revision}")
+    db.commit()
+    return matrix.display(db, job, card)
+
+
+def _enqueue(db, job, card, revision, retry_index=None):
+    owner, job_id = job.owner, job.id
     card["analysis"] = matrix.analysis_of(db, job, card)
+    if retry_index is None:
+        card["analysis"].pop("retry_index", None)
+    else:
+        card["analysis"]["retry_index"] = retry_index
     card["analysis"]["run_id"] = uuid4().hex
     card["revision"] = revision + 1
     _checkpoint(job, card, "running")
@@ -151,11 +192,13 @@ def _current(job, run_id):
 
 def fail(owner, job_id, run_id, records=(), exc=None):
     with SessionLocal() as db:
-        job = lock_job(db, owner, job_id)
+        # A revoked project still needs its running marker cleared. Never read or return evidence here.
+        job = lock_job(db, owner, job_id, authorize=False)
         if not _current(job, run_id):
             return
         card = jobs.card_of(job, "coverage")
         matrix.count_usage(card["analysis"], records)
+        matrix.failed_attempt(card, exc)
         message = "本批分析失败，已保留此前进度。请检查模型和资料权限后重试。"
         job_process.checkpoint(card, "本批分析未完成", message, "error")
         _checkpoint(job, card, "failed", message)
@@ -180,12 +223,13 @@ def _advance(owner, job_id, run_id):
                 return False
             card = jobs.card_of(job, "coverage")
             revision, cursor = card["revision"], card["cursor"]
+            retry = card["analysis"].get("retry_index") is not None
             if card["analysis"]["status"] == "running":
                 delegation.check_access(db, job)
                 jobs.verify_files(db, owner, job.state["attachment_ids"])
                 with job_process.operation("自动分批提取测试点"):
                     matrix.extend(db, job, card, jobs.build_coverage, automatic=True)
-                if card["cursor"] <= cursor:
+                if card["cursor"] <= cursor and not retry:
                     raise ValueError("Coverage cursor did not advance")
             # This session never writes the job. Its snapshot may predate a pause.
         with SessionLocal() as db:
@@ -195,14 +239,19 @@ def _advance(owner, job_id, run_id):
             saved = jobs.card_of(job, "coverage")
             if saved["revision"] != revision or saved["cursor"] != cursor:
                 return False
+            delegation.check_access(db, job)
+            matrix.check_source(db, job, saved)
             paused = saved["analysis"]["status"] == "pausing"
             if card["cursor"] > cursor:
                 job_process.checkpoint(card, "本批提取完成",
                                        f"资料已处理 {card['cursor']} / {card['total_parts']} 段。")
             saved.update(card, revision=revision + 1)
             done = saved["cursor"] >= saved["total_parts"]
-            status = "completed" if done else "paused" if paused else "running"
+            status = "completed" if done else "paused" if paused or retry else "running"
             _checkpoint(job, saved, status)
+            if status != "running" and job.state.get("delegation"):
+                if reason := matrix.blocking_reason(db, job, saved):
+                    job.state["delegation"]["reason"] = reason
             tracing.snapshot(db, job, "分批分析进度", {"analysis":saved["analysis"],
                              "points":saved["items"]}, summary=f"已处理 {saved['cursor']}/{saved['total_parts']} 段")
             if status == "running":

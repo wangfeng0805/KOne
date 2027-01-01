@@ -15,7 +15,7 @@ from ..models import Attachment, GenerationJob, RatingImage, User
 from . import advice, bugs, cases, decision_scope, design_assist, job_process, matrix, scope
 from . import delegation as delegated_work
 from . import review_files, zentao
-from .coverage import build_coverage, coverage_prompt
+from .coverage import build_coverage, coverage_prompt, ExtractionFailed
 
 RUNNING = RUNNING_JOB_STATUSES
 RETRYABLE = (JobStatus.FAILED, JobStatus.INTERRUPTED)
@@ -226,6 +226,11 @@ def prepare(db, owner, body, *, automatic=False):
     resumed = retry and job.status == JobStatus.INTERRUPTED
     if retry:
         kind = state.get("stage")
+        if kind in ("confirm_generation", "confirm_coverage"):
+            verify_files(db, owner, state["attachment_ids"])
+            matrix.check_source(db, job, state.get("coverage_progress") or {})
+        if kind == "confirm_coverage":
+            matrix.ensure_current(db, job, card_of(job, "coverage"))
         if kind not in expected:
             raise HTTPException(409, "请从原任务重新读取需求")
     elif kind == "analyze":
@@ -296,12 +301,14 @@ def prepare(db, owner, body, *, automatic=False):
         for key in ("hierarchy", "meta"):
             decision[key] = action.get(key) or decision[key]
     else:
+        verify_files(db, owner, state["attachment_ids"])
         card = card_of(job,"coverage")
         points = matrix.review(db, job, card, action.get("items", []), action.get("revision"))
         if card.get("cursor",0) < card.get("total_parts",0):
             card["skipped_reason"] = matrix.validate_text(action,"skipped_reason")
             if not card["skipped_reason"]:
                 raise HTTPException(422,"请先分析剩余资料，或明确说明跳过原因")
+        matrix.ensure_current(db, job, dict(card, items=points))
         if state.get("bug_id"):
             actor = db.query(User).filter_by(username=owner).one()
             for point in points:
@@ -486,7 +493,9 @@ def _review(db, job, emit, points, drafts):
 def generate(db, job, emit, *, retry_missing=True):
     state = job.state
     attachments = admission_ids(job)
-    points = card_of(job, "coverage")["items"]
+    coverage_card = card_of(job, "coverage")
+    matrix.ensure_current(db, job, coverage_card)
+    points = coverage_card["items"]
     requested = [p for p in points if p["selected"] and p["action"] in ("新增", "补充")]
     ignored = decision_scope.terms(state["confirmed"])
     drafts = state.setdefault("generated", [])
@@ -497,6 +506,7 @@ def generate(db, job, emit, *, retry_missing=True):
         interrupts.checkpoint()
         if state.get("delegation"):
             delegated_work.check_access(db, job)
+        matrix.check_source(db, job, coverage_card)
         batch = pending[start:start+6]
         emit({"type": "step", "label": f"生成测试点 {start+1}–{start+len(batch)} / {len(pending)}"})
         job_process.mark("分批处理测试点", f"第 {start+1}–{start+len(batch)} 项，共 {len(pending)} 项。")
@@ -564,6 +574,7 @@ def generate(db, job, emit, *, retry_missing=True):
     if drafts:
         card = {"type": "case_drafts", "items": drafts, "attachment_ids": attachments}
         if state.get("delegation"):
+            matrix.ensure_current(db, job, coverage_card)
             pending_review = [d for d in drafts if not d.get("accepted_case_id") and not d.get("discarded")]
             card["self_review"] = _review(db, job, emit, requested, pending_review)
             # Self-review deduplicates in place. Never rework a human decision.
@@ -575,6 +586,7 @@ def generate(db, job, emit, *, retry_missing=True):
         # Revalidate even the reuse-only points after the final model call.
         matrix.attach_context(db, job, [p for p in points if p["selected"] and
                                         (p.get("references") or p.get("evidence_ids"))])
+    matrix.ensure_current(db, job, coverage_card)
     refs = loop.references_card(db, attachments)
     if refs:
         cards.append(refs)
@@ -626,7 +638,14 @@ def _step(db, job, emit):
                     break
                 delegated_work.check_access(db, job)
                 emit({"type": "step", "label": f"继续分析资料（已处理 {cursor}/{card['total_parts']} 段）"})
-                matrix.extend(db, job, card, build_coverage, automatic=True)
+                before = len(gateway.pending_runs())
+                try:
+                    matrix.extend(db, job, card, build_coverage, automatic=True)
+                except ExtractionFailed as exc:
+                    matrix.failed_attempt(card, exc)
+                    matrix.count_usage(card["analysis"], gateway.pending_runs()[before:])
+                    card["analysis"].update(status="failed", error=matrix.recovery.REASONS["failed"])
+                    break
                 if card["cursor"] <= cursor:
                     break
             state.pop("coverage_progress", None)
@@ -686,7 +705,7 @@ def execute(db, job, emit):
             job.state.pop("generated", None)
             job.status = "coverage"
             text = str(exc.detail)
-            if "重新匹配" not in text:
+            if "重新匹配" not in text and text != matrix.recovery.STALE:
                 text += "。请重新匹配后核对测试范围。"
             job.state["delegation"]["reason"] = text
             append(job, text, process=job_process.finish(

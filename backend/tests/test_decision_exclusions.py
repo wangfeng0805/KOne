@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from test_core import client
-from test_jobs import turn, story_turn
+from test_jobs import checked_coverage, turn, story_turn
 
 KEEP = "邮件发送"
 SKIP = "环境切换"
@@ -71,7 +71,7 @@ def test_exclusions_filter_confirmation_coverage_and_drafts(client, decision, mo
             for title in ("正常邮件发送", "验证环境切换", "短信回归")]))
 
     monkeypatch.setattr(loop, "run_chat", drafts)
-    _, cards = turn(client, job_id=decision, card_action=dict(type="confirm_coverage", items=items))
+    _, cards = turn(client, job_id=decision, card_action=checked_coverage(client, cards[0]))
     assert "默认包含" not in captured[0] and "本次忽略" in captured[0]
     assert QUESTION in captured[0] and SKIP in captured[0]
     assert [d["title"] for d in cards[0]["items"]] == ["正常邮件发送"]

@@ -17,7 +17,7 @@ from ..domain.text_rules import (
     find_rule_conflicts,
     split_lines,
 )
-from . import job_process, required_coverage
+from . import job_process, matrix_recovery as recovery, required_coverage
 from ..models import GenerationJob, Library, Profile, TestCase, User
 from . import advice, business_rules, coverage, decision_scope, design_assist, enterprise, regression_suggestions
 from .auth import require_qa
@@ -178,6 +178,8 @@ def display(db, job, card):
     view = deepcopy(card)
     if "analysis" not in view and view.get("total_parts"):
         view["analysis"] = analysis_of(db, job, card)
+    if "parts" in view:
+        recovery.present(view, stale_source(db, job, card))
     visible = suggested_sources(db, job, view["items"])
     for p in view["items"]:
         p.pop("_before_refine", None)
@@ -216,7 +218,44 @@ def display(db, job, card):
             view["required_coverage"] = required_coverage.summary(rules, view["items"], view["cursor"])
     for row in view["items"]:
         row.pop("_citation", None)
+        row.pop("_initial_choice", None)
     return view
+
+
+def stale_source(db, job, card, windows=None):
+    if ref := job.state.get("delivery_review"):
+        from .delivery_review import is_current_round
+        if not is_current_round(db, **ref):
+            return True
+    if not card.get("_source_version"):
+        return False
+    if windows is None:
+        windows = _windows(job, db)
+    return recovery.source_version(job, windows) != card["_source_version"]
+
+
+def check_source(db, job, card, windows=None):
+    if stale_source(db, job, card, windows):
+        raise HTTPException(409, recovery.STALE)
+
+
+def blocking_reason(db, job, card):
+    if not card:
+        return ""
+    if stale_source(db, job, card):
+        return recovery.STALE
+    if reason := required_reason(db, job, card):
+        return reason
+    if job.state.get("delegation") and card.get("cursor", 0) < card.get("total_parts", 0):
+        return "资料分段尚未分析完，请核对剩余资料。"
+    if not card.get("parts") and any(p.get("rule_fallback") for p in card.get("items", [])):
+        return "部分测试点仅由本地规则提取，请重新分析。"
+    return recovery.status(card)["reason"]
+
+
+def ensure_current(db, job, card):
+    if reason := blocking_reason(db, job, card):
+        raise HTTPException(409, reason)
 
 
 def required_rules(db, job, card):
@@ -258,13 +297,26 @@ def _rule_key(row):
     return source if " · " in source and not source.startswith("风险提示") else (source, row["point"])
 
 
-def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=False):
-    stats = analysis_of(db, job, card)
-    offset = len(gateway.pending_runs())
-    windows = _windows(job, db)
-    n = card.get("cursor", 0)
-    if automatic and (len(windows) != card["total_parts"] or n >= len(windows)):
-        raise HTTPException(409, "资料范围已变化，请重新核对")
+def pin_sources(db, job, card, windows=None):
+    """Pin before queueing, so a failed first continuation is auditable even for older jobs."""
+    if windows is None:
+        windows = _windows(job, db)
+    check_source(db, job, card, windows)
+    if "_source_version" in card:
+        return
+    if "parts" in card and (len(windows) != len(card["parts"]) or any(
+            p.get("title") != w[1] or p.get("range") != (f"{w[2]+1}–{w[3]}" if w[3] else "无正文")
+            for p, w in zip(card["parts"], windows))):
+        raise HTTPException(409, recovery.STALE)
+    if required_rules(db, job, card) is None:
+        raise HTTPException(409, required_coverage.STALE)
+    card["_source_version"] = recovery.source_version(job, windows)
+    required_coverage.pin(card, windows, job.state["confirmed"])
+    card["_needs_scope"] = bool(job.state.get("delegation") and not card.get("_required_version"))
+
+
+def _extract(db, job, builder, windows, first, automatic, retry):
+    n = first
     state = job.state
     args = (
         db,
@@ -282,52 +334,125 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
         options["database"] = False
     if automatic:
         options["stop_on_error"] = True
-    first = n
-    if first == 0:
-        required_coverage.pin(card, windows, state["confirmed"])
-    if len(windows) <= 1:
+    if len(windows) <= 1 and not retry:
         job_process.mark("资料分段", f"共 {len(windows)} 段，按已确认范围提取。")
-        rows = builder(*args, **options)
-        n = len(windows)
-    else:
-        parts = {}
-        while n < len(windows):
-            sid, title, start, stop, body = windows[n]
-            lengths = [len(v[1]) for v in parts.values()] + [len(body)]
-            if sid in parts or max(lengths) * len(lengths) > SOURCE_BUDGET:
-                break
-            if (
-                parts
-                and sum(len(list(split_lines(t))) for _, t in [*parts.values(), (title, body)]) > 24
-            ):
-                break
-            parts[sid] = (f"{title} · 字符 {start + 1}–{stop}", body)
-            n += 1
-        job_process.mark("资料分段", f"本批处理第 {first+1}–{n} 段，共 {len(windows)} 段。")
+        return builder(*args, **options), len(windows)
+    parts = {}
+    while n < len(windows):
+        sid, title, start, stop, body = windows[n]
+        lengths = [len(v[1]) for v in parts.values()] + [len(body)]
+        if sid in parts or max(lengths) * len(lengths) > SOURCE_BUDGET:
+            break
+        if (
+            parts
+            and sum(len(list(split_lines(t))) for _, t in [*parts.values(), (title, body)]) > 24
+        ):
+            break
+        label = f"{title} · 字符 {start + 1}–{stop}" if len(windows) > 1 else title
+        parts[sid] = (label, body)
+        n += 1
+        if retry:
+            break
+    job_process.mark("资料分段", f"本批处理第 {first+1}–{n} 段，共 {len(windows)} 段。")
+    try:
         rows = builder(*args, documents=parts, **options)
-        if state.get("delivery_review"):
-            from .delivery_analysis import review_visuals
-            review_visuals(rows, parts)
-    card.update(
-        cursor=n,
-        total_parts=len(windows),
-        parts=[
-            {
-                "title": t,
-                "range": f"{a + 1}–{b}" if b else "无正文",
-                "status": "资料缺失" if not b else "已分析" if i < n else "待分析",
-            }
-            for i, (_, t, a, b, _) in enumerate(windows)
-        ],
-    )
+    except coverage.ExtractionFailed as exc:
+        exc.indices = range(first, n)
+        raise
+    if state.get("delivery_review"):
+        from .delivery_analysis import review_visuals
+        review_visuals(rows, parts)
+    return rows, n
+
+
+def failed_attempt(card, exc):
+    for i in getattr(exc, "indices", []):
+        retry = card["analysis"].get("retry_index") is not None
+        part = card["parts"][i]
+        previous = recovery.outcome_of(part, i, card["cursor"])
+        recovery.record_attempt(card, i, "failed", "failed", retry=retry)
+        if retry and i < card["cursor"]:
+            part.update(outcome=previous, reason="重试时模型调用异常，已保留此前结果，请核对或重试")
+
+
+def _replace_local(card, index, rows):
+    """Reconcile by provenance. A retry cannot re-select an excluded or edited rule."""
+    if card.get("refinement"):
+        card["refinement"]["stale"] = True
+        card.pop("scenarios", None)
+    for old in card["items"]:
+        if not old.get("rule_fallback") or old.get("_citation", [None])[0] != index:
+            continue
+        match = next((r for r in rows if r.get("_citation") == old["_citation"]
+                      and r["point"] == old["point"]), None)
+        if match:
+            old.pop("rule_fallback", None)
+            old.pop("fallback_reason", None)
+            old["source"] = match["source"]
+            continue
+        if old.get("_initial_choice") != recovery.decisions([old]) or old.get("edits"):
+            # A paraphrase of the same quote cannot override the user's existing choice.
+            rows[:] = [r for r in rows if r.get("_citation") != old["_citation"]]
+            if old.get("selected"):
+                card["parts"][index].update(outcome="partial", reason="重试保留了人工修改的结果，请核对原文")
+            continue
+        old.update(selected=False, exclusion="已按本段模型重试结果重新提取")
+
+
+def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=False):
+    stats = card["analysis"] = analysis_of(db, job, card)
+    offset = len(gateway.pending_runs())
+    windows = _windows(job, db)
+    pin_sources(db, job, card, windows)
+    cursor = card.get("cursor", 0)
+    retry = automatic and stats.get("retry_index") is not None
+    first = stats["retry_index"] if retry else cursor
+    if automatic and (len(windows) != card["total_parts"] or first >= len(windows)):
+        raise HTTPException(409, "资料范围已变化，请重新核对")
+    if "parts" not in card:
+        card.update(total_parts=len(windows), parts=[
+            dict(title=t, range=f"{a + 1}–{b}" if b else "无正文",
+                 status="待分析" if b else "资料缺失", outcome="pending" if b else "missing",
+                 reason="" if b else recovery.REASONS["missing"])
+            for _, t, a, b, _ in windows
+        ])
+    rows, n = _extract(db, job, builder, windows, first, automatic, retry)
+    check_source(db, job, card)
+    fallback = next((p.get("fallback_reason", "fallback") for p in rows if p.get("rule_fallback")), "")
+    cited = {p["_citation"][0] for p in rows if p.get("_citation")}
+    for i in range(first, n):
+        sid, _, _, _, body = windows[i]
+        part = card["parts"][i]
+        if not body:
+            outcome, code = "missing", "missing"
+        elif fallback:
+            outcome, code = "rule_fallback", fallback
+        elif sid in cited:
+            outcome, code = "model_verified", ""
+        else:
+            outcome, code = "partial", "partial"
+        recovery.record_attempt(card, i, outcome, code, retry=retry)
+        part["status"] = "资料缺失" if not body else "已分析" if sid in cited else "未提取测试点"
+    if retry and (fallback or not cited):
+        # A retry with no valid evidence cannot replace a saved decision.
+        rows = []
+        if first >= cursor:
+            code = fallback or "partial"
+            reason = recovery.REASONS[code].split("，")[0] + "，重试未获得有效结果，请重试或继续分析"
+            card["parts"][first].update(outcome="failed", reason=reason, status="待分析")
+            n = cursor
+    card["cursor"] = max(cursor, n)
+    part_indices = {windows[i][0]: i for i in range(first, n)}
+    for row in rows:
+        if citation := row.get("_citation"):
+            citation[0] = part_indices[citation[0]]
+    if retry and rows:
+        _replace_local(card, first, rows)
     previous = len(card["items"])
     seen = {(r["source"], r["point"]) for r in card["items"]}
     rules = {_rule_key(p): p.get("rule_id", "R" + p["id"][1:]) for p in card["items"]}
-    part_indices = {windows[i][0]: i for i in range(first, n)}
     for row in rows:
         interrupts.checkpoint()
-        if citation := row.get("_citation"):
-            citation[0] = part_indices[citation[0]]
         row.setdefault("source", "本次需求")
         if (row["source"], row["point"]) in seen:
             continue
@@ -336,24 +461,16 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
         row["suggestions"] = _suggest(db, job, row)
         row["evidence_ids"] = []
         row["case_ids"] = [row["case_id"]] if row.get("case_id") else []
+        if row.get("rule_fallback"):
+            row["_initial_choice"] = recovery.decisions([row])
         card["items"].append(row)
 
     new_items = len(card["items"]) - previous
     job_process.mark("汇入覆盖矩阵", f"新增 {new_items} 个测试点，跳过 {len(rows)-new_items} 个已收录项。")
-    # Avoid scanning the complete, growing matrix once per processed window.
-    sources = {row["source"] for row in card["items"]}
-    prefixes = {source[:m.start()] for source in sources for m in re.finditer(" · ", source)}
-    for part in card["parts"][:n]:
-        name = part["title"]
-        if len(windows) > 1:
-            name += " · 字符 " + part["range"]
-        if part["status"] == "已分析" and name not in sources and name not in prefixes:
-            part["status"] = "未提取测试点"
-
     count_usage(stats, gateway.pending_runs()[offset:])
     stats["batches"] += 1
     stats["error"] = ""
-    if n >= len(windows):
+    if card["cursor"] >= len(windows):
         stats["status"] = "completed"
     elif not automatic:
         stats["status"] = "idle"
@@ -400,6 +517,7 @@ def check_reference(db, job, ref):
 
 
 def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=False, decisions_only=False):
+    check_source(db, job, card)
     submitting = not refresh and not decisions_only
     if (1 if revision is None else revision) != card.get("revision", 1):
         raise HTTPException(409, "矩阵已更新，请重新打开任务")

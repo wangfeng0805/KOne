@@ -1739,7 +1739,7 @@ const workbenchApp = createApp({
       if (!await confirmWrite(recovery ? '仅补生成 ' + recovery.missing.join('、') + '，保留已有草稿和审核结果？' : '继续上次分析并更新任务？')) return;
       if (busy.value || jobId.value !== id) return;
       if (recovery) {
-        for (const m of messages.value) m.cards = m.cards.filter(c => !c.recovery);
+        for (const m of messages.value) m.cards = m.cards.filter(c => c.type!=='case_drafts' || !c.recovery);
       }
       streamChatRequest({ job_id: jobId.value, card_action: { type: 'retry' } },
         { role: 'user', text: recovery ? '继续生成剩余测试点' : '继续上次分析', cards: [] });
@@ -2997,6 +2997,7 @@ const workbenchApp = createApp({
       const changed = matrixRunning(card) !== matrixRunning(result);
       if (result.items) {
         delete card._refineError;
+        if (!result.recovery) delete card.recovery;
         if (!result.required_coverage) delete card.required_coverage;
         if (!result.refinement) delete card.refinement;
         if (!result.scenarios) delete card.scenarios;
@@ -3025,7 +3026,8 @@ const workbenchApp = createApp({
             updateMatrix(card, result);
             failures=0;
             if (!matrixRunning(result)) {
-              if (result.analysis?.status==='completed') ElMessage.success('资料分析完成，请核对测试点');
+              if (result.recovery?.reason) ElMessage.warning(result.recovery.reason);
+              else if (result.analysis?.status==='completed') ElMessage.success('资料分析完成，请核对测试点');
               loadJobs().catch(()=>{});
               return;
             }
@@ -3052,6 +3054,25 @@ const workbenchApp = createApp({
         ElMessage.success('已重新匹配 '+body.ids.length+' 项，请核对结果');
       } catch (error) {
         if (!error.status) ElMessage.warning('请重新打开任务核对保存结果');
+      } finally {taskBusy.value=false;}
+    }
+
+    async function recoverMatrix(card,body) {
+      if (busy.value || matrixRunning(card) || card.job_id!==jobId.value || card!==latestCoverage.value ||
+          card._submitted || card.example || card.recovery?.stale || !card.recovery?.reason) return;
+      taskBusy.value=true;
+      try {
+        const result=await api(matrixUrl(card)+'/recovery',{method:'POST',json:{
+          ...body,revision:card.revision||1,items:matrixPayload(card)}});
+        if (card!==latestCoverage.value || card.job_id!==jobId.value || result.revision<card.revision) return;
+        updateMatrix(card,result);
+        if (!matrixRunning(result)) {
+          if (assignment.value) aiHome.reportVersion++;
+          if (result.recovery?.reason) ElMessage.warning(result.recovery.reason);
+          else ElMessage.success(body.action==='ack'?'已记录人工核对，请确认测试范围':'本段已重试，请核对测试范围');
+        }
+      } catch (error) {
+        if (!error.status) ElMessage.warning('请求结果未确认，请重新打开任务查看核对状态');
       } finally {taskBusy.value=false;}
     }
 
@@ -3119,7 +3140,7 @@ const workbenchApp = createApp({
       return card.items.filter(p => !p.exclusion && p.selected && p.action !== '待确认').length;
     }
     async function confirmCoverage(card) {
-      if (busy.value || matrixRunning(card) || card._submitted || !selectedCount(card)) return;
+      if (busy.value || matrixRunning(card) || card._submitted || card.recovery?.reason || !selectedCount(card)) return;
       if (card.items.some(p => !p.point.trim() || (p.selected && p.action === '待确认'))) {
         return ElMessage.warning('请填写选中的测试点并确定处理方式');
       }
@@ -4098,7 +4119,7 @@ const workbenchApp = createApp({
       matrixLoading,exampleOpen,matrixExample:window.matrixExample,matrixMode,goHome,goJob,chooseKind,area, navigate, hub, control, inHub, enterQA, canQA, workspace, switchWorkspace, currentStory, canSupplement, showFilters, treeOpen, jobs, jobId, loadJobs, resumeJob, statusLabels, activeJob, rateJob, ratingPending, ratingComment, commentChanged, saveComment,
       ratingPhotos, ratingPicker, addPhotos, removePhoto, pastePhoto, hasReview,
       latestCoverage, allDrafts, matrixRows, matrixStats, visibleMatrix, matrixFilter, matrixSearch, showMatrix, reviewPoints, coverageLabel, selectedCount, confirmCoverage,
-      insightTab, openInsightTeam, decideTogether, refreshMatrix, refineMatrix, pauseMatrix, api, editorRules, taskProject, referenceCases, designSources, designLocked, bugIntake, startBug, quality, trace, citations,
+      insightTab, openInsightTeam, decideTogether, refreshMatrix, recoverMatrix, refineMatrix, pauseMatrix, api, editorRules, taskProject, referenceCases, designSources, designLocked, bugIntake, startBug, quality, trace, citations,
       busy, interruptTurn, interruptPending, interruptJob, canRetry, retryJob, skipMissing, accepting, invertDrafts, discardDraft, pendingDraft,
       knowledge, knowledgeInput, filePicker, pickKnowledge, searchKnowledge, clearKnowledge, searchKinds,
       guideOpen, openGuideDeferred, memoryOpen, modelMode, platformMode, personalMode, setModelMode,

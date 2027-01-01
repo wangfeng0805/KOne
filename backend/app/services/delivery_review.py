@@ -286,6 +286,11 @@ def _approved(db: Session, user: User, project_id: int, story_id: int, round_id:
     return row
 
 
+def is_current_round(db: Session, project_id: int, story_id: int, round_id: int) -> bool:
+    """Only the active round authorizes new work. Historical results remain readable."""
+    return _story(db, project_id, story_id).get("review_round_id") == round_id
+
+
 def authorize_review(db: Session, user: User, project_id: int, story_id: int, round_id: int,
                      *, historical: bool = True) -> None:
     """Recheck previous QA results without loading document bodies, design data or review notes."""

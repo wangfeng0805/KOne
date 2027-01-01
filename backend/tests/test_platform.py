@@ -72,7 +72,7 @@ def test_product_grant_keeps_qa_revision(client,monkeypatch):
 
 
 def test_review_events(client,monkeypatch):
-    from test_jobs import turn, story_turn
+    from test_jobs import checked_coverage, turn, story_turn
     from app.agent import loop
     from app.ai_platform.records import Feedback
     jid,_=story_turn(client, message="预售票增加核验")
@@ -82,7 +82,7 @@ def test_review_events(client,monkeypatch):
             dict(title="核验"+str(i),steps=[dict(step="查票",expected="显示场次")],point_ids=["T01"])
             for i in range(4)]))
     monkeypatch.setattr(loop,"run_chat",drafts)
-    _,cards=turn(client,job_id=jid,card_action={"type":"confirm_coverage","items":cards[0]["items"]})
+    _,cards=turn(client,job_id=jid,card_action=checked_coverage(client, cards[0]))
     a,b,c,d=cards[0]["items"]
     b["title"]="核验实名"
     assert client.post(f"/api/jobs/{jid}/discard",json={"draft_id":c["draft_id"]}).is_success

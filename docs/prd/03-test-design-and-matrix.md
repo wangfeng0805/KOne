@@ -1,7 +1,7 @@
 # 03 · 需求分析、覆盖矩阵与五层精简漏斗（Test Design & Matrix）
 
 - **版本基线**：`v1.2.0`
-- **关联源码**：`backend/app/services/jobs.py`、`api/zentao.py`、`services/zentao.py`、`services/external_docs.py`、`services/review_files.py`、`services/yuque_agent.py`、`services/coverage.py`、`services/required_coverage.py`、`services/matrix.py`、`services/matrix_batches.py`、`services/delivery_analysis.py`、`api/delivery_delegate.py`、`services/refinement.py`、`services/point_evaluation.py`、`services/business_scenarios.py`、`services/business_flows.py`、`services/risk_scope.py`、`services/change_impact.py`、`services/bugs.py`、`services/design_assist.py`、`chrome-yuque/`
+- **关联源码**：`backend/app/services/jobs.py`、`api/zentao.py`、`services/zentao.py`、`services/external_docs.py`、`services/review_files.py`、`services/yuque_agent.py`、`services/coverage.py`、`services/required_coverage.py`、`services/matrix.py`、`services/matrix_recovery.py`、`services/matrix_batches.py`、`services/delivery_analysis.py`、`api/delivery_delegate.py`、`services/refinement.py`、`services/point_evaluation.py`、`services/business_scenarios.py`、`services/business_flows.py`、`services/risk_scope.py`、`services/change_impact.py`、`services/bugs.py`、`services/design_assist.py`、`chrome-yuque/`
 
 ## 1. 定位与非目标
 
@@ -25,8 +25,8 @@ stateDiagram-v2
     analysis --> coverage: 按已评审资料直接生成矩阵
     decision --> completed: 全部范围明确忽略
     decision --> coverage: 确认范围/答案 -> 提取测试点
-    coverage --> coverage: 分批分析 / 核对缺项并补录 / 澄清并重新匹配 / 精简与撤销
-    coverage --> generating: 确认测试范围(每批最多6点)
+    coverage --> coverage: 分批分析 / 单段重试 / 核对与补录 / 澄清并重新匹配 / 精简与撤销
+    coverage --> generating: 范围及资料校验通过(每批最多6点)
     generating --> reviewing: 委派任务触发独立自检
     generating --> drafts: 手动任务产出草稿
     generating --> completed: 全部为复用(无新草稿)
@@ -59,6 +59,7 @@ stateDiagram-v2
 | `R-MAT-16` | **跨模块回归建议**　检查本次资料、允许补充的已发布文档及授权范围内的历史用例，展示流程缺口、Figma 关联及业务建议的理由与来源。依 R-WF-11 委派的任务仅用本轮资料。勾选建议后保存并重新匹配，服务端复核资料权限与矩阵版本，新增项默认待确认且未勾选。授权撤回时隐藏失效依据。保留原测试点及人工选择，确认范围和审核采纳前不写入正式库。 | `[已实现]` |
 | `R-MAT-17` | **重复问题与归并澄清**。委派的待决策问题可手动将答案同步给问题、选项、选择方式均相同的未答待决项，保留已答与已忽略项，提交前仍可逐题修改。当前可编辑矩阵按来源或厂商、环境、业务主题建议归组，冲突、需核图和失效引用另行确认。用户逐项选择并填写共同结论和依据，服务端重验权限、修订和适用范围，仅对所选项重新匹配，更新修订、历史与操作记录。旧页、跨组选择和空结论不得修改任何项。不自动提交范围、生成或入库。 | `[已实现]` |
 | `R-MAT-18` | **必测要求逐条核对**　从本次授权资料明确标出的「验收标准」「验收条件」「验收要求」中分句提取，排除本轮已忽略项和图片识别文字。资料段数与条款覆盖数分开显示。每条要求须对应有效勾选的测试点，核对原文位置、引文与测试点内容。引用整段但只验证其中一句，仅记该句。错误引文、相反结论、待确认或取消勾选的点不计入覆盖。可对缺项点「查看原文」「补录此条」，保存并重新匹配后重新核算。旧卡和未标明验收要求的普通正文不据此推断业务规则完整性。 | `[已实现]` |
+| `R-MAT-19` | **规则回退与单段重试**　首批及续批区分无可用模型、调用异常、候选为空及全部被过滤，重开原任务可查影响段和原因。分列模型完成、规则回退、人工核对、未处理，失败无结果不推进进度。本人和委派任务都须先保存修改。「缩小批次重试」只重跑原授权内所选的可重试段，失败保留已有结果。「核对已有结果」须依据本轮原文一次核实所有待核对段，填写 1–500 字依据，保留核对记录。人工核对与当时的资料、测试点、勾选和提取记录关联，变更后须重新核实。未处理的失败段和资料缺失不能由人工核对或跳过理由放行。核对、重试均不自动生成草稿。已提交的历史分段缺少资料版本时只可查看，须重新分析后继续。 | `[已实现]` |
 
 ## 4. 验收标准（AC）
 
@@ -70,10 +71,11 @@ stateDiagram-v2
 6. 准备「领取成功」与「数量不足」两条分支，分别提交只写动作、同一分支重复引用及完整路径的测试点，核对覆盖数量和缺口。流程缺失或语法不全时必须能识别分析限制。
 7. 从授权的设计稿和历史资料选择一条回归建议，保存后应为待确认且未勾选。尝试重放旧版本、伪造建议、撤回授权后再次引用，均不得借此扩充范围。校正 PRD 配图后，已有研发评审轮次仍按旧依据分析。
 8. AC01 整卡转赠。第一份资料写明持有人变更为接收人、剩余次数保持不变，第二份写明成功提示。只提取持有人和提示时，显示「已处理 2 / 2 段」和「必测要求已覆盖 2 / 3 条」，可定位首份资料的次数要求。点「补录此条」后再次定位不新增第二份。保存并重新匹配后回读为 3 / 3，取消勾选该项后提交仍被拦截。
+9. AC05 首批和续批分别模拟无模型、异常、空候选和候选全部被过滤。刷新后核对各段原因与进度。只重试第二段时，第一段结果不变，失败不丢已有结果。核对依据为空白或超过 500 字均被拒。有效核对后重新打开任务，人工核对数更新，模型完成数不变。
 
 ### 测试助手用例生成进度
 
-展开「用例生成」查看读取需求、确认资料、分析与确认、提取测试点、审核范围、生成用例六步。✓ 表示该步已完成。单次处理完成后可能仍需人工确认。展开「资料范围」点击「查看原文」核对待分析或未提取测试点的字符段。点击阻塞原因旁的「定位」前往对应测试点或跳过理由输入框。分段正文按需读取并脱敏，不写入对话卡片。
+展开「用例生成」查看读取需求、确认资料、分析与确认、提取测试点、审核范围、生成用例六步。✓ 表示该步已完成。单次处理完成后可能仍需人工确认。展开「资料范围」点击「查看原文」核对待分析或未提取测试点的字符段。点击阻塞原因旁的「定位」前往资料核对、缺失条款、对应测试点或跳过理由输入框。分段正文按需读取并脱敏，不写入对话卡片。
 
 ### 用例参考与知识问答
 

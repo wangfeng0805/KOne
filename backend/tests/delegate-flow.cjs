@@ -5,13 +5,14 @@ const {chromium}=require('playwright');
 const {once}=require('node:events');
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'kasiqa-delegate-'));
 const boot=String.raw`
-import socket, threading, uvicorn
+import json, socket, threading, uvicorn
+from types import SimpleNamespace
 from app.config import settings, require_test_database
 from app.db import engine
 require_test_database(str(engine.url))
 from app.main import app
 from app.agent import loop
-from app.services import jobs, qa_model
+from app.services import coverage, qa_model
 from app.services.zentao import ZentaoClient
 settings.ZENTAO_BASE_URL='https://test.chandao.net/'
 settings.ZENTAO_ACCOUNT=settings.ZENTAO_PASSWORD='fixture'
@@ -21,18 +22,23 @@ def release():
     ready.set()
 def read(self,sid,eid):
     assert ready.wait(12)
-    return self._story_out(dict(id=sid,title='查看场次',spec='展示可用场次'),'场次管理','',[])
+    if int(sid)==4483:
+        return self._story_out(dict(id=sid,title='核对场次范围',spec='展示可用场次'),'场次管理','',[])
+    return self._story_out(dict(id=sid,title='查看场次',spec='展示可用场次',verify='支持按日期筛选'),'场次管理','',[])
 ZentaoClient.login=lambda self:None
 ZentaoClient.get_story=read
-def extract(*args,**kw):
-    docs = (kw.get('documents') or {1: ('禅道需求 #4482 查看场次', '')}).values()
-    return [dict(id='T01',point='展示可用场次的规则是什么？',source=title,dimension='功能',action='待确认',unclear=True,selected=False)
-            for title,body in docs]
-jobs.build_coverage=extract
+def extract(**kw):
+    doc, = json.loads(kw['messages'][-1]['content'])['sources']
+    points = [dict(source_id=doc['id'],quote='展示可用场次',point='展示可用场次',clarify='查看场次' in doc['title'])]
+    if '支持按日期筛选' in doc['text']:
+        points.append(dict(source_id=doc['id'],quote='支持按日期筛选',point='支持按日期筛选'))
+    message = SimpleNamespace(content=json.dumps(dict(points=points)))
+    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+coverage.llm.chat_client=lambda:SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=extract)))
 def turn(*args,**kw):
     if kw['card_action']['type']=='confirm_generation':
         yield dict(type='card',card=dict(type='case_drafts',items=[
-            dict(title='检查场次',product='场次管理',steps=[dict(step='查询',expected='显示场次')],point_ids=['T01'])]))
+            dict(title='检查场次',product='场次管理',steps=[dict(step='按日期查询',expected='展示该日期可用场次')],point_ids=['T01','T02'])]))
 loop.run_chat=turn
 def answer(task,payload):
     if task=='resolve':
@@ -129,8 +135,34 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
     await button('查看小卡 02').click();
     await report.getByText(/今日已完成（1）/).waitFor();
     assert.equal(await report.getByText(/我的待办/).count(),0);
+
+    // The same model can extract a valid citation without an independent acceptance list.
+    // The assigned task must then stay in the work report until a person reviews its scope.
+    const assignedScope=await page.request.post(origin+'/api/zentao/delegate',{headers,data:{
+      url:'4483',request_id:require('node:crypto').randomUUID().replaceAll('-',''),library_id:1,
+      sources:[],include_tasks:true,note:''}});
+    assert.equal(assignedScope.status(),202,await assignedScope.text());
+    const scopeUrl=origin+'/api/jobs/'+(await assignedScope.json()).job_id;
+    await page.reload();
+    await button('展开工作概览').click();
+    await button('数字人管理').click();
+    await report.locator('.wr-tasks button').filter({hasText:'核对场次范围'}).click();
+    const review=page.locator('.cr-review:visible');
+    const scope=review.getByRole('region',{name:'资料核对'});
+    await scope.getByText(/核对范围/).first().waitFor();
+    assert.ok(await review.locator('.cr-submit button').isDisabled());
+    assert.equal(await scope.getByRole('button',{name:'缩小批次重试'}).count(),0);
+    await scope.getByRole('button',{name:'核对已有结果'}).click();
+    await scope.getByLabel('核对依据').fill('已对照原文，范围限于展示可用场次');
+    await scope.getByRole('button',{name:'确认核对'}).click();
+    await scope.waitFor({state:'hidden'});
+    assert.ok(await review.locator('.cr-submit button').isEnabled());
+    const afterAck=await (await page.request.get(scopeUrl,{headers})).json();
+    assert.equal(afterAck.status,'coverage');
+    assert.ok(!afterAck.messages.flatMap(m=>m.cards).some(c=>c.type==='case_drafts'));
+    assert.equal((await (await page.request.get(origin+'/api/cases',{headers})).json()).total,1);
     assert.deepEqual(errors,[]);
-    console.log('PASS: delegated Story → live progress → automatic draft review → transfer → manual acceptance → completed report');
+    console.log('PASS: delegated Story → automatic draft review → transfer → manual acceptance, missing scope → manual audit');
   } finally {
     if(browser)await browser.close();
     if(proc.exitCode===null){proc.kill();await once(proc,'exit');}

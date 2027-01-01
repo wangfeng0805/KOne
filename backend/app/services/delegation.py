@@ -37,19 +37,19 @@ def next_action(db, job, card, *, verify_access=None):
         return dict(type="confirm_generation", hierarchy=card["hierarchy"], meta=card["meta"],
                     selected_scopes=card.get("scope_options", []), answers=answers), ""
 
+    if matrix.stale_source(db, job, card):
+        return None, matrix.recovery.STALE
     if card.get("cursor", 0) < card.get("total_parts", 0):
-        return None, "资料分段尚未分析完，请核对剩余资料。"
+        return None, card.get("analysis", {}).get("error") or "资料分段尚未分析完，请核对剩余资料。"
+    if card.get("_source_version") and (reason := matrix.recovery.status(card)["reason"]):
+        return None, reason
     points = card["items"]
     if not points:
         return None, "尚无可用测试点，请核对测试范围。"
     resolution.points(db, job, card, check_access=verify_access)
-    if any(part["status"] != "已分析" for part in card.get("parts", [])):
-        return None, "部分资料无法提取测试点，请核对测试范围。"
-    # Old review snapshots predate the explicit fallback marker.
-    if any(p.get("rule_fallback") or (job.state.get("delivery_review") and "_citation" not in p
-                                     and " · 片段 " in p.get("source", "")) for p in points):
-        return None, "部分测试点仅由本地规则提取，请核对本轮资料和范围，确认后再生成用例草稿。"
-    if reason := matrix.required_reason(db, job, card):
+    if card.get("parts") and not card.get("_source_version"):
+        return None, "历史资料缺少核对记录，请对照原文核对测试范围。"
+    if reason := matrix.blocking_reason(db, job, card):
         return None, reason
     if card["pending_ids"]:
         return None, f"请核对剩余 {len(card['pending_ids'])} 个测试点的规则依据和用例处理方式。"

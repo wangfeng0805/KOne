@@ -44,6 +44,9 @@ def collect_sources(db, username, attachment_ids, confirmed, message, *, origina
         rows = db.query(Attachment).filter(
             Attachment.id.in_(attachment_ids), Attachment.uploaded_by == username,
         ).order_by(Attachment.id)
+        # Re-read persisted evidence after model calls, without discarding a pending local edit.
+        if not any(isinstance(row, Attachment) and row.id in attachment_ids for row in db.dirty):
+            rows = rows.populate_existing()
         for row in rows:
             body = row.extracted_text or (row.caption if row.mime.startswith("image/") else "")
             body = (body or "").strip()
@@ -75,11 +78,23 @@ def job_sources(db, job, *, original=False):
                            state.get("message", ""), original=original)
 
 
+class ExtractionFailed(RuntimeError):
+    """A model call failed before the continuation checkpoint."""
+
+
+class NoCandidates(list):
+    """Preserve the extraction outcome even when there are no usable rows."""
+
+    def __init__(self, reason):
+        super().__init__()
+        self.reason = reason
+
+
 def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on_error=False,
                   skill_ids: list[str] | None = None):
     client = llm.scene_client(llm.chat_client(), "kasiqa.coverage")
     if client is None or not docs:
-        return []
+        return NoCandidates("no_model")
     budget = max(1, _SOURCE_BUDGET // len(docs))
     evidence = [{"id": key, "title": title, "text": body[:budget]}
                 for key, (title, body) in docs.items()]
@@ -107,9 +122,9 @@ def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on
         tracing.warning("提取测试点失败" if stop_on_error else "提取失败，改用原文规则", exc)
         if stop_on_error:
             # A repeated model outage must not advance every remaining window by fallback.
-            raise
+            raise ExtractionFailed("模型调用异常") from exc
         log.warning("Coverage extraction failed (%s), using source rules", type(exc).__name__)
-        return []
+        return NoCandidates("model_error")
 
     points = []
     for entry in raw[:_MAX_POINTS]:
@@ -149,7 +164,7 @@ def _model_points(docs, scopes, design_references=None, exclusions=None, stop_on
             fields["_citation"] = [sid, start, start + len(quote)]
         origin = f"{title} · 第 {body.count(chr(10), 0, start)+1} 行 · {quote[:180]}"
         points.append((dimension, point[:240], origin, unclear, fields))
-    return points
+    return points or NoCandidates("filtered" if raw else "empty")
 
 
 def _dimension(text):
@@ -230,6 +245,7 @@ def build_coverage(db: Session, user, library_id, attachment_ids, confirmed_meta
     ignored = decision_scope.terms(confirmed)
     exclusions = {key: confirmed.get(key, []) for key in ("ignored_scopes", "ignored_questions")} if ignored else {}
     extracted = _model_points(docs, scopes, design_references, exclusions, stop_on_error, skill_ids)
+    fallback_reason = getattr(extracted, "reason", "filtered" if extracted else "empty")
     extracted = [row for row in extracted if not decision_scope.excluded(row[1], ignored)]
     if extracted:
         job_process.mark("核对模型候选", f"{len(extracted)} 项通过原文引用、数值和忽略范围检查。")
@@ -265,7 +281,7 @@ def build_coverage(db: Session, user, library_id, attachment_ids, confirmed_meta
         row = {"id": f"T{len(result)+1:02}", "dimension": dimension, "point": point,
                "source": source, "unclear": unclear, **(details[0] if details else {})}
         if not extracted:
-            row["rule_fallback"] = True
+            row.update(rule_fallback=True, fallback_reason=fallback_reason)
         match_point(db, library_id, row, confirmed, database=database)
         result.append(row)
     if database:

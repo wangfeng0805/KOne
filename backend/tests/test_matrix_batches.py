@@ -203,7 +203,7 @@ def test_queued_pause_uses_no_model_and_respects_owner(client, monkeypatch):
     assert client.post(url,json=payload(paused)).status_code==202
     done=wait_for(client,url,"completed")
     assert done["analysis"]["batches"]==4 and done["analysis"]["calls"]==0
-    assert "已分析完成" in client.get("/api/jobs/"+card["job_id"]).json()["delegation"]["reason"]
+    assert "本地规则" in client.get("/api/jobs/"+card["job_id"]).json()["delegation"]["reason"]
 
 
 def test_segment_preview(client, monkeypatch):

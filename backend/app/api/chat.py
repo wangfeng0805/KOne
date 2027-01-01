@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from queue import Empty, Queue
 from time import monotonic
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import StreamingResponse
@@ -18,7 +19,6 @@ from ..ai_platform.workforce import Assignment, Worker
 from ..ai_platform.gateway import track, CloudFailure, job_retries
 from ..ai_platform.model_mode import current_mode
 from . import runtime_logs
-from time import monotonic
 from ..ai_platform.model_mode import use_mode
 from ..ai_platform.records import feedback
 from ..agent.loop import run_chat, has_conversation
@@ -386,6 +386,29 @@ def assess_impact(job_id: str, body: ScenarioRequest, user: User = Depends(requi
     return refinement.impact(user.username, job_id, body.revision, body.undo)
 
 
+class RecoveryRequest(BaseModel, extra="forbid"):
+    revision: int = Field(strict=True, ge=1)
+    action: Literal["ack", "retry"]
+    items: list[dict]
+    basis: str = Field(default="", max_length=500)
+    part_index: int | None = Field(default=None, strict=True, ge=0)
+
+
+@router.post("/jobs/{job_id}/matrix/recovery")
+def recover_matrix(job_id: str, body: RecoveryRequest, response: Response,
+                   user: User = Depends(require_qa), auth_db=Depends(get_db)):
+    owner = user.username
+    auth_db.close()
+    with matrix_batches.edit(job_id), SessionLocal() as db:
+        result = matrix_batches.resolve(db, owner, job_id, body)
+    if body.action == "ack":
+        return result
+    dispatch.pump()
+    response.status_code = 202
+    with SessionLocal() as db:
+        return matrix_batches.progress(db, owner, job_id)
+
+
 @router.post("/jobs/{job_id}/matrix/analysis", status_code=202)
 def start_matrix_analysis(job_id: str, body: Review, user: User = Depends(require_qa), auth_db=Depends(get_db)):
     owner = user.username
@@ -507,6 +530,7 @@ def acknowledge_review(job_id: str, user: User = Depends(require_qa)):
         review = jobs.draft_review(job)
         if review.get("status") != "attention":
             raise HTTPException(409, "当前任务没有待核对的自检问题")
+        matrix.ensure_current(db, job, jobs.card_of(job, "coverage"))
         if not review.get("acknowledged"):
             review["acknowledged"] = True
             job.state["delegation"].pop("reason", None)
@@ -752,6 +776,7 @@ def matrix_part(job_id: str, index: int, revision: int, response: Response,
         if revision != card.get("revision", 1):
             raise HTTPException(409, "范围已更新，请重新打开任务")
         windows = matrix._windows(job, db)
+        matrix.check_source(db, job, card, windows)
         if len(windows) != len(parts):
             raise HTTPException(409, "资料已变化，请重新核对来源")
         _, title, start, stop, body = windows[index]

@@ -669,6 +669,13 @@ def test_chapter_questions(client):
         ("batch", "用例生成还有几步，待分析分段怎么看原文？", "查看原文"),
         ("delegate", "禅道委派缺少必测要求怎么办？", "我的待办"),
         ("rd_delegate", "双审通过后小卡为什么还要核对必测要求？", "补录此条"),
+        ("rd_delegate", "评审版变了，能沿用上次的资料核对吗？", "重新评审"),
+        ("delegate", "禅道委派没有列出验收要求，怎么继续？", "核对已有结果"),
+        ("batch", "续批失败，为什么进度没有增加？", "缩小批次重试"),
+        ("required_coverage", "小卡用本地规则提取了测试点，怎么继续？", "核对已有结果"),
+        ("disabled", "为什么核对已有结果后还不能生成用例？", "必测要求"),
+        ("review", "模型自检不可用，还能采纳吗？", "人工复核全部草稿"),
+        ("review", "确认已核对自检问题会入库吗？", "不会入库"),
         ("assist", "为什么不能勾选「获取公司代码辅助设计」？", "代码库对接中。"),
         ("assist", "辅助设计会读取公司代码吗？", "不会读取代码仓库"),
         ("assist", "自己测试时怎么使用公司知识库辅助设计？", "已授权 AI 使用"),
@@ -1049,6 +1056,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("怎么查看测试点覆盖矩阵？", "matrix"),
         ("资料已分析 2/2，为什么必测要求只覆盖 2/3？", "required_coverage"),
         ("如何补录漏掉的必测要求？", "required_coverage"),
+        ("小卡规则回退后如何继续生成用例？", "matrix_recovery"),
         ("覆盖率怎么算？", "ratio"),
         ("如何委派禅道需求？", "delegate"),
         ("为什么无法确认测试点？", "disabled"),
@@ -1752,7 +1760,7 @@ def test_screenshot_context_with_expanded_handbook(client, monkeypatch):
 
     for key in ("story_desk", "story_impact", "story_checks", "risk_followup", "prd_precheck", "rd_review", "prd_editor",
                 "business_rules", "group_decisions", "rd_cockpit", "ai_efficiency", "required_coverage",
-                "home_local", "work_sidebar", "product_workspace",
+                "home_local", "work_sidebar", "product_workspace", "matrix_recovery",
                 "navigation", "simple_workspace", "work_skills", "admin", "roles", "ai_usage", "feedback", "context_suggestions"):
         response = client.post("/api/guide/ask", data={"article_id": key, "question": question},
                                files=screenshot(), headers={"X-AI-Mode": "hybrid"})
@@ -1853,6 +1861,30 @@ def test_ac01_required_coverage_help(client):
         assert label in answer and label in markdown
     for label in ("验收标准", "验收条件", "本地规则", "旧卡片", "人工审核", "定位测试点", "图片识别"):
         assert label in markdown
+
+
+def test_ac05_ac06_recovery_help(client):
+    article = guide.search("规则回退后怎么继续？", "batch")[0]
+    assert article["id"] == "matrix_recovery"
+    for key in ("batch", "required_coverage", "rd_delegate", "delegate", "disabled", "review"):
+        assert article["id"] in guide.BY_ID[key]["related"]
+    markdown = client.get("/api/guide/manual.md").text.split('<a id="matrix_recovery"></a>')[1].split('<a id=')[0]
+    assert all(step in markdown for step in article["steps"])
+    for question, labels in [
+        ("规则回退后怎么继续？", ("自己测试", "我的待办", "查看原文", "核对已有结果", "缩小批次重试")),
+        ("缩小批次重试会覆盖其他段吗？", ("一段", "保留", "原授权", "模型用量")),
+        ("为什么改了勾选还要重新核对？", ("勾选", "重新核对")),
+        ("旧任务缺少核对记录怎么办？", ("旧任务", "查看原文", "核对已有结果", "缺少资料版本", "重新分析")),
+        ("核对已有结果怎么填核对依据？", ("保存并重新匹配", "1–500 字", "确认核对", "本轮")),
+        ("资料变了还能沿用上次的核对吗？", ("重新评审", "不会入库")),
+    ]:
+        faq = next(item for item in article["questions"] if item["text"] == question)
+        assert all(label in "".join(faq["answer"]) for label in labels)
+        for mode in ("local", "hybrid", "cloud", "chatgpt"):
+            data = client.post("/api/guide/ask", headers={"X-AI-Mode": mode}, data={"question": question}).json()
+            assert data["route"] == "manual" and data["sources"][0]["id"] == article["id"]
+            assert all(label in data["answer"] for label in labels)
+    assert guide.direct_match("需求 #4482 的回退测试点都核对完了吗？") is None
 
 
 def test_business_rules_handbook(client, monkeypatch):

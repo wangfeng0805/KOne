@@ -11,7 +11,8 @@
   font-variant-numeric:tabular-nums;
 }
 .cr-analysis[data-status=completed] { --progress-color:#27786c; }
-.cr-analysis:is([data-status=paused],[data-status=pausing],[data-status=failed]) { --progress-color:#a66517; }
+.cr-analysis:is(.cr-attention,[data-status=paused],[data-status=pausing],[data-status=failed]) { --progress-color:#a66517; }
+.cr-attention .cr-progress strong { color:#8a500a; }
 .cr-analysis-head,.cr-progress,.cr-usage { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
 .cr-analysis-head { justify-content:space-between; }
 .cr-progress span,.cr-usage { font-size:12px; color:#465f7c; }
@@ -32,8 +33,9 @@
 .cr-analysis progress::-moz-progress-bar { background:var(--progress-color); }
 .cr-usage b { color:#203958; font-size:13px; }
 .cr-analysis > :last-child { margin-bottom:0; }
-.cr-required { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
-.cr-required:focus { outline:2px solid #2763c7; border-radius:5px; }
+.cr-required,.cr-recovery { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.cr-required:focus,.cr-recovery:focus { outline:2px solid #2763c7; border-radius:5px; }
+.cr-recovery .el-textarea { margin:6px 0; }
 .cr-clause { margin-top:6px; padding-top:6px; border-top:1px solid #ebd5ae; }
 .cr-clause b { color:#533812; }
 .cr-refine,.cr-systems,.cr-assessment { font-variant-numeric:tabular-nums; }
