@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 from uuid import uuid4
 
 import httpx
+from fastapi import HTTPException
 
 from ..config import settings
 
@@ -42,6 +43,37 @@ def _send(payload):
             settings.LOCAL_CHAT_TIMEOUT, connect=3), trust_env=False)
         r.raise_for_status()
         return r.json()
+
+
+def _stream(payload, preview):
+    from ..ai_platform import interactive
+    session = interactive.current()
+    if not payload["model"] or "cloud" in payload["model"].lower():
+        raise LocalModelError("请在本机安装并配置千问模型")
+    while not _slot.acquire(timeout=0.2):
+        interactive.check()
+    try:
+        interactive.check()
+        with httpx.stream("POST", _URL + "/chat", json={**payload, "stream": True},
+                          timeout=httpx.Timeout(min(settings.LOCAL_CHAT_TIMEOUT, interactive.TIMEOUT), connect=3),
+                          trust_env=False) as response:
+            response.raise_for_status()
+            session.close = response.close
+            for line in response.iter_lines():
+                interactive.check()
+                if not line:
+                    continue
+                chunk = json.loads(line)
+                preview.add(chunk["message"].get("content"))
+                if chunk.get("done"):
+                    chunk["message"]["content"] = preview.text
+                    return chunk
+        raise HTTPException(502, "本地模型连接中断，请重试。")
+    except httpx.TimeoutException:
+        raise HTTPException(504, "本地模型等待超时，请重试。") from None
+    finally:
+        session.close = None
+        _slot.release()
 
 
 def _messages(messages):
@@ -82,7 +114,7 @@ def complete(*, model, messages, max_tokens=4096, tools=None, response_format=No
     if response_format:
         payload["format"] = "json"
     try:
-        data = _send(payload)
+        data = _stream(payload, unused["preview"]) if unused.get("preview") else _send(payload)
         msg = data["message"]
         calls = [NS(id="call_" + uuid4().hex, function=NS(name=c["function"]["name"],
                  arguments=json.dumps(c["function"]["arguments"], ensure_ascii=False)))
@@ -95,7 +127,7 @@ def complete(*, model, messages, max_tokens=4096, tools=None, response_format=No
         message = NS(content=content, tool_calls=calls)
         return NS(model=model, choices=[NS(message=message, finish_reason="tool_calls" if calls else "stop")],
                   usage=NS(prompt_tokens=data.get("prompt_eval_count"), completion_tokens=data.get("eval_count")))
-    except LocalModelError:
+    except (LocalModelError, HTTPException):
         raise
     except Exception:
         raise LocalModelError("本地模型调用失败，请检查 Ollama 和千问模型是否就绪") from None

@@ -136,6 +136,8 @@ def analyze_excerpts(user, name, roles, confirmed, allow_cloud, question, excerp
                                     messages=[dict(role='system', content=system),
                                               dict(role='user', content=json.dumps(payload, ensure_ascii=False))])
         answer = response.choices[0].message.content.strip()
+    except HTTPException:
+        raise
     except data_safety.DataPolicyError:
         raise HTTPException(503, '当前授权下没有可用模型，请核对平台模型及资料发送设置。') from None
     except Exception:

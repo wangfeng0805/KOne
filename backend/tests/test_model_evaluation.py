@@ -106,7 +106,9 @@ def test_old_recommendation_never_silently_switches_provider(client, calls):
     assert client.get(URL).json() == before and not calls
     change(client, 1, apply_recommended=True, recommended=before["recommended"])
     for scene in ("kasiqa.chat", "workspace.intent", "kasiqa.repair", "kasiqa.analyze", "kasiqa.generate"):
-        gateway.complete(gateway.MANAGED, scene, messages=[{"role": "user", "content": "验证路由"}])
+        with gateway.track("routing-test"):
+            gateway.complete(gateway.MANAGED, scene, max_tokens=120,
+                             messages=[{"role": "user", "content": "验证路由"}])
     assert [(host, data["model"]) for host, data in calls] == [
         (settings.CHAT_BASE_URL, "deepseek-flash"), (settings.CHAT_BASE_URL, "deepseek-flash"),
         (models.OPENAI_BASE_URL, "gpt-6-luna"), (models.OPENAI_BASE_URL, "gpt-6.2-sol"),

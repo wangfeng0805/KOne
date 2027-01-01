@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str = Field(default="", repr=False)
     CHAT_MODEL: str = "deepseek-chat"
     CHAT_TIMEOUT: float = 90
+    AI_INTERACTIVE_DAILY_TOKENS: int = Field(default=100000, ge=0, le=10**9)
+    AI_INTERACTIVE_REQUEST_TOKENS: int = Field(default=16000, ge=0, le=10**7)
     LOCAL_CHAT_MODEL: str = "qwen3.8:27b-q4_K_M"
     LOCAL_CHAT_CONTEXT: int = Field(default=32768, ge=4096, le=131072)
     LOCAL_CHAT_TIMEOUT: float = Field(default=900, gt=0)

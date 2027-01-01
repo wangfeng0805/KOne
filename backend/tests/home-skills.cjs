@@ -135,7 +135,12 @@ async function main(){
     await page.setViewportSize({width:1360,height:900});
     await capture('result');
 
-    const {thread}=await reply.json();
+    const finalResult=async response=>{
+      const frames=(await response.text()).split('\n').filter(x=>x.startsWith('data: ')).map(x=>JSON.parse(x.slice(6)));
+      assert.equal(frames.at(-1).type,'done');
+      return frames.at(-1).result;
+    };
+    const {thread}=await finalResult(reply);
     const task=page.locator('.hcx-rail .hcx-task').filter({hasText:thread.title});
     const detail=page.locator('.hcx-dialog:visible');
     await page.reload();
@@ -171,14 +176,47 @@ async function main(){
     await input.fill(design);
     await button('采纳',suggestion).click();
     const selected='brainstorm';
-    const outline=page.waitForResponse(origin+'/api/home/assistant');
+    // Use a controlled SSE response in Chromium and abort before the final answer.
+    await page.evaluate(()=>{
+      const original=window.workspaceFetch;
+      window.workspaceFetch=async function(url,init){
+        if(String(url).endsWith('/api/home/assistant')){
+          window.workspaceFetch=original;
+          const stream=new ReadableStream({start(c){
+            c.enqueue(new TextEncoder().encode('data: {"type":"delta","text":"测试流式片段"}\n\n'));
+            init.signal.addEventListener('abort',()=>c.error(new DOMException('Stopped','AbortError')));
+          }});
+          return new Response(stream,{headers:{'Content-Type':'text/event-stream'}});
+        }
+        return original.apply(this,arguments);
+      }
+    });
     await input.press('Enter');
-    assert.equal((await (await outline).json()).mode,'outline');
+    await home.getByText('测试流式片段',{exact:true}).waitFor();
+    await button('停止生成',home).click();
+    await button('重新生成').waitFor();
+    assert.equal(await input.inputValue(),design);
+    assert.equal(await tags.count(),1);
+    await page.route('**/api/home/assistant',r=>r.fulfill({contentType:'text/event-stream',
+      body:'data: {"type":"error","status":504,"message":"等待超时"}\n\n'}),{times:1});
+    await button('重新生成').click();
+    await home.getByText('等待超时',{exact:true}).waitFor();
+    const outline=page.waitForResponse(origin+'/api/home/assistant');
+    await button('重新生成').click();
+    assert.equal((await finalResult(await outline)).mode,'outline');
     assert.equal(questions.at(-1).question,design);
     assert.deepEqual(questions.at(-1).skill_ids,[selected]);
     await home.locator('.hc-turn.user').getByText(design,{exact:true}).waitFor();
     await home.locator('.desk-result .skill-receipt').waitFor();
     await capture('outline');
+    await page.route('**/api/home/assistant',r=>r.fulfill({contentType:'text/event-stream',
+      body:'data: {"type":"error","status":429,"message":"本账号今日云端交互额度不足"}\n\n'}),{times:1});
+    await input.fill(design);
+    await input.press('Enter');
+    await button('修改问题').waitFor();
+    assert.equal(await button('重新生成').count(),0);
+    assert.equal(await input.inputValue(),design);
+    await button('修改问题').click();
     const goal='编写用例，重点验证退款';
     await input.fill(goal);
     await input.press('Enter');

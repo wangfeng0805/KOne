@@ -557,27 +557,34 @@ const workbenchApp = createApp({
       }
       if(target==='product'){
         aiHome.busy=true;
-        const owner=user.value;
+        const owner=user.value, library=libraryId.value;
+        const controller=homeQuestion=new AbortController();
+        const turn=window.ProductAnswer.start(text);
         try{
-          const turn=window.ProductAnswer.start(text);
           const reply=reactive({role:'assistant',text:'',productAnswer:turn});
           aiHome.turns.push({role:'user',text},reply);
           homeDesk.value?.showLatest();
-          homeQuestion=new AbortController();
           const r=await window.ProductAnswer.ask(api,turn,{question:text,space_id:'*',conversation:aiHome.conversation,...homeMethods()},homeQuestion);
-          if(user.value!==owner) return;
+          if(user.value!==owner||library!==libraryId.value) return;
           aiHome.conversation=r.conversation||'';
           homeDesk.value?.remember('product',text,text);
           reply.methods=r.methods;
           reply.text=r.answer||r.text||'暂无回答';
           aiHome.input='';
         }catch(e){
-          if(user.value===owner){
+          if(user.value===owner && library===libraryId.value){
+            if(turn.retryable)desk.s.retry={text,run:()=>desk.ask(text,'product')};
+            else if(e.status===429)desk.s.retry={text};
             if(e.status===404)aiHome.conversation='';
             aiHome.error=e.message;
           }
         }
-        finally{if(user.value===owner)aiHome.busy=false;}
+        finally{
+          if(homeQuestion===controller){
+            homeQuestion=null;
+            if(user.value===owner)aiHome.busy=false;
+          }
+        }
         return;
       }
       if(source || needsStory(text)){
@@ -1151,6 +1158,7 @@ const workbenchApp = createApp({
     const loggingIn = ref(false);
     const meta = ref({ case_types: [], stages: [], statuses: {}, sources: {} });
     const libraryId = ref(1);
+    watch(libraryId,()=>homeQuestion?.abort());
     const tree = ref([]);
     const treeRef = ref(null);
     const treeFilter = ref('');

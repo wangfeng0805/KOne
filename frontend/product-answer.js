@@ -1,19 +1,21 @@
-// 两处问答使用同一事件流。只展示服务端发布的进度，原文和答案在最终校验通过后才出现。
+// 首页讨论仅预览服务端脱敏的段落。产品知识答案与原文仍等最终校验。
 window.ProductAnswer=(()=>{
   const {ref,reactive,computed,onBeforeUnmount,watch,nextTick}=Vue
   function start(q){
     return reactive({q,started:Date.now(),steps:[],pending:true,failed:false})
   }
-  async function ask(api,turn,json,control,learning=false){
-    const path='/api/platform/product'+(learning?'/learn':'')
+  async function ask(api,turn,json,control,learning=false,home=false){
+    turn.stop=()=>{turn.stopped=true;control.abort()}
+    const path=home?'/api/home/assistant':'/api/platform/product'+(learning?'/learn':'')
     let idle,reader,timedOut=false
     const timeout=()=>{timedOut=true;control.abort()}
-    const limit=setTimeout(timeout,300000)
+    const limit=setTimeout(timeout,130000)
     function alive(){clearTimeout(idle);idle=setTimeout(timeout,45000)}
     function finish(result,receipt){
-      if(!result || !('answer' in result || 'text' in result))throw Error('未收到完整回答，请重新提问。')
+      if(!result || !(home?'mode' in result:'answer' in result || 'text' in result))throw Error('未收到完整回答，请重新提问。')
       if(receipt)window.AiActivity.attach(result,receipt)
-      Object.assign(turn,result)
+      if(control.signal.aborted)throw new DOMException("Stopped","AbortError")
+      if(!home)Object.assign(turn,result)
       return result
     }
     alive()
@@ -34,20 +36,31 @@ window.ProductAnswer=(()=>{
         for(const frame of frames){
           if(!frame.startsWith('data:'))continue
           const ev=JSON.parse(frame.slice(5))
-          if(ev.type==='step')turn.steps.push({label:ev.label,elapsed:ev.elapsed_ms})
+          if(control.signal.aborted)throw new DOMException('Stopped','AbortError')
+          if(home && ev.type==='delta')turn.preview=(turn.preview||'')+ev.text
+          if(ev.type==='step'){
+            const step={stage:ev.stage,label:ev.label,elapsed:ev.elapsed_ms}
+            if(step.stage==='writing'&&turn.steps.at(-1)?.stage==='writing')turn.steps.pop()
+            turn.steps.push(step)
+          }
           if(ev.type==='error')throw Object.assign(Error(ev.message),{status:ev.status})
           if(ev.type==='done')return finish(ev.result,ev.receipt)
         }
       }
     }catch(e){
       turn.failed=true
-      if(timedOut)throw Error('问答等待超时，请重新提问。')
+      turn.preview=''
+      turn.retryable=turn.stopped||timedOut||!e.status||e.status>=500
+      if(timedOut)throw Error('等待超时，已保留原问题。')
+      if(turn.stopped)throw Error('已停止生成，原问题已保留。')
       if(e instanceof SyntaxError || e instanceof TypeError)throw Error('连接中断，请重新提问。')
       throw e
     }finally{
       clearTimeout(idle)
       clearTimeout(limit)
+      if(turn.failed&&!control.signal.aborted)control.abort()
       reader?.releaseLock()
+      turn.stop=null
       turn.elapsed=Date.now()-turn.started
       turn.pending=false
     }
@@ -81,7 +94,7 @@ window.ProductAnswer=(()=>{
       const doc=ref(null),opened=ref(false),error=ref(''),reader=ref(null),now=ref(Date.now())
       const raw=ref(false)
       const expanded=ref(p.turn.pending)
-      const last=computed(()=>p.turn.steps.at(-1)?.label||'正在连接知识库')
+      const last=computed(()=>p.turn.steps.at(-1)?.label||'正在连接服务')
       const elapsedText=ms=>ms<1000?(ms<1?'不到 1 毫秒':ms+' 毫秒'):(ms/1000).toFixed(1)+' 秒'
       const duration=computed(()=>elapsedText(p.turn.elapsed??Math.max(now.value-p.turn.started,p.turn.steps.at(-1)?.elapsed||0)))
       const rows=computed(()=>(p.turn.sources||[]).map(s=>({...s,external:external(s),links:zentaoLinks(s)})))
@@ -123,7 +136,7 @@ window.ProductAnswer=(()=>{
         anchor.scrollIntoView({block,inline:cell?'center':'nearest'})
       }
       watch(raw,()=>nextTick(locate))
-      return {doc,opened,reader,raw,error,expanded,last,duration,elapsedText,rows,read,close,locate}
+      return {doc,opened,reader,raw,error,expanded,last,duration,now,elapsedText,rows,read,close,locate}
     },
     template:`
       <details v-if="turn.pending||turn.steps.length||turn.failed" :open="turn.pending" @toggle="expanded=$event.target.open" class="pq-progress" :class="{running:turn.pending}">
@@ -136,6 +149,11 @@ window.ProductAnswer=(()=>{
         <small v-else-if="turn.pending">已提交问题，等待服务响应</small>
         <ai-receipt :result="turn"></ai-receipt>
       </details>
+      <div v-if="turn.pending" class="hc-live">
+        <span v-if="now-turn.started>=10000">{{now-turn.started>=30000?'可继续等待，或停止后重试。':'仍在处理中，无需重复提交。'}}</span>
+        <button type="button" v-if="turn.stop" @click="turn.stop()">停止生成</button>
+      </div>
+      <div v-if="turn.pending && turn.preview" class="hc-live-text" aria-live="off">{{turn.preview}}</div>
       <template v-if="!turn.pending&&!turn.failed">
         <div class="ap-answer pq-preview"><product-document :text="turn.answer||turn.text||''"></product-document></div>
         <ai-receipt v-if="!turn.steps.length" :result="turn"></ai-receipt>

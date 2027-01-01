@@ -1,5 +1,6 @@
 """Versioned work methods. Clients can select IDs, never supply system prompts or tools."""
 import re
+from fastapi import HTTPException
 from typing import Annotated
 
 from pydantic import AfterValidator, Field, StrictStr
@@ -120,6 +121,8 @@ def analyze(db, user, body, discussion):
                 result = gateway.complete(client, "workspace.methods", temperature=0.2, max_tokens=1800,
                                           messages=messages)
             answer = data_safety.redact(result.choices[0].message.content.strip())
+    except HTTPException:
+        raise
     except Exception:
         # Providers may be offline. Keep the original goal and a usable local checklist.
         pass

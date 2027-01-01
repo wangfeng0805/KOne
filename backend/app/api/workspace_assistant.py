@@ -1,9 +1,10 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Response, Request, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from ..ai_platform import interactive
 from ..db import get_db
 from . import home_context
 from ..services.ai_safety import check_request
@@ -46,7 +47,7 @@ def work_methods(response: Response, user: User = Depends(current_user)):
 
 
 @router.post("/assistant")
-def ask(body: Question, response: Response, db: Session = Depends(get_db), user: User = Depends(current_user)):
+def ask(body: Question, request: Request, response: Response, db: Session = Depends(get_db), user: User = Depends(current_user)):
     response.headers["Cache-Control"] = "private, no-store"
     if body.skill_mode == "direct" and body.skill_ids:
         raise HTTPException(422, "直接处理时请先移除所选工作方法")
@@ -55,6 +56,15 @@ def ask(body: Question, response: Response, db: Session = Depends(get_db), user:
     check_request(user.username, "home", body.question)
     if body.local_match and (not body.history or not body.history.folder_id):
         raise HTTPException(422, "本地资料仅限当前个人项目")
+    if "text/event-stream" in request.headers.get("accept", ""):
+        def produce(conn, actor, step):
+            step("scope", "正在核对任务范围和权限")
+            return _answer(conn, actor, body)
+        return interactive.stream_response(db, user, request.state, produce)
+    return _answer(db, user, body)
+
+
+def _answer(db, user, body):
     if body.history is not None:
         return home_context.respond(db, user, body)
     return desk.respond(db, user, body)

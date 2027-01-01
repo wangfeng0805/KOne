@@ -309,7 +309,7 @@ window.HomeDesk = (() => {
         <template v-for="(turn,i) in h.turns" :key="i">
           <article v-if="!turn.dismissed" :class="['hc-turn',turn.role]">
             <strong>{{turn.role==='user'?'你':turn.label||'产品数字员工'}}</strong>
-            <button type="button" class="hc-dismiss" :aria-label="turn.role==='user'?'关闭提问卡片':'关闭回复卡片'"
+            <button v-if="!turn.productAnswer?.pending" type="button" class="hc-dismiss" :aria-label="turn.role==='user'?'关闭提问卡片':'关闭回复卡片'"
               title="仅关闭这张卡片，保留对话记录" @click="dismiss(turn,$event)">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
             </button>
@@ -323,6 +323,10 @@ window.HomeDesk = (() => {
             <button v-if="turn.imported && canQa" class="hc-link" @click="$emit('cases')">查看用例库 →</button>
           </article>
         </template>
+        <article v-if="desk.s.progress" class="hc-turn assistant hc-stream">
+          <strong>小卡</strong>
+          <product-answer :turn="desk.s.progress" :api="api"></product-answer>
+        </article>
         <article v-if="doc && result" class="hc-result">
           <div class="hc-doc-head"><strong>{{doc.file.name}}</strong>
             <select v-if="doc.kind!=='auto'" aria-label="文档类型" :disabled="busy" :value="doc.kind" @change="analyze($event.target.value,true)">
@@ -392,6 +396,11 @@ window.HomeDesk = (() => {
         </div>
         <div v-if="doc" class="hc-model"><label><input type="checkbox" v-model="consent" :disabled="busy">用模型深入分析</label>
           <span>{{consent?'本次追问会提交文档节选和确认项，按平台模式可能使用云端模型。':'默认在本机分析，历史只保留摘要。'}}</span>
+        </div>
+        <div class="hc-live" v-if="!busy && h.error && desk.s.retry?.text===h.input">
+          <span role="status">{{h.error}}</span>
+          <button type="button" v-if="desk.s.retry.run" @click="desk.s.retry.run()">重新生成</button>
+          <button type="button" v-else @click="h.error='';focus()">修改问题</button>
         </div>
         <div class="ai-start-row">
           <div class="hc-tools">

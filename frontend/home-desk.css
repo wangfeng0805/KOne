@@ -165,3 +165,9 @@
 .hc-current p,.hc-current details{margin:6px 0 0;white-space:pre-wrap;max-height:9em;overflow:auto}
 .hc-current summary{cursor:pointer}
 .hc-current small{display:block;margin-top:5px}
+
+.hc-live{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0;color:#465f83;font-size:13px}
+.hc-live button{margin-left:auto;padding:6px 12px;border:1px solid #bdd0ef;border-radius:8px;background:white;color:#184eab;cursor:pointer;font:inherit}
+.hc-live button:hover,.hc-live button:focus-visible{background:#eaf2ff;border-color:#6696ee}
+.hc-live-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;max-height:38vh;overflow:auto}
+.hc-stream .pq-progress{margin-top:6px}

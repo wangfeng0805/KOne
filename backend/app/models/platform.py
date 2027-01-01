@@ -48,6 +48,14 @@ class WorkEvent(Base):
     amount: Mapped[int]
 
 
+class InteractiveUsage(Base):
+    """One balance per authenticated account and local calendar day across all model modes."""
+    __tablename__ = "ai_interactive_usage"
+    actor: Mapped[str] = mapped_column(String(64), primary_key=True)
+    day: Mapped[date] = mapped_column(primary_key=True)
+    tokens: Mapped[int] = mapped_column(BigInteger)
+
+
 class Run(Base):
     __tablename__ = "ai_runs"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid4().hex)

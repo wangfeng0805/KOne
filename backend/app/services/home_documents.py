@@ -10,6 +10,7 @@ from zipfile import ZipFile
 from fastapi import HTTPException
 
 from ..ai_platform import gateway
+from ..ai_platform.interactive_quota import QuotaExceeded
 from . import doc_parser, llm, uploads, work_skills
 from .smart_import import identify_header, module_label
 
@@ -311,5 +312,7 @@ def enrich(result, lines, question, answers, actor, key, *, skill_ids: list[str]
             raise ValueError
         result.update(mode="model", summary=answer[:2000])
         _add(result, "回答依据", [excerpt[i][:280] for i in dict.fromkeys(refs[:4])])
+    except QuotaExceeded as exc:
+        result["warnings"].append(exc.detail + "已保留本地分析。")
     except Exception:
         result["warnings"].append("模型暂未返回有原文依据的答案，已保留本地分析。")

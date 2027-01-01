@@ -153,6 +153,16 @@ def test_only_model_with_explicit_opt_in_and_no_tools(client, monkeypatch):
     r = upload(client, "PRD.md", text, use_model=True)
     assert r.json()["mode"] == "local" and r.json()["warnings"] and "private-error" not in r.text
 
+    from app.ai_platform.interactive_quota import QuotaExceeded
+
+    def limited(*args, **kwargs):
+        raise QuotaExceeded("本账号今日云端交互额度不足。")
+
+    monkeypatch.setattr(gateway, "complete", limited)
+    r = upload(client, "PRD.md", text, use_model=True)
+    assert r.json()["mode"] == "local"
+    assert "额度不足。已保留本地分析。" in str(r.json()["warnings"])
+
 
 def test_section_headings_and_placeholders(client):
     text = "# 退款\n## 验收标准\n金额准确到分\n## 用户角色\n待补充\n## 异常\n暂未确定"

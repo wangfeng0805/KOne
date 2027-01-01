@@ -103,7 +103,7 @@ def test_document_grant_checked_again_during_retry(monkeypatch,events):
     monkeypatch.setattr(llm,'OpenAI',lambda **kw:remote(send))
     monkeypatch.setattr(gateway,'sleep',lambda _:None)
     with use_mode('cloud'), gateway.collect('fixture'), gateway.job_retries(lambda _:None), pytest.raises(policy.DataPolicyError):
-        gateway.complete(gateway.MANAGED, 'product.answer',
+        gateway.complete(gateway.MANAGED, 'product.answer', max_tokens=1200,
                          messages=[{'role':'user','content':'前次引用 ek:34:5:6'}], citations=['br:12:7'])
     assert len(sent)==1 and len(decisions)>=2
     assert all(ids=={'br:12:7','ek:34:5:6'} for ids in decisions)
@@ -285,7 +285,7 @@ def test_cloud_retry_rechecks_real_project_grant(client, offline, monkeypatch, e
     monkeypatch.setattr(gateway, 'sleep', during_retry)
     with use_mode('cloud'), gateway.collect(actor), gateway.job_retries(lambda _: None):
         with pytest.raises(policy.DataPolicyError):
-            gateway.complete(gateway.MANAGED, 'product.answer', citations=[pid],
+            gateway.complete(gateway.MANAGED, 'product.answer', max_tokens=1200, citations=[pid],
                              messages=[{'role':'user','content':'查询退款规则'}])
     assert len(requests) == 1
     assert (actor, 'blocked', 'cloud_denied') in events

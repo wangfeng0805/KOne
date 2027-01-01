@@ -57,11 +57,12 @@ window.WorkspaceAssistant = (() => {
       }});
     function reset(){
       generation++;
+      s.progress?.stop?.();s.progress=null;s.retry=null;
       Object.assign(s,{visible:false,collapsed:false,context:{},input:'',focus:'',navigating:false});
       home.busy=false;
     }
     watch(user,reset,{flush:'sync'});
-    watch(libraryId,()=>{s.context={};s.focus='';s.visible=false;});
+    watch(libraryId,()=>{s.progress?.stop?.();s.progress=null;s.retry=null;s.context={};s.focus='';s.visible=false;});
     watch(page,where=>{
       if (s.navigating || !s.visible) return;
       if (where==='home') s.visible=false;
@@ -117,7 +118,8 @@ window.WorkspaceAssistant = (() => {
       const source=parse(text);
       const field=document.activeElement;
       const remember=()=>window.AssistMemory?.remember('home',text);
-      home.busy=true;home.error='';
+      home.busy=true;home.error='';s.retry=null;
+      let progress;
       try {
         const folder=home.folderId;
         const local=origin==='home'&&folder&&!choice&&!model&&personal;
@@ -131,14 +133,20 @@ window.WorkspaceAssistant = (() => {
           home.turns.push({role:'user',text},{role:'assistant',label:'本机查询',text:'仅本机查看，本轮不存入历史。',localId:local.show(card)});
           scroll();return;
         }
-        const data=await api('/api/home/assistant',{method:'POST',quiet:true,json:{
+        const payload={
           ...(card?.rows.length?{local_match:true}:{}),
           question:text, library_id:library, choice, context:choice?{}:scope,
           ...(origin==='home'?{skill_ids:home.skillIds||[],skill_mode:home.skillMode||'auto'}:{}),
           ...(origin==='home'?{history:{key:home.threadKey?.startsWith('task:')?home.threadKey:'',
             revision:home.threadRevision||0,folder_id:home.folderId||0}}:{}),
           source_kind:source?.kind||'', use_model:model
-        }});
+        };
+        const streaming=origin==='home'&&(payload.skill_ids.length||model);
+        if(streaming)progress=s.progress=window.ProductAnswer.start(text);
+        const data=streaming
+          ?await window.ProductAnswer.ask(api,progress,payload,new AbortController(),false,true)
+          :await api('/api/home/assistant',{method:'POST',quiet:true,json:payload});
+        if(progress && s.progress===progress)s.progress=null;
         if(!current())return;
         const localId=card&&local.show(card);
         if (data.mode==='handoff') {
@@ -181,8 +189,19 @@ window.WorkspaceAssistant = (() => {
           if (document.activeElement===document.body && field.isConnected && hint.value) field.focus({preventScroll:true});
         });
       } catch(e) {
-        if(generation===seq) home.error=e.message || '未能读取工作数据，请重试。';
+        if(generation===seq && library===libraryId.value && page.value===origin){
+          if(progress?.retryable){
+            home.input=text;
+            s.retry={text,run:()=>ask(text,choice,model)};
+          }
+          if(progress && e.status===429){
+            home.input=text;
+            s.retry={text};
+          }
+          home.error=e.message || '未能读取工作数据，请重试。';
+        }
       } finally {
+        if(s.progress===progress)s.progress=null;
         if(generation===seq) home.busy=false;
       }
     }

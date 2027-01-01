@@ -768,6 +768,7 @@ window.PlatformPanel = {
             <article v-for="(t,i) in turns" :key="i">
               <strong>{{t.q}}</strong><small v-if="t.attachments?.length">附件 · {{t.attachments.join('、')}}</small>
               <product-answer :turn="t" :api="api"></product-answer>
+              <el-button v-if="!busy && t.retryable && i===turns.length-1 && question===t.q" @click="ask()">重新生成</el-button>
               <small v-if="t.mode==='empty' && learning">仅搜索已向员工公开的标准资料，可联系产品负责人核对公开范围。</small>
               <small v-if="t.mode==='empty' && user.role==='admin'">可在「企业知识中心 → 管理语雀与飞书文档」检查产品助手授权。</small>
             </article>

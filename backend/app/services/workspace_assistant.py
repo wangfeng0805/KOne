@@ -113,6 +113,8 @@ def advise(q, actor, allowed):
         key = json.loads(res.choices[0].message.content)["intent"]
         if isinstance(key, str) and key in allowed:
             return key
+    except HTTPException:
+        raise
     except Exception:
         # The gateway meters failed attempts. Always keep the manual choices usable.
         pass

@@ -29,6 +29,7 @@ SCENES = {
     "guide.answer": "操作指引问答", "guide.image": "操作指引截图",
 }
 VISUAL = {"guide.image", "kasiqa.vision"}
+INTERACTIVE = {"workspace.intent", "workspace.methods", "product.answer"}
 PREFER_LOCAL = {"workspace.intent", "workspace.methods", "kasiqa.coverage", "kasiqa.vision", "product.answer", "product.review", "guide.answer"}
 CREDENTIALS = ("chat", "vision", "embed", "openai")
 OPENAI_BASE_URL = "https://api.openai.com/v1"
@@ -161,18 +162,20 @@ def recommendation_error(state):
     return credential_error("chat", key)
 
 
-def _cloud_default(scene):
-    image = scene in VISUAL
-    provider = "vision" if image else chat_provider()
+def _custom_model(scene):
     try:
         config = json.loads(settings.AI_TASK_MODELS_JSON)
         custom = config.get(scene) or (config.get("kasiqa.chat") if scene in
                                        {"kasiqa.generate", "kasiqa.analyze"} else None)
     except (ValueError, AttributeError):
         custom = None
-    model = settings.VISION_MODEL if image else settings.CHAT_MODEL
-    if isinstance(custom, str) and custom.strip():
-        model = custom.strip()
+    return custom.strip() if isinstance(custom, str) else ""
+
+
+def _cloud_default(scene):
+    image = scene in VISUAL
+    provider = "vision" if image else chat_provider()
+    model = _custom_model(scene) or (settings.VISION_MODEL if image else settings.CHAT_MODEL)
     if provider=="deepseek" and model=="deepseek-chat":
         model="deepseek-flash"
     return f"{provider}:{model}"
@@ -190,6 +193,9 @@ def choice(state, mode, scene):
         return CHATGPT_DEFAULTS[scene]
     if mode == "local" or (scene == "guide.image" and mode == "hybrid"):
         return "local:" + settings.LOCAL_CHAT_MODEL
+    if (mode == "hybrid" and scene in INTERACTIVE and settings.AI_ALLOW_CLOUD_DATA
+            and chat_provider() == "deepseek" and state.configured("chat")):
+        return _cloud_default(scene) if _custom_model(scene) else FLASH
     if mode == "hybrid" and settings.LOCAL_CHAT_MODEL and scene in PREFER_LOCAL:
         return "auto"
     return _cloud_default(scene)

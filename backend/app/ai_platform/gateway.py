@@ -12,7 +12,8 @@ from ..config import settings
 from ..db import SessionLocal
 from .records import Run
 from .interrupts import wait as sleep
-from . import activity, billing, data_safety, interrupts, model_settings, tracing
+from fastapi import HTTPException
+from . import activity, billing, data_safety, interrupts, model_settings, tracing, interactive, interactive_quota
 from .registry import AGENTS, Agent, prompt
 from .model_mode import CLOUD_MODES, current_mode
 from ..services import ollama
@@ -274,7 +275,7 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
     version = "guide.v1" if agent == "guide" else ("vision.v1" if task == "vision" else prompt(prompt_key)[1])
     state = model_settings.snapshot()
     mode = current_mode()
-    # UI events stream complete, filtered results. Do not expose unreviewed token streams.
+    # Only the gateway owns an upstream stream. Clients cannot request raw provider chunks.
     image_grant = allow_cloud_image if key == "guide.image" else settings.AI_ALLOW_CLOUD_IMAGES
     citations = tuple(citations or ())
     turn = data_safety.Turn(current_actor(), (*_evidence.get(), *citations),
@@ -301,7 +302,10 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
         if not routes:
             turn.reject("cloud_denied")
         data_safety.audit(turn.actor, "blocked", "cloud_fallback_denied")
+    guarded = key in model_settings.INTERACTIVE and evaluation_route is None
+    session = interactive.current() if guarded else None
     for i, route in enumerate(routes):
+        interactive.check()
         interrupts.checkpoint()
         provider, _, model = route.partition(":")
         kwargs["model"] = model
@@ -309,10 +313,19 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
             try:
                 with meter(provider, model, key, version, citations, kwargs,
                            trace_content=evaluation_route is None and turn.trace_content()) as result:
-                    response = turn.finish(ollama.complete(**kwargs))
+                    if session:
+                        session.step("model", "正在使用本地模型生成回答")
+                        preview = interactive.Preview(turn, key)
+                        response = turn.finish(ollama.complete(**kwargs, preview=preview))
+                        interactive.check()
+                    else:
+                        response = turn.finish(ollama.complete(**kwargs))
                     result.append(response)
                     return response
             except ollama.LocalModelError:
+                interactive.check()
+                if session and preview.text:
+                    raise HTTPException(502, "本地回答未完整生成，请重试。") from None
                 if (i+1 == len(routes) or current_mode()=="local" or client is None or
                     (client is MANAGED and not llm.route_ready(state, routes[i+1]))):
                     raise
@@ -334,13 +347,30 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
             # Re-read current grants after a queue wait, local failure or cloud backoff.
             if not turn.can_send():
                 turn.reject("cloud_denied")
+            interactive.check()
+            ticket = interactive_quota.reserve(current_actor(), kwargs) if guarded and client is MANAGED else None
             try:
                 with meter(provider, model, key, version, citations, kwargs,
                            trace_content=evaluation_route is None and turn.trace_content()) as result:
                     if client is MANAGED:
                         try:
                             with llm.cloud_client(provider,state) as active:
-                                response = _cloud_completion(active, provider, kwargs)
+                                interactive.check()
+                                if session:
+                                    session.step("model", f"正在使用 {model} 生成回答")
+                                if session and provider in ("deepseek", "openai"):
+                                    stream = _cloud_completion(active, provider, dict(kwargs, stream=True,
+                                        stream_options={"include_usage": True}, timeout=min(90, settings.CHAT_TIMEOUT)))
+                                    response = interactive.read_cloud(stream, turn, key)
+                                else:
+                                    response = _cloud_completion(active, provider, kwargs)
+                                if ticket:
+                                    usage = getattr(response, "usage", None)
+                                    ticket.settle(getattr(usage, "prompt_tokens", None),
+                                                  getattr(usage, "completion_tokens", None))
+                                interactive.check()
+                        except HTTPException:
+                            raise
                         except Exception as exc:
                             raise CloudFailure(exc, attempt) from None
                     else:
@@ -349,6 +379,11 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
                     result.append(response)
                     return response
             except CloudFailure as failure:
+                if session:
+                    interactive.check()
+                    if "超时" in str(failure):
+                        raise HTTPException(504, "模型等待超时，请重试。") from None
+                    raise HTTPException(502, str(failure)) from None
                 delay = DELAYS[attempt] if notify and failure.retryable and attempt<len(DELAYS) else 0
                 logging.getLogger(__name__).warning(
                     "Cloud failure job=%s scene=%s cause=%s status=%s attempt=%s delay=%s",

@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, defer, mapped_column
 from sqlalchemy.orm.exc import StaleDataError
 
-from ..ai_platform import data_safety, registry
+from ..ai_platform import data_safety, registry, interactive
 from ..db import Base, SessionLocal, get_db
 from ..models import GenerationJob, Library, User
 from ..models.platform import HomeItem
@@ -765,6 +765,7 @@ def respond(db, user, body):
     discussion = work_skills.recent(row.turns, current_mode()) if body.skill_ids else []
     data = workspace_assistant.respond(db, user, body, project_id=project_id,
                                        project_ids=w.projects.keys(), discussion=discussion)
+    interactive.check()
     if data.get("mode") not in ("data", "local", "analysis", "outline"):
         return data
     scope = type(body.context).model_validate(data.get("context", {})).model_dump(exclude_defaults=True)

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from . import gateway
+from . import gateway, interactive
 from .model_mode import current_mode
 from .registry import prompt, role_context
 from ..models import Space
@@ -115,8 +115,11 @@ def ask(db, user, question, conversation, *, attachment_text="", standard_only=F
                 refs = re.findall(r"\[(\d+)\]",text)
                 if refs and all(1 <= int(r) <= len(sources) for r in refs):
                     mode, answer = "model", text
+        except HTTPException:
+            raise
         except Exception:
             mode = "extract"
+        interactive.check()
         if progress:
             progress("verify", "复核引用版本和访问权限")
         db.expire_all()
@@ -125,6 +128,7 @@ def ask(db, user, question, conversation, *, attachment_text="", standard_only=F
         if (not knowledge_acl.reader(db, user.username, product=True, learn=standard_only)
                 or (not standard_only and "product" not in visible(db, user)) or current != sources):
             raise HTTPException(409, "资料或授权已变化，请重新提问")
+    interactive.check()
     with _lock:
         _history[key] = (monotonic()+1800, user.id, scope, (previous+[question])[-4:], current_mode())
         _history.move_to_end(key)

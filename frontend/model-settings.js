@@ -392,7 +392,7 @@ window.ModelSettings = {
             </span>
           </h2>
           <p>各模式独立保存。确认切换后，新请求立即生效。</p>
-          <p v-if="settings.mode==='hybrid'">自动选择时，本地任务失败可转云端。固定本地模型后不会转云端。</p>
+          <p v-if="settings.mode==='hybrid'">未单独配置时，首页意图识别、工作方法和产品问答优先使用已配置的 DeepSeek Flash。仅限本地的资料不会外发。选「自动」时本地优先，固定本地后不转云端。</p>
           <p v-if="settings.mode==='chatgpt'">{{gptSummary}}{{overrideCount?'当前有 '+overrideCount+' 个场景与默认设置不同，切换模式后仍会保留。':'可通过下拉框为单个场景选择其他模型。'}}</p>
           <p v-if="settings.mode==='chatgpt'&&settings.recommendation_error" class="ms-warning" role="alert">推荐搭配暂不可用。{{settings.recommendation_error}}</p>
           <p v-if="policyNote" :class="{'ms-warning':settings.cloud_data_allowed===false||settings.cloud_images_allowed===false}">{{policyNote}}</p>
