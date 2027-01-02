@@ -1711,7 +1711,7 @@ const workbenchApp = createApp({
           switchEmployee(existing.id);
           return;
         }
-        if (!memberBusy(existing) && !memberReading(existing)) return resumeJob(id);
+        if (!memberBusy(existing)) return resumeJob(id);
         return;
       }
       if (busy.value || memberReading(employee.value)) {
@@ -3465,26 +3465,29 @@ const workbenchApp = createApp({
       if (busy.value || employee.value !== origin) return;
       const design = hasExistingTask || designLocked.value || assignment.value ? [] : [...designSources.value];
       const typedUrl = (origin.state.ztUrl || '').trim();
+      const typedChat = typedUrl ? '' : (origin.state.chatInput || '');
       let owner = origin;
       if (hasExistingTask) {
         origin.state.ztUrl = '';
+        if (typedChat) origin.state.chatInput = '';
         const idle = employees.find(m => m !== origin && !memberBusy(m) && !memberReading(m) && !m.state.awaitingResult &&
           !m.state.jobId && !m.state.messages?.length && !m.state.chatInput && !m.state.pendingFiles?.length);
         owner = idle || createEmployee();
         switchEmployee(owner.id);
         owner.state.ztUrl = typedUrl;
+        owner.state.chatInput = typedChat;
       } else {
         resetChat(false, false, owner);
         owner.state.ztUrl = typedUrl;
+        owner.state.chatInput = typedChat;
       }
       const storyId = url.match(/(?:^#?|-(?:story)?view-|[?&]storyID=)([1-9]\d*)/i)?.[1];
       owner.state.ztReading = storyId ? '#' + storyId : '…';
       owner.state.ztLoading = true;
       owner.progress = statusLabels.reading;
       const request = {role:'user', text:note || '🔗 禅道需求：' + url, files:[], cards:[]};
-      owner.state.messages.push(request);
       const bot = reactive({ role: 'bot', case_step:1, text: '', cards: [], steps: ['正在读取禅道需求及需求中的语雀 / 飞书 / Figma 文档'], loading: true });
-      owner.state.messages.push(bot);
+      (owner.state.messages ||= []).push(request, bot);
       if (employee.value === owner) scrollDown();
       try {
         const r = await api('/api/zentao/story', { method: 'POST', json: { url, design_sources: design } });
