@@ -1164,6 +1164,8 @@ def analyze_archive_docs(
     )
     user_prompt = task_instruction + "\n\n" + "\n\n".join(blocks)
 
+    from ..ai_platform.activity_sources import archive_pin
+    pins = [archive_pin(d) for d in docs]
     record(
         db,
         actor,
@@ -1184,7 +1186,7 @@ def analyze_archive_docs(
             response = gateway.complete(
                 client,
                 "kasiqa.analyze",
-                citations=[f"archive:{d.id}" for d in docs],
+                citations=pins,
                 temperature=0.1,
                 max_tokens=2000,
                 messages=[

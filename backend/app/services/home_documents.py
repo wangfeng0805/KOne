@@ -301,6 +301,7 @@ def enrich(result, lines, question, answers, actor, key, *, skill_ids: list[str]
     try:
         with gateway.track(actor, "home-doc-" + uuid4().hex):
             reply = gateway.complete(llm.chat_client(), key, temperature=0, max_tokens=900,
+                                     citations=[f"home:{result['kind']}:{len(excerpt)}"],
                                      response_format={"type": "json_object"},
                                      messages=[{"role": "system", "content": system},
                                                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])

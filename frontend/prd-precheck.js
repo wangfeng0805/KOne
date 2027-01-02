@@ -46,7 +46,13 @@ window.PrdPrecheck = {
         if(controller.signal.aborted)return
         if(!['local','ai'].includes(result?.mode) || !Array.isArray(result.findings)
           || !Array.isArray(result.warnings) || (p.delivery && !result.token))throw Error('预检结果不完整，请重试。')
-        report.value=result
+        const cited=new Map()
+        for(const item of result.findings){
+          const rule=item.rule
+          if(rule?.title)cited.set(JSON.stringify([rule.title,rule.revision,rule.location]),
+            {kind:'rule',title:rule.title,revision:rule.revision,location:rule.location,usage:'cite'})
+        }
+        report.value={...result,sources:[...cited.values()]}
         emit('decision',{request,token:result.token})
       } catch(e) {
         if(controller.signal.aborted)return
@@ -88,7 +94,7 @@ window.PrdPrecheck = {
         </p>
       </div>
       <template v-if="report">
-        <ai-receipt :result="report"></ai-receipt>
+        <ai-receipt :result="report" :sources="report.sources"></ai-receipt>
         <div v-if="report.warnings.length" class="prd-check-warn">
           <p v-for="(warning,i) in report.warnings" :key="i">{{ warning }}</p>
         </div>

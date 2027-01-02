@@ -33,3 +33,19 @@
 .aia-receipt ol{padding-left:22px;margin:7px 0}
 .aia-receipt li+li{margin-top:6px}
 .aia-receipt li div{font-size:12px}
+/* Shared source treatments for the task timeline, inline receipts and personal activity. */
+.aia-sources,.aia-related{min-width:0;margin:5px 0;color:#526784;font-size:12px;line-height:1.6;text-align:left;overflow-wrap:anywhere}
+.jp-body .aia-sources,.jp-body .aia-related{grid-column:1/-1}
+.aia-source-group+.aia-source-group{margin-top:9px}
+.aia-sources .aia-purpose{display:block;margin-bottom:4px;font-weight:600;color:#465e7c}
+.aia-chips{display:flex;flex-wrap:wrap;gap:5px 6px}
+.aia-sources .aia-chip{display:inline-block;min-width:0;max-width:100%;border:1px solid #e0e8f3;background:#f4f7fb;color:#2f4662;padding:3px 9px;border-radius:13px;text-align:left;white-space:normal;overflow-wrap:anywhere;font:inherit}
+.aia-sources button.aia-chip,.aia-link{color:#2157af;cursor:pointer}
+.aia-sources button.aia-chip:hover,.aia-sources button.aia-chip[aria-expanded=true]{background:#e9f2ff;border-color:#99b5df}
+.aia-related .aia-link,.aia-sources .aia-link{margin:2px 6px 0 0;padding:3px 0;background:none;border:0;font:inherit;color:#2157af}
+.aia-link:hover{text-decoration:underline}
+.aia-sources button:focus-visible,.aia-related button:focus-visible{outline:2px solid #245abc;outline-offset:1px}
+.aia-preview{margin-top:6px;border-left:2px solid #7ba1d9;padding:7px 10px;background:#f4f8ff;white-space:pre-wrap}
+.aia-preview .aia-link{float:right}
+.aia-case-step{padding-top:6px}
+.aia-case-step span{display:block;padding-left:12px;color:#087456}

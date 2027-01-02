@@ -9,6 +9,7 @@ from PIL import Image, ImageOps
 from sqlalchemy.orm import Session
 
 from ..ai_platform import gateway
+from ..ai_platform.activity_sources import guide_pin
 from ..ai_platform.model_mode import CLOUD_MODES, current_mode
 from ..config import settings
 from ..db import get_db
@@ -72,7 +73,7 @@ def _guide_context(hits, article_id, question, picture):
         manual = {a["id"]: full(a) for a in guide.ARTICLES}
         text = encode(manual)
         if len(text) <= budget:
-            return text, manual.keys()
+            return text, manual
 
         # Keep every page identifiable. Include the selected chapter in full,
         # then add complete procedures from the ranked matches while they fit.
@@ -93,10 +94,10 @@ def _guide_context(hits, article_id, question, picture):
                 if len(candidate) <= budget:
                     manual[a["id"]] = full(a)
                     text = candidate
-            return text, manual.keys()
+            return text, manual
 
     manual = {a["id"]: full(a) for a in hits}
-    return encode(manual), manual.keys()
+    return encode(manual), manual
 
 
 @router.post("/ask")
@@ -128,7 +129,7 @@ def ask(response: Response, question: str = Form("", max_length=2000),
         audit(actor, 'blocked', 'image_consent')
         raise HTTPException(422, '云端模式发送截图前请先确认已遮挡敏感信息并授权本次传输')
     hits = guide.search(question, article_id)
-    text, keys = _guide_context(hits, article_id, question or "请解释截图中的页面、提示和下一步操作。", picture)
+    text, sections = _guide_context(hits, article_id, question or "请解释截图中的页面、提示和下一步操作。", picture)
     content = [{"type": "text", "text": text},
                {"type": "image_url", "image_url": {"url": picture}}] if picture else text
     scene = "guide.image" if picture else "guide.answer"
@@ -142,14 +143,14 @@ def ask(response: Response, question: str = Form("", max_length=2000),
         if client is None:
             raise RuntimeError("未配置场景模型")
         with gateway.track(actor) as records:
-            reply = gateway.complete(client, scene,
+            reply = gateway.complete(client, scene, citations=[guide_pin(k, v) for k, v in sections.items()],
                 model=settings.VISION_MODEL if picture else settings.CHAT_MODEL,
                 allow_cloud_image=allow_cloud_image,
                 temperature=0, max_tokens=_ANSWER_TOKENS, response_format={"type": "json_object"},
                 messages=[{"role":"system", "content":_INSTRUCTIONS}, {"role":"user","content":content}])
         obj = json.loads(reply.choices[0].message.content)
         answer = obj["answer"].strip()
-        refs = list(dict.fromkeys(k for k in obj.get("sources", []) if k in keys))[:3]
+        refs = list(dict.fromkeys(k for k in obj.get("sources", []) if k in sections))[:3]
         if not answer or not refs:
             raise ValueError("No grounded response")
         return dict(answer=answer, sources=_refs(refs), route="model", model=records[-1].model, fallback=False)

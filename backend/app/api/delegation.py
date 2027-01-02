@@ -17,7 +17,7 @@ from ..services.ai_safety import check_request
 from ..models import GenerationJob, Library, User
 from ..schemas import ChatRequest
 from ..services.work_skills import SkillIds
-from ..services import delegation, job_process, jobs, matrix_batches, review_files, turn_guard, yuque_agent
+from ..services import delegation, job_process, jobs, matrix_batches, process_sources, review_files, turn_guard, yuque_agent
 from ..services.audit import record
 from ..services.auth import require_qa
 
@@ -135,23 +135,25 @@ def _personal_intake(db: Session, job: GenerationJob, started: float) -> None:
         raise HTTPException(404, "用例库不存在")
     with job_process.operation("读取禅道需求和关联资料") as step:
         result = zentao.fetch_story(options["url"], db, job.owner)
+        jobs.story_job(db, job.owner, result, job=job)
+        step["sources"] = process_sources.collect(db, job, "read", [
+            process_sources.document(job, aid) for aid in result["attachment_ids"]])
         unresolved = sum(s.get("status") != "ok" or bool(s.get("scan_error")) for s in result["sources"])
         if unresolved:
             step.update(status="warning", detail=f"{unresolved} 项资料未读完整，请查看资料清单。")
-    jobs.story_job(db, job.owner, result, job=job)
     card = jobs.card_of(job, "zentao_story")
     card["home_note"] = options["note"]
     if not card["tasks"]:
         card["_phase"] = "done"
     job.status = "tasks"
-    # 沿用资料卡所在的消息。进度提示只给出数量，原始链接和详情留在资料清单中。
+    # 沿用资料卡所在的消息。进度只给出可见来源，原始链接和详情留在资料清单中。
     unresolved = sum(s.get("status") != "ok" or bool(s.get("scan_error")) for s in card["sources"])
     message = f"需求已读取，请确认资料。关联研发任务 {len(card['tasks'])} 项。"
     if unresolved:
         message += f"{unresolved} 项资料未读完整，请查看资料清单。"
     job.state["messages"][-1]["text"] = message
-    job.state["messages"][-1]["process"] = job_process.finish(
-        "需求已读取，请确认资料", f"关联研发任务 {len(card['tasks'])} 项。")
+    job.state["messages"][-1]["process"] = process_sources.store(job, job_process.finish(
+        "需求已读取，请确认资料", f"关联研发任务 {len(card['tasks'])} 项。"))
     tracing.read_snapshot(db, job, card, started)
     record(db, job.owner, "读取禅道需求", f"任务 {job.id}")
 

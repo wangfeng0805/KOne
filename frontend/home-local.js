@@ -195,7 +195,7 @@ window.HomeLocal = (() => {
             const rows=card.rows.filter((_,i)=>selected.value.includes(i));
             if(!rows.length)return;
             const result=await local.analyze(card,rows,cloud.value);
-            if(current()&&result)answer.value={text:result.answer,methods:result.methods,sources:rows.map(cite)};
+            if(current()&&result)answer.value={...result,sources:rows.map(cite)};
           }
         }catch(e){
           if(current()){
@@ -227,7 +227,8 @@ window.HomeLocal = (() => {
         <p v-if="error" class="hl-error" role="alert">{{error}}</p>
         <template v-if="answer">
           <strong>AI 分析 · 本轮</strong>
-          <p>{{answer.text}}</p>
+          <ai-receipt :result="answer" :excerpts="answer.sources"></ai-receipt>
+          <p>{{answer.answer}}</p>
           <skill-receipt :methods="answer.methods"></skill-receipt>
           <div v-for="(source,i) in answer.sources">[{{i+1}}] {{source}}</div>
         </template>

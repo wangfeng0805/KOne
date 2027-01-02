@@ -1159,6 +1159,7 @@ const workbenchApp = createApp({
     const loggingIn = ref(false);
     const meta = ref({ case_types: [], stages: [], statuses: {}, sources: {} });
     const libraryId = ref(1);
+    Vue.provide('activityAccess',{api,libraryId,canQA});
     watch(libraryId,()=>homeQuestion?.abort());
     const tree = ref([]);
     const treeRef = ref(null);
@@ -4195,6 +4196,8 @@ workbenchApp.config.errorHandler = error => { window.reportVueError?.(error); co
 workbenchApp.directive('ghost',window.AssistMemory.ghost);
 workbenchApp.component('visual-reading',window.VisualReview);
 workbenchApp.component('ai-activity',window.AiActivity.Drawer);
+workbenchApp.component('ai-related',window.AiActivity.Related);
+workbenchApp.component('ai-sources',window.AiActivity.Sources);
 workbenchApp.component('ai-receipt',window.AiActivity.Receipt);
 workbenchApp.component('product-answer',window.ProductAnswer.View);
 workbenchApp.component('skill-receipt',window.WorkspaceAssistant.SkillReceipt);

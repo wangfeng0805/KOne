@@ -1,6 +1,6 @@
 """Bounded per-reply execution summaries for the QA assistant.
 
-Only fixed labels and numeric observations enter this channel. The model gateway
+Only fixed labels, numeric observations and authorized source badges enter this channel. The model gateway
 owns its public metadata projection. Never copy raw SSE labels, diagnostics, tool
 arguments, exceptions, or a model's answer here.
 """
@@ -13,6 +13,7 @@ from time import monotonic
 from uuid import uuid4
 
 from ..ai_platform import activity, interrupts
+from . import process_sources
 
 _LIMIT = 96
 _current = ContextVar('qa_process', default=None)
@@ -43,7 +44,8 @@ class _Timeline:
                      detail=f'较早的 {self.omitted} 条记录已省略，仅保留最近 {_LIMIT} 条。')] if self.omitted else []
         return head + list(self.rows.values())
 
-    def publish(self, row):
+    def publish(self, row, sources=None):
+        row, public = process_sources.attach(row, sources) if sources else (row, row)
         with _lock:
             self.rows[row['id']] = row
             if len(self.rows) > _LIMIT:
@@ -53,7 +55,7 @@ class _Timeline:
                            next(iter(self.rows)))
                 del self.rows[key]
                 self.omitted += 1
-        self.emit(dict(type='process', event=row))
+        self.emit(dict(type='process', event=public))
 
     def end(self, label, detail, status):
         event = _row('result', label, detail, 'warning' if status=='ok' and self.warning else status)
@@ -88,38 +90,44 @@ def capture(emit, owner=None, job_id=None):
         _current.reset(token)
 
 
-def running(job):
+def capturing():
+    return _current.get() is not None
+
+
+def running(job, db=None):
     """Caller verifies ownership and current review permissions."""
-    return running_for(job.owner, job.id)
+    return running_for(job.owner, job.id, db)
 
 
-def running_for(owner, job_id):
+def running_for(owner, job_id, db=None):
     with _lock:
         timeline = _active.get((owner, job_id))
-        return timeline.snapshot() if timeline else []
+        rows = timeline.snapshot() if timeline else []
+    return process_sources.live(db, owner, job_id, rows)
 
 
-def checkpoint(card, label, detail='', status='ok'):
+def checkpoint(job, card, label, detail='', status='ok'):
     """Retain recent automatic batches together, not the whole growing matrix."""
     batch = finish(label, detail, status)
     if not batch:
         return
-    combined = card.get('batch_process', []) + batch
+    previous = card.get('batch_process', [])
+    combined = previous + batch
     omitted = sum(e.get('omitted', 0) for e in combined)
     events = [e for e in combined if not e.get('omitted')]
     omitted += max(0, len(events) - _LIMIT)
-    card['batch_process'] = events[-_LIMIT:]
+    card['batch_process'] = process_sources.store(job, events[-_LIMIT:], previous=previous)
     if omitted:
         summary = _row('step', '已省略较早步骤',
                        f'较早的 {omitted} 条记录已省略，仅保留最近 {_LIMIT} 条。', 'warning')
         card['batch_process'].insert(0, dict(summary, omitted=omitted))
 
 
-def mark(label, detail='', *, warning=False):
+def mark(label, detail='', *, warning=False, sources=None):
     timeline = _current.get()
     if timeline:
         timeline.warning |= warning
-        timeline.publish(_row('step', label, detail, 'warning' if warning else 'ok'))
+        timeline.publish(_row('step', label, detail, 'warning' if warning else 'ok'), sources)
 
 
 @contextmanager
@@ -145,7 +153,7 @@ def operation(label, detail='', *, kind='step'):
         status = changes.get('status', 'ok')
         timeline.warning |= status == 'warning'
         timeline.publish(dict(row, status=status, detail=changes.get('detail', detail),
-                              elapsed_ms=int((monotonic()-started)*1000)))
+                              elapsed_ms=int((monotonic()-started)*1000)), changes.get('sources'))
 
 
 def retry(event):

@@ -57,8 +57,9 @@ def test_guide_links_and_screenshot_context():
     # Leave room for the maximum normal question, the screenshot and response.
     question = "文" * 2000
     hits = guide.search(question, "credentials")
-    text, keys = _guide_context(hits, "credentials", question, True)
-    assert keys == guide.BY_ID.keys()
+    text, sections = _guide_context(hits, "credentials", question, True)
+    assert sections.keys() == guide.BY_ID.keys()
     assert len(text) + len(_INSTRUCTIONS) + 4096 + 1200 + 640 <= settings.LOCAL_CHAT_CONTEXT
     chapters = json.loads(text)["manual"]
+    assert chapters == sections
     assert all(step in chapters["credentials"] for step in guide.BY_ID["credentials"]["steps"])

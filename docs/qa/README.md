@@ -170,6 +170,16 @@ node backend/tests/operation-guide.cjs
 
 `KONE-REG-207` 至 `KONE-REG-210` 覆盖个人调用、权限隔离以及小卡的实时步骤和历史回看。在隔离库使用两个测试账号与模拟模型，分别执行 `test_ai_activity.py`、`test_job_process.py`、`test_matrix_batches.py` 和浏览器脚本 `ai-activity.cjs`、`job-process.cjs`、`matrix-batch-workbench.cjs`。搭配 `home-parallel.cjs` 核对并行提问，切换助手检查步骤和回复的归属。任务自动更新后，同一助手内的临时追问仍可见，重新打开任务后不保留。另需核对请求被拒绝时显示「处理失败」、未上报用量和长任务省略提示。
 
+用 `KONE-REG-321` 至 `KONE-REG-325` 核对来源。准备两条可区分的历史用例、一份退款 PRD 和可撤权的知识库文档，比较检索命中、生成参考、实际引用及复用结果。模拟版本变化、撤权、无明细的旧任务和只有摘要权限的账号。用两个账号交叉检查个人调用与任务权限。个人项目和产品工作空间各用独立授权的虚构文件。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_activity_sources.py tests/test_process_sources.py tests/test_operation_guide.py tests/test_guide_updates.py)
+node backend/tests/ai-process.cjs
+KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/ai-source-flow.cjs
+node backend/tests/archive-knowledge.cjs
+node backend/tests/operation-guide.cjs
+```
+
 ## 小卡中断与继续
 
 `KONE-REG-215` 覆盖小卡中断与继续。在隔离库运行 `test_job_interrupt.py` 和浏览器脚本 `job-interrupt.cjs`，模拟排队、「自己测试」后台读取、分段分析和草稿自检。在第 2 段等待时中断，刷新原对话后继续，核对从第 2 段重做，已保存的第 1 段只处理一次。确认其他助手、其他账号和新轮次不受影响。

@@ -141,7 +141,7 @@ def meter(provider, model, key, version, citations=(), params=None, *, trace_con
     sources = list(citations or _evidence.get())
     if ctx:
         # A blocked preflight belongs only in diagnostics, never the stream of sent calls.
-        event = (activity.begin(ctx[0], ctx[1], at, key, provider, model, version, len(sources))
+        event = (activity.begin(ctx[0], ctx[1], at, key, provider, model, version, sources)
                  if budget is None or budget.fits else None)
     try:
         if budget is not None and not budget.fits:
@@ -392,6 +392,9 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
         if not routes:
             turn.reject("cloud_denied")
         data_safety.audit(turn.actor, "blocked", "cloud_fallback_denied")
+    # Only the meter needs the narrower learning scope on replay. Keep the original
+    # provider policy, prompts and cloud grant checks independent of this marker.
+    pins = [f"learn:{ref}" for ref in citations] if standard_only else citations
     guarded = key in model_settings.INTERACTIVE and evaluation_route is None
     session = interactive.current() if guarded else None
     for i, route in enumerate(routes):
@@ -403,7 +406,7 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
             budget = estimate(provider, model, kwargs)
             _check_send()
             try:
-                with meter(provider, model, key, version, citations, kwargs, budget=budget,
+                with meter(provider, model, key, version, pins, kwargs, budget=budget,
                            trace_content=evaluation_route is None and turn.trace_content()) as result:
                     if session:
                         session.step("model", "正在使用本地模型生成回答")
@@ -450,7 +453,7 @@ def complete(client, key, *, citations=(), prompt_variant="", allow_cloud=True,
             ticket = (interactive_quota.reserve(current_actor(), kwargs, budget=budget)
                       if budget.fits and guarded and client is MANAGED else None)
             try:
-                with meter(provider, model, key, version, citations, kwargs, budget=budget,
+                with meter(provider, model, key, version, pins, kwargs, budget=budget,
                            retry=attempt > 0, fallback=i > 0 and attempt == 0,
                            trace_content=evaluation_route is None and turn.trace_content()) as result:
                     if client is MANAGED:

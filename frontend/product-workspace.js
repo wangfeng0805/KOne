@@ -347,7 +347,9 @@
                             <button class="pw-primary" :disabled="s.busy||!s.preview.question.trim()" @click="ctrl.send()">确认发送</button></div>
                         </section>
                         <div class="pw-answer" v-if="s.answer">
-                          <h3>AI 分析 · 请核对</h3><p>{{s.answer.answer}}</p>
+                          <h3>AI 分析 · 请核对</h3>
+                          <ai-receipt :result="s.answer" :excerpts="s.answer.sources"></ai-receipt>
+                          <p>{{s.answer.answer}}</p>
                           <skill-receipt :methods="s.answer.methods"></skill-receipt>
                           <small v-for="(source,i) in s.answer.sources">[{{i+1}}] {{source}}</small>
                         </div>

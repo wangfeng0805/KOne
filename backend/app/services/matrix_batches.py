@@ -143,7 +143,7 @@ def _enqueue(db, job, card, revision, retry_index=None):
 def progress(db, owner, job_id):
     def live(batch, status):
         return dict(batch, queued=status == JobStatus.QUEUED,
-                    batch_current=job_process.running_for(owner, job_id))
+                    batch_current=job_process.running_for(owner, job_id, db))
 
     row = db.query(GenerationJob.status, GenerationJob.state["matrix_run"]).filter(
         GenerationJob.id == job_id, GenerationJob.owner == owner,
@@ -189,6 +189,18 @@ def _current(job, run_id):
     return (job.status == JobStatus.ANALYSIS and active and active["analysis"]["run_id"] == run_id)
 
 
+def record_process(job, card, cursor):
+    """Report the actual attempted segment even when a retry did not advance the cursor."""
+    retry = card["analysis"].get("retry_index")
+    if retry is not None:
+        verified = card["parts"][retry].get("outcome") == "model_verified"
+        job_process.checkpoint(job, card, "单段重试完成" if verified else "单段重试待核对",
+                               f"第 {retry + 1} 段" + ("已提取原文依据。" if verified else "请核对原文和处理结果。"),
+                               "ok" if verified else "warning")
+    elif card["cursor"] > cursor:
+        job_process.checkpoint(job, card, "本批提取完成", f"资料已处理 {card['cursor']} / {card['total_parts']} 段。")
+
+
 def fail(owner, job_id, run_id, records=(), exc=None):
     with SessionLocal() as db:
         # A revoked project still needs its running marker cleared. Never read or return evidence here.
@@ -199,7 +211,7 @@ def fail(owner, job_id, run_id, records=(), exc=None):
         matrix.count_usage(card["analysis"], records)
         matrix.failed_attempt(card, exc)
         message = "本批分析失败，已保留此前进度。请检查模型和资料权限后重试。"
-        job_process.checkpoint(card, "本批分析未完成", message, "error")
+        job_process.checkpoint(job, card, "本批分析未完成", message, "error")
         _checkpoint(job, card, "failed", message)
         tracing.snapshot(db, job, "分批分析中断", {"analysis":card["analysis"],
                          "error":tracing.error_info(exc) if exc else message}, kind="error", status="error")
@@ -223,7 +235,8 @@ def _advance(owner, job_id, run_id):
             card = jobs.card_of(job, "coverage")
             revision, cursor = card["revision"], card["cursor"]
             retry = card["analysis"].get("retry_index") is not None
-            if card["analysis"]["status"] == "running":
+            attempted = card["analysis"]["status"] == "running"
+            if attempted:
                 delegation.check_access(db, job)
                 jobs.verify_files(db, owner, job.state["attachment_ids"])
                 from . import task_materials
@@ -242,9 +255,8 @@ def _advance(owner, job_id, run_id):
             delegation.check_access(db, job)
             matrix.check_source(db, job, saved)
             paused = saved["analysis"]["status"] == "pausing"
-            if card["cursor"] > cursor:
-                job_process.checkpoint(card, "本批提取完成",
-                                       f"资料已处理 {card['cursor']} / {card['total_parts']} 段。")
+            if attempted:
+                record_process(job, card, cursor)
             saved.update(card, revision=revision + 1)
             done = saved["cursor"] >= saved["total_parts"]
             status = "completed" if done else "paused" if paused or retry else "running"

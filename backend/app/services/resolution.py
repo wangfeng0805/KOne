@@ -20,7 +20,7 @@ from ..domain.text_rules import (
     image_addresses,
     mask_known_addresses,
 )
-from . import advice, coverage, fact_check, matrix, qa_model
+from . import advice, coverage, fact_check, job_process, matrix, process_sources, qa_model
 
 # Bound each request and re-check against the full sources, including omitted passages.
 _BATCH = 12
@@ -161,6 +161,11 @@ def questions(db, job, card):
     eligible = [q for q in qs if counts[q["id"]] == 1 and not _MANUAL.search(q["question"])
                 and mask_known_addresses(q, addresses) == q]
     sources, validate = fact_check.inspect(db, job, card, eligible, docs)
+    scope = matrix.context(dict(project=job.state.get("project", ""), confirmed=card))
+    matches = process_sources.knowledge(key[5:] for key in sources if key.startswith("rule:"))
+    if matches:
+        job_process.mark("查找待确认问题的依据", "已匹配相关知识，逐项核对适用条件。",
+                         sources=process_sources.collect(db, job, "match", matches, scope=scope))
     unresolved = [q for q in eligible if not fact_check.direct(q, sources)]
     proposals = _proposals("decision", unresolved, sources)
     current = validate()
@@ -192,6 +197,10 @@ def questions(db, job, card):
         value = "、".join(values)
         _record(card, q["question"], value, basis)
         answers.append(dict(id=q["id"], question=q["question"], answer=value))
+    if card["answer_rules"]:
+        cited = process_sources.knowledge(card["answer_rules"].values())
+        job_process.mark("引用知识库规则确认问题", f"已核对 {len(cited)} 项问题的规则依据。",
+                         sources=process_sources.collect(db, job, "cite", cited, scope=scope))
     return answers
 
 
@@ -322,7 +331,12 @@ def points(db, job, card, *, check_access=None):
                 sources[key] = dict(id=key, text=rules[key[5:]]["text"])
         proposals = _proposals("coverage", mask_known_addresses(list(items.values()), addresses),
                                mask_known_addresses(sources, addresses))
+        cited = []
         for row in group:
             key = row["id"]
             if key in items and key in proposals and _apply(db, job, row, items[key], proposals[key], sources, card):
                 card["pending_ids"].remove(key)
+                cited.extend(process_sources.knowledge(row.get("evidence_ids", [])))
+        if cited:
+            job_process.mark("引用规则核对测试点", f"已核对 {len(cited)} 个测试点的规则依据。",
+                             sources=process_sources.collect(db, job, "cite", cited))

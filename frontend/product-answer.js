@@ -98,6 +98,22 @@ window.ProductAnswer=(()=>{
       const elapsedText=ms=>ms<1000?(ms<1?'不到 1 毫秒':ms+' 毫秒'):(ms/1000).toFixed(1)+' 秒'
       const duration=computed(()=>elapsedText(p.turn.elapsed??Math.max(now.value-p.turn.started,p.turn.steps.at(-1)?.elapsed||0)))
       const rows=computed(()=>(p.turn.sources||[]).map(s=>({...s,external:external(s),links:zentaoLinks(s)})))
+      const excerpts=[]
+      const sources=computed(()=>{
+        const cited=new Set([...String(p.turn.answer||'').matchAll(/\[(\d+)\]/g)].map(m=>Number(m[1])))
+        return rows.value.map((s,i)=>({
+          index:i,title:'['+(i+1)+'] '+s.title,revision:s.revision,location:s.location,
+          kind:s.id?.startsWith?.('br:')?'rule':s.knowledge_type==='PRD'?'prd':'knowledge',
+          usage:p.turn.mode!=='model'?'match':cited.has(i+1)?'cite':'context'
+        }))
+      })
+      function locateSource(s){
+        const el=excerpts[s.index]
+        if(!el)return
+        el.open=true
+        el.querySelector('summary')?.focus({preventScroll:true})
+        el.scrollIntoView({block:'nearest'})
+      }
       let clock,request
       watch(()=>p.turn.pending,running=>{
         clearInterval(clock)
@@ -136,18 +152,19 @@ window.ProductAnswer=(()=>{
         anchor.scrollIntoView({block,inline:cell?'center':'nearest'})
       }
       watch(raw,()=>nextTick(locate))
-      return {doc,opened,reader,raw,error,expanded,last,duration,now,elapsedText,rows,read,close,locate}
+      return {doc,opened,reader,raw,error,expanded,last,duration,now,elapsedText,rows,read,close,locate,sources,excerpts,locateSource}
     },
     template:`
-      <details v-if="turn.pending||turn.steps.length||turn.failed" :open="turn.pending" @toggle="expanded=$event.target.open" class="pq-progress" :class="{running:turn.pending}">
+      <details v-if="turn.pending||turn.steps.length||turn.failed||sources.length" :open="turn.pending" @toggle="expanded=$event.target.open" class="pq-progress" :class="{running:turn.pending}">
         <summary><span>{{turn.pending?(expanded?'正在处理':last):turn.failed?'处理未完成':'处理过程'}}</span>
-          <small><template v-if="turn.steps.length">{{turn.steps.length}} 步 · </template>{{duration}}</small>
+          <small><template v-if="turn.steps.length">{{turn.steps.length}} 步 · </template>{{duration}}<template v-if="sources.length"> · {{sources.length}} 项来源</template></small>
         </summary>
         <ol v-if="turn.steps.length">
           <li v-for="(s,i) in turn.steps" :key="i"><span>{{s.label}}</span><small>{{elapsedText(s.elapsed)}}</small></li>
         </ol>
         <small v-else-if="turn.pending">已提交问题，等待服务响应</small>
-        <ai-receipt :result="turn"></ai-receipt>
+        <ai-sources v-if="sources.length" :sources="sources" :locate="locateSource"></ai-sources>
+        <ai-receipt v-if="expanded" :result="turn"></ai-receipt>
       </details>
       <div v-if="turn.pending" class="hc-live">
         <span v-if="now-turn.started>=10000">{{now-turn.started>=30000?'可继续等待，或停止后重试。':'仍在处理中，无需重复提交。'}}</span>
@@ -156,9 +173,9 @@ window.ProductAnswer=(()=>{
       <div v-if="turn.pending && turn.preview" class="hc-live-text" aria-live="off">{{turn.preview}}</div>
       <template v-if="!turn.pending&&!turn.failed">
         <div class="ap-answer pq-preview"><product-document :text="turn.answer||turn.text||''"></product-document></div>
-        <ai-receipt v-if="!turn.steps.length" :result="turn"></ai-receipt>
+        <ai-receipt v-if="!turn.steps.length&&!sources.length" :result="turn"></ai-receipt>
         <small v-if="turn.mode==='model'">AI 归纳，请核对引用原文</small>
-        <details v-for="(s,j) in rows" :key="s.id" :open="j===0 && turn.mode==='extract'" class="pq-source">
+        <details v-for="(s,j) in rows" :key="s.id" :ref="el=>excerpts[j]=el" :open="j===0 && turn.mode==='extract'" class="pq-source">
           <summary>[{{j+1}}] {{s.title}} · {{[s.project,s.product,s.module,s.version,s.environment].filter(Boolean).join(' / ') || '通用'}} · R{{s.revision}}</summary>
           <small v-if="s.summary_only">仅可查看已授权摘要</small>
           <div v-else class="pq-links">

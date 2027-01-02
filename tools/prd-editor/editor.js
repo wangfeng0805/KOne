@@ -502,7 +502,9 @@ export default {
           role:'assistant',
           content:res.answer || '',
           memories_used:res.memories_used || 0,
-          sources:res.sources || [],
+          receipt:window.AiActivity.receiptOf(res),
+          sources:(res.sources||[]).map(s=>({kind:'knowledge',title:s.title,location:s.product,
+            usage:window.AiActivity.receiptOf(res)?'context':'match'})),
         })
       }catch(e){
         aiMessages.value.push({role:'assistant', content:'小卡暂时无法回答：'+(e.message||'请稍后重试')})
@@ -950,14 +952,14 @@ export default {
         <div class="pd-ai-msgs">
           <div v-if="!aiMessages.length" class="pd-ai-empty">选中任意段落点「问问小卡」，或直接提问。小卡会结合本篇 PRD、AI 知识库与你的个人长期记忆为你解答。</div>
           <div v-for="(m,i) in aiMessages" :key="i" class="pd-ai-msg" :class="m.role">
+            <ai-receipt v-if="m.role==='assistant'" :result="m.receipt" :sources="m.sources"></ai-receipt>
             <div class="pd-ai-bubble">{{ m.content }}</div>
             <div v-if="m.role==='assistant'" class="pd-ai-meta">
               <span v-if="m.memories_used">已关联 {{ m.memories_used }} 条个人记忆</span>
-              <span v-if="m.sources && m.sources.length">参考 {{ m.sources.length }} 份知识库</span>
               <button type="button" @click="insertAiAnswer(m.content)">插入到文档</button>
             </div>
           </div>
-          <div v-if="aiLoading" class="pd-ai-loading">小卡正在思考…</div>
+          <div v-if="aiLoading" class="pd-ai-loading">小卡正在处理…</div>
         </div>
         <div class="pd-ai-input">
           <textarea v-model="aiInput" rows="2" placeholder="向小卡提问，Enter 发送…" @keydown.enter.exact.prevent="sendAskXiaoka()"></textarea>

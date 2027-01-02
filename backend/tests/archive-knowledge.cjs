@@ -156,6 +156,13 @@ const root = path.resolve(__dirname, '../../frontend');
           },
         });
       }
+      if (p === '/api/enterprise/features/501/synthesize' && method === 'POST') {
+        return route.fulfill({json:{
+          docs:[{index:1, id:101, title:docs[0].title, doc_updated_at:docs[0].doc_updated_at}],
+          prior_prd:{kind:'prd', title:'次卡', location:'合成前的现行稿', usage:'context'},
+          draft_prd:'每张次卡只能转赠一次 [文档1]。', warnings:[]
+        }});
+      }
       if (p === '/api/enterprise/archive/101/status' && method === 'PATCH') {
         statusPatch = route.request().postDataJSON();
         docs[0].status = statusPatch.status;
@@ -241,6 +248,9 @@ const root = path.resolve(__dirname, '../../frontend');
     await panel.getByRole('button', { name: '送入 AI 对比版本差异' }).click();
     await page.getByText('每张次卡一次').waitFor();
     assert.deepEqual(analyzePayload.doc_ids.sort(), [101, 102]);
+    const receipt = page.locator('.aia-receipt:visible');
+    await receipt.locator('summary').click();
+    await receipt.getByText(/\[文档2\] 次卡转赠规则 V1/).waitFor();
     await page.keyboard.press('Escape');
 
     // A previously selected archive was replaced by its reviewed PRD while the list was open.
@@ -295,6 +305,15 @@ const root = path.resolve(__dirname, '../../frontend');
     await fw.getByRole('heading', { name: '次卡' }).waitFor();
     await panel.getByRole('button', { name: '次卡转赠规则 V2' }).waitFor();
     await fw.getByRole('button', { name: /查看 \/ 编辑现行 PRD|维护 \/ AI 合成现行 PRD/ }).click();
+    await fw.getByRole('button', { name:'AI 合成现行 PRD', exact:true }).click();
+    const syn = page.getByRole('dialog', {name:/合成现行 PRD 初稿/});
+    await syn.getByRole('button', {name:'开始合成初稿'}).click();
+    await syn.locator('.aia-receipt summary').click();
+    await syn.getByText(/\[文档1\] 次卡转赠规则 V2/).waitFor();
+    await syn.getByText(/次卡 · 合成前的现行稿/).waitFor();
+    assert.equal(await syn.locator('.aia-chip').count(), 2);
+    await page.keyboard.press('Escape');
+    await syn.waitFor({state:'hidden'});
     await fw.getByRole('tab', { name: /关联文档 \(1\)/ }).click();
     await fw.getByText('次卡转赠规则 V2').waitFor();
     await fw.getByRole('tab', { name: /关联禅道需求 \(1\)/ }).click();

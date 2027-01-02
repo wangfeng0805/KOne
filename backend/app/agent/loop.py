@@ -13,7 +13,7 @@ from ..ai_platform import gateway, tracing
 from ..config import settings
 from ..domain.text_rules import image_addresses, mask_image_addresses, mask_known_addresses
 from ..models import Attachment, Library
-from ..services import job_process, task_materials, work_skills, zentao
+from ..services import job_process, process_sources, task_materials, work_skills, zentao
 from ..services.llm import chat_client, scene_client
 from ..services.modules import module_paths
 from ..services.turn_guard import StaleTurn
@@ -203,6 +203,7 @@ def _no_model_fallback(ctx: TurnContext, message: str, scene="kasiqa.chat") -> t
             return "当前无法检索，请核对模型配置、权限和任务阶段。", "none", []
         hits = result["cases"]
         step["detail"] = f"匹配到 {len(hits)} 条用例。"
+        step["sources"] = process_sources.tool(ctx, "search_cases", result)
     if not hits:
         return f"{notice}。没有检索到相关用例。", "none", []
     return f"{notice}。已按检索结果列出相关用例：", "case_list", [h["id"] for h in hits]
@@ -272,9 +273,15 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
     limit = task_materials.DIRECTORY_LIMIT
     att_prompt = (evidence if evidence is not None else
                   task_materials.directory(docs, limit=limit, question=message or "", confirmed=confirmed))
-    if all_att_ids:
+    if all_att_ids or docs:
+        observed = None
+        if ctx.stage == "question":
+            from types import SimpleNamespace
+            personal = scoped or SimpleNamespace(owner=user, state=dict(attachment_ids=all_att_ids))
+            observed = process_sources.collect(db, personal, "read",
+                [process_sources.document(personal, d.id, d.title) for d in docs if d.text])
         job_process.mark("整理输入资料", "按本批测试点读取依据。" if evidence is not None
-                         else f"整理 {len(all_att_ids)} 份资料，长文节选并保留末尾。")
+                         else f"整理 {len(docs)} 份资料，长文节选并保留末尾。", sources=observed)
     if doc_meta:
         ctx.confirmed_meta.setdefault("meta", {})
         for k, v in doc_meta.items():
@@ -386,6 +393,8 @@ def run_chat(db: Session, user: str, message: str, session_id: str,
                                     step["detail"] = f"返回 {count} 项。"
                             elif c.function.name == "propose_cases":
                                 step["detail"] = f"累计收到 {len(ctx.drafts)} 条候选草稿。"
+                            if not result.get("error") and c.function.name in ("get_case", "search_cases", "propose_cases"):
+                                step["sources"] = process_sources.tool(ctx, c.function.name, result)
                     messages.append({"role": "tool", "tool_call_id": c.id,
                                      "content": json.dumps(result, ensure_ascii=False, default=str)})
             if not finished:

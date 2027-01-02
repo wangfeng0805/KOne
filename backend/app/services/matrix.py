@@ -17,7 +17,7 @@ from ..domain.text_rules import (
     find_rule_conflicts,
     split_lines,
 )
-from . import job_process, matrix_recovery as recovery, required_coverage, source_windows
+from . import job_process, matrix_recovery as recovery, process_sources, required_coverage, source_windows
 from ..models import GenerationJob, Library, Profile, TestCase, User
 from . import advice, business_rules, coverage, decision_scope, design_assist, enterprise, regression_suggestions
 from .auth import require_qa
@@ -176,6 +176,8 @@ def _retired(row):
 def display(db, job, card):
     """Hydrate text only after checking access. Never keep passage bodies in job snapshots."""
     view = deepcopy(card)
+    if view.get("batch_process"):
+        view["batch_process"] = process_sources.replay(db, job, view["batch_process"])
     if "analysis" not in view and view.get("total_parts"):
         view["analysis"] = analysis_of(db, job, card)
     if "parts" in view:
@@ -324,6 +326,10 @@ def _extract(db, job, builder, windows, first, automatic, retry):
         state["message"],
     )
     references = design_assist.references(db, job, for_model=True)
+    if references:
+        job_process.mark("整理辅助设计资料", "已加入本批测试点提取输入。",
+                         sources=process_sources.collect(db, job, "context",
+                                                         process_sources.knowledge(r["id"] for r in references)))
     options = {"design_references": references} if references else {}
     if state.get("skill_ids"):
         options["skill_ids"] = state["skill_ids"]
@@ -331,8 +337,14 @@ def _extract(db, job, builder, windows, first, automatic, retry):
         options["database"] = False
     if automatic:
         options["stop_on_error"] = True
+
+    def report_batch(detail, stop):
+        docs = [process_sources.document(job, sid, name, f"字符 {a+1}–{b}")
+                for sid, name, a, b, text in windows[first:stop] if text]
+        job_process.mark("资料分段", detail, sources=process_sources.collect(db, job, "read", docs))
+
     if len(windows) <= 1 and not retry:
-        job_process.mark("资料分段", f"共 {len(windows)} 段，按已确认范围提取。")
+        report_batch(f"共 {len(windows)} 段，按已确认范围提取。", len(windows))
         return builder(*args, **options), len(windows)
     parts = source_windows.Batch()
     while n < len(windows):
@@ -352,7 +364,7 @@ def _extract(db, job, builder, windows, first, automatic, retry):
             break
     parts.bind(windows, first, n)
     while True:
-        job_process.mark("资料分段", f"本批处理第 {first+1}–{n} 段，共 {len(windows)} 段。")
+        report_batch(f"本批处理第 {first+1}–{n} 段，共 {len(windows)} 段。", n)
         try:
             rows = builder(*args, documents=parts, **options)
             break
@@ -475,7 +487,23 @@ def extend(db: Session, job: GenerationJob, card: dict, builder, *, automatic=Fa
         card["items"].append(row)
 
     new_items = len(card["items"]) - previous
-    job_process.mark("汇入覆盖矩阵", f"新增 {new_items} 个测试点，跳过 {len(rows)-new_items} 个已收录项。")
+    candidates = process_sources.cases(hit for p in rows for hit in p.get("candidates", []))
+    if candidates:
+        job_process.mark("列出历史用例候选", "请核对适用范围，再决定是否复用。",
+                         sources=process_sources.collect(db, job, "match", candidates))
+    suggestions = process_sources.knowledge(k for p in card["items"][previous:] for k in p["suggestions"])
+    if suggestions:
+        job_process.mark("列出知识库候选", "请对照本次需求核对推荐资料。",
+                         sources=process_sources.collect(db, job, "match", suggestions))
+    cited_docs = []
+    for row in card["items"][previous:]:
+        if citation := row.get("_citation"):
+            index, left, right = citation
+            sid, name, start, *_ = windows[index]
+            location = f"{row['id']} · 字符 {start + left + 1}–{start + right}"
+            cited_docs.append(process_sources.document(job, sid, name, location))
+    job_process.mark("汇入覆盖矩阵", f"新增 {new_items} 个测试点，跳过 {len(rows)-new_items} 个已收录项。",
+                     sources=process_sources.collect(db, job, "cite", cited_docs))
     count_usage(stats, gateway.pending_runs()[offset:])
     stats["batches"] += 1
     stats["error"] = ""

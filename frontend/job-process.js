@@ -28,6 +28,7 @@ window.JobProcess = (() => {
       const m=computed(()=>props.message)
       const live=computed(()=>!!m.value.loading)
       const expanded=ref(live.value)
+      const onlySources=ref(false)
       const now=ref(Date.now())
       const list=ref(null)
       const items=computed(()=>{
@@ -36,6 +37,10 @@ window.JobProcess = (() => {
         return labels.map((label,i)=>({id:i,label,status:i===labels.length-1&&live.value?'running':'legacy'}))
       })
       const calls=computed(()=>items.value.filter(e=>e.kind==='model'))
+      const hasAttempt=e=>e.kind==='model'&&e.references>0&&/^[0-9a-f]{32}$/.test(e.id)
+      const sourced=e=>e.sources?.length||hasAttempt(e)
+      const canFilter=computed(()=>items.value.some(sourced))
+      const sourceCount=computed(()=>items.value.reduce((n,e)=>n+(e.sources?.length||0),0))
       const last=computed(()=>items.value.at(-1))
       const omitted=computed(()=>items.value.some(e=>e.omitted))
       const state=computed(()=>{
@@ -61,8 +66,14 @@ window.JobProcess = (() => {
         return number(m.value.duration)?elapsed(m.value.duration):''
       })
       const status=e=>e.status==='running'&&!live.value?'未收到结果':states[e.status]
-      watch(m,()=>{expanded.value=live.value})
+      watch(m,()=>{expanded.value=live.value;onlySources.value=false})
       watch(live,running=>{expanded.value=running})
+      watch(canFilter,enabled=>{if(!enabled)onlySources.value=false})
+      watch(onlySources,()=>{
+        if(!list.value)return
+        list.value.scrollTop=0
+        list.value.closest('.jp-timeline')?.scrollIntoView({block:'nearest'})
+      },{flush:'post'})
       watch(()=>live.value&&m.value.startedAt,(active,_,cleanup)=>{
         if(!active)return
         now.value=Date.now()
@@ -71,13 +82,13 @@ window.JobProcess = (() => {
       },{immediate:true})
       // Follow the newest event while the reader is at the bottom. Do not interrupt scrolling up.
       watch([items,()=>items.value.length,last,expanded],()=>{
-        if(!expanded.value)return
+        if(!expanded.value||!live.value||onlySources.value)return
         const el=list.value
-        if(!el&&!live.value)return
         if(el&&el.scrollHeight-el.clientHeight-el.scrollTop>36)return
         nextTick(()=>{if(list.value)list.value.scrollTop=list.value.scrollHeight})
       },{immediate:true})
-      return {businessTitle,expanded,items,live,calls,state,phase,list,status,elapsed,totalTime,tally,number,omitted}
+      return {businessTitle,expanded,items,live,calls,hasAttempt,sourceCount,canFilter,sourced,onlySources,
+        state,phase,list,status,elapsed,totalTime,tally,number,omitted}
     },
     template:
     `<section class="jp-timeline" :class="'jp-'+state">
@@ -91,20 +102,27 @@ window.JobProcess = (() => {
             <span>{{omitted?'已显示 ':''}}{{calls.length}} 次模型调用</span>
             <span>{{tally(calls)}}</span>
           </template>
+          <span v-if="sourceCount" title="同一资料在不同步骤中分别计数">{{sourceCount}} 条来源记录</span>
           <span v-if="totalTime">{{totalTime}}</span>
         </span>
       </button>
-      <div v-if="expanded" class="jp-body">
-        <ol v-if="items.length" ref="list" aria-label="处理步骤" tabindex="0">
-          <li v-for="e in items" :key="e.id" :class="'jp-'+(e.status==='running'&&!live?'legacy':e.status)">
+      <div v-if="expanded" class="jp-body" :class="{'jp-filtered':onlySources}">
+        <div v-if="canFilter" class="jp-filter" role="group" aria-label="处理过程筛选">
+          <button type="button" :aria-pressed="!onlySources" @click="onlySources=false">全部步骤</button>
+          <button type="button" :aria-pressed="onlySources" @click="onlySources=true">只看来源</button>
+        </div>
+        <ol v-if="items.length" ref="list" :aria-label="onlySources?'包含来源的步骤':'处理步骤'" tabindex="0">
+          <li v-for="e in items" v-show="!onlySources||sourced(e)" :key="e.id" :class="'jp-'+(e.status==='running'&&!live?'legacy':e.status)">
             <span class="jp-label">{{e.label}}</span>
             <span class="jp-state">{{status(e)}}<span v-if="number(e.elapsed_ms)"> · {{elapsed(e.elapsed_ms)}}</span></span>
             <small v-if="e.detail">{{e.detail}}</small>
             <small v-if="e.kind==='model'" class="jp-model">
               <span v-if="e.route||e.model">{{[e.route,e.model].filter(Boolean).join(' · ')}}</span>
-              <span v-if="number(e.references)&&e.references>0">引用 {{e.references}} 项</span>
+              <span v-if="!hasAttempt(e)&&number(e.references)&&e.references>0">登记引用 {{e.references}} 项 · 未登记明细</span>
               <span v-if="e.status!=='running'">输入 {{number(e.input_tokens)?e.input_tokens:'未提供'}} · 输出 {{number(e.output_tokens)?e.output_tokens:'未提供'}} Token</span>
             </small>
+            <ai-related v-if="hasAttempt(e)" :event="e"/>
+            <ai-sources v-if="e.sources?.length" :sources="e.sources" :total="e.source_count"/>
           </li>
         </ol>
         <p v-else>{{live?'正在等待首条进度信息…':'本次未收到步骤记录，请查看下方消息。'}}</p>

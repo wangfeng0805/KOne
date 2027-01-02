@@ -12,7 +12,7 @@ from ..agent.tools import TurnContext, ask_user_decision
 from ..domain.cards import card_of
 from ..domain.enums import JobStatus, MatrixAction, RUNNING_JOB_STATUSES
 from ..models import Attachment, GenerationJob, RatingImage, User
-from . import advice, bugs, cases, decision_scope, design_assist, job_process, matrix, scope
+from . import advice, bugs, cases, decision_scope, design_assist, job_process, matrix, process_sources, scope
 from . import delegation as delegated_work
 from . import review_files, task_materials, zentao
 from .coverage import build_coverage, coverage_prompt, ExtractionFailed
@@ -145,7 +145,7 @@ def append(job, text, cards=(), role="bot", *, process=None):
         card["job_id"] = job.id
     message = {"role": role, "text": text, "cards": list(cards), "files": [], "steps": []}
     if process:
-        message["process"] = process
+        message["process"] = process_sources.store(job, process)
     job.state.setdefault("messages", []).append(message)
     save(job)
 
@@ -382,6 +382,9 @@ def chat_cards(db, job, action, message, emit, *, ocr_addresses=()):
     guidance = design_assist.guidance(references)
     if guidance:
         message += "\n\n" + guidance
+        job_process.mark("整理辅助设计资料", "已加入本轮输入，供选择测试角度。",
+                         sources=process_sources.collect(db, job, "context",
+                                                         process_sources.knowledge(r["id"] for r in references)))
     if ocr_addresses:
         from ..domain.text_rules import mask_known_addresses
         message = mask_known_addresses(message, ocr_addresses)
@@ -412,6 +415,10 @@ def decision(db, job, emit, files):
     docs = task_materials.read(db, files)
     manifest = task_materials.describe(docs)
     state["input_version"] = task_materials.revision(docs)
+    if docs:
+        read = [process_sources.document(job, d.id) for d in docs if d.text]
+        job_process.mark("读取任务资料", f"已读取 {len(read)} 份，需补齐 {manifest['blocked']} 份。",
+                         warning=bool(manifest["blocked"]), sources=process_sources.collect(db, job, "read", read))
     if manifest["blocked"]:
         ctx = TurnContext(db=db, user=job.owner, library_id=state["library_id"],
                           module_id=state["module_id"], attachment_ids=state["attachment_ids"])
@@ -422,7 +429,8 @@ def decision(db, job, emit, files):
     if "knowledge" in design_assist.selections(state) and "design_passage_ids" not in state:
         emit({"type": "step", "label": "匹配公司知识库"})
         ids = design_assist.match(db, job, files)
-        job_process.mark("匹配公司知识库", f"已匹配 {len(ids)} 条辅助设计资料。")
+        job_process.mark("匹配公司知识库", f"已匹配 {len(ids)} 条辅助设计资料。",
+                         sources=process_sources.collect(db, job, "match", process_sources.knowledge(ids)))
         state["design_passage_ids"] = ids
         save(job)
         db.commit()
@@ -554,9 +562,17 @@ def generate(db, job, emit, *, retry_missing=True):
             start += size
             continue
         emit({"type": "step", "label": f"生成测试点 {start+1}–{start+len(batch)} / {len(pending)}"})
-        job_process.mark("分批处理测试点", f"第 {start+1}–{start+len(batch)} 项，共 {len(pending)} 项。")
         enriched = matrix.attach_context(db,job,batch)
         excerpts, links = sources.batch(enriched)
+        pins = process_sources.cases(ref for p in enriched for ref in p["references"])
+        pins.extend(process_sources.knowledge(r["id"] for p in enriched for r in p["evidence"]))
+        for pid, citations in links.items():
+            for citation in citations:
+                sid, title, *_ = sources.windows[citation["part_index"]]
+                role = "关联限制" if citation["role"] == "constraint" else "原文"
+                pins.append(process_sources.document(job, sid, title, f"{pid} · {role} · {citation['location']}"))
+        job_process.mark("分批处理测试点", f"第 {start+1}–{start+len(batch)} 项，共 {len(pending)} 项。",
+                         sources=process_sources.collect(db, job, "context", pins))
         prompt = (("补充要求：" + note + "\n") if note else "") + coverage_prompt(enriched)
         prompt += ("\n按编号对照本批原文和适用例外，每条验收要求必须在对应步骤的预期结果中写明，"
                    "保留原文条件、数值、否定与例外。标题、步骤描述或笼统的操作成功不能替代可核对的预期。")
@@ -671,6 +687,10 @@ def record_generation(db, job, points, drafts):
     state = job.state
     reused_points = [p for p in points if p["selected"] and p["action"] == MatrixAction.REUSE]
     reused_ids = {key for p in reused_points for key in (p.get("case_ids") or [p.get("case_id")]) if key}
+    if reused_points:
+        refs = process_sources.cases(ref for p in reused_points for ref in p.get("references", []))
+        job_process.mark("复用历史用例", f"已为 {len(reused_points)} 个测试点复用 {len(reused_ids)} 条历史用例。",
+                         sources=process_sources.collect(db, job, "reuse", refs))
     record_work(db, job.owner, job=job, delegated=bool(state.get("delegation")), generated=len(drafts), reused=len(reused_ids))
     return len(reused_points)
 

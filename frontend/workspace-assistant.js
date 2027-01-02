@@ -174,6 +174,7 @@ window.WorkspaceAssistant = (() => {
         home.conversation='';
         if (s.visible) s.input=''; else home.input='';
         const result=data.mode==='local'?null:{...data,question:text,library};
+        if(result && progress?.steps.length)result.progress={steps:progress.steps,elapsed:progress.elapsed};
         home.turns.push({role:'user',text},{role:'assistant',label:data.label,text:data.answer,result,localId});
         if (data.context) {
           s.context=data.context;
@@ -198,6 +199,7 @@ window.WorkspaceAssistant = (() => {
             home.input=text;
             s.retry={text};
           }
+          if(s.retry && progress?.steps.length)s.retry.progress={steps:progress.steps,elapsed:progress.elapsed};
           home.error=e.message || '未能读取工作数据，请重试。';
         }
       } finally {
@@ -233,7 +235,7 @@ window.WorkspaceAssistant = (() => {
     template:`
       <div class="desk-result" :data-intent="result.intent">
         <small v-if="result.mode!=='outline'" class="desk-badge">{{result.mode==='model'?'模型建议 · 请确认':result.mode==='rule'?'请选择用途':result.mode==='analysis'?'方法分析 · 仅供参考':'业务数据直答 · 未调用模型'}}</small>
-        <ai-receipt :result="result"></ai-receipt>
+        <ai-receipt :result="result" :progress="result.progress"></ai-receipt>
         <skill-receipt :methods="result.methods"></skill-receipt>
         <div v-if="result.action==='collaboration' && desk.collab.enabled" class="desk-links">
           <button type="button" :disabled="desk.busy" @click="desk.collab.show()">打开任务协作</button>

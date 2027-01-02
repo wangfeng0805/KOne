@@ -72,6 +72,12 @@ def test_delegate_once_to_matrix(handoff, materials):
     assert client.get(path, headers=auth['qa2']).status_code == 404
     detail = client.get(path, headers=qa).json()
     assert detail['delegation']['delivery'] and detail['delegation']['sources'] == []
+    process = [row for m in detail['messages'] for row in m.get('process', [])]
+    sources = [s for row in process for s in row.get('sources', [])]
+    assert any(s['kind'] == 'prd' and s['revision'] == 1 and s['usage'] == 'read' for s in sources)
+    assert any(s['kind'] == 'story' and s['usage'] == 'cite' for s in sources)
+    assert not any(s['kind'] in ('case', 'knowledge', 'rule') for s in sources)
+    assert '旧版规则1' not in str(process) and '_pins' not in str(process)
     card, = [c for m in detail['messages'] for c in m['cards'] if c['type'] == 'coverage']
     assert card['cursor'] == card['total_parts'] and card['cursor'] >= 4
     for phrase in ('旧版规则1', '订单确认按钮', '相同订单号', '技术设计', 'Figma', '研发需求'):

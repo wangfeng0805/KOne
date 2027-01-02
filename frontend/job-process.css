@@ -35,10 +35,10 @@
 .jp-body p {padding:0 16px}
 .jp-state {font-size:12px; color:var(--tone)}
 .jp-running>.jp-label {color:var(--accent); font-weight:600}
-@container job (max-width:620px){
+@container job (max-width:796px){
   .jp-toggle {grid-template-columns:10px max-content minmax(0,1fr); column-gap:9px; padding:10px 12px}
   .jp-metrics {grid-row:2; grid-column:1/-1; column-gap:10px}
-  .jp-phase {margin-right:84px}
+  .jp-running .jp-phase {margin-right:84px}
   .jp-body ol {padding:4px 12px}
 }
 .case-progress { flex:none; padding:7px 18px; background:#f5f8ff; border-block:1px solid #dce5f4; font-size:13px; color:#415779; line-height:1.7; }
@@ -49,3 +49,17 @@
 .case-progress b { display:inline-block; min-width:155px; }
 .case-progress .finished b { color:#087456; }
 .case-progress [aria-current] { background:#e3edff; color:#174fb2; }
+.jp-filter {display:flex;align-items:center;gap:4px;padding:8px 12px 0}
+.jp-filter button {font:inherit;font-size:12px;line-height:1.6;color:var(--quiet);background:transparent;
+  border:0;border-radius:6px;padding:5px 11px;cursor:pointer}
+.jp-filter button:hover,.jp-filter button[aria-pressed=true] {background:#eaf1ff;color:#2057b8}
+.jp-filter button[aria-pressed=true] {font-weight:600}
+.jp-filter button:focus-visible {outline:2px solid var(--accent)}
+.jp-filtered ol {max-height:min(384px,42dvh)}
+/* Keep the already sticky conversation controls clear when navigating long lists. */
+.ai-msgs {scroll-padding-top:38px}
+@supports (height:1cqh) {
+  .ai-msgs:has(.jp-filter) {container-type:size}
+  .ai-msgs .jp-body:has(.jp-filter) ol {max-height:clamp(130px,100cqh - 161px,248px)}
+  .ai-msgs .jp-body.jp-filtered:has(.jp-filter) ol {max-height:clamp(130px,100cqh - 161px,384px)}
+}

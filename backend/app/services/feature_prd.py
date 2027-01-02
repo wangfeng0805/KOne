@@ -422,11 +422,13 @@ def ask_ai(db: Session, library_id: int, feature_id: int, user: User, *,
                                    **filters, **grant, limit=4)
         ids = [h["id"] for h in hits]
         kb_hits = enterprise.resolve(db, user.username, library_id, ids, **filters, **grant)
-    kb_sources = [{"id": s["id"], "title": s["title"], "product": s.get("product", "")} for s in kb_hits]
+    from ..ai_platform.activity_sources import clean, editor_pin
+    draft = editor_pin(feat)
+    kb_sources = [{"id": s["id"], "title": clean(s["title"]), "product": clean(s.get("product", ""))} for s in kb_hits]
 
     db.commit()  # release DB transaction before LLM call
 
-    client = llm.chat_client()
+    client = llm.scene_client(llm.chat_client(), "kasiqa.analyze")
     if client is None:
         fallback = (
             f"当前尚未配置对话大模型，无法实时生成分析。\n\n"
@@ -469,16 +471,16 @@ def ask_ai(db: Session, library_id: int, feature_id: int, user: User, *,
         with local_only(), gateway.track(user.username, f"prd-ask-{feature_id}"):
             resp = gateway.complete(
                 client,
-                "kasiqa.prd_ask",
+                "kasiqa.analyze",
                 model=settings.CHAT_MODEL,
-                citations=[s["id"] for s in kb_sources],
+                citations=[draft, *(s["id"] for s in kb_sources)],
                 temperature=0.2,
                 max_tokens=1800,
                 messages=msgs,
             )
         answer = (resp.choices[0].message.content or "").strip() or "暂未生成有效回答，请换一种问法重试。"
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(502, f"小卡暂时无法回答：{exc}") from None
+    except Exception:
+        raise HTTPException(502, "小卡暂时无法回答，请检查本地模型配置后重试。") from None
 
     require_model_docs(db, user, FeatureSpec, [feature_id])
     if kb_hits:

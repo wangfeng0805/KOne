@@ -187,9 +187,10 @@ window.HomeDesk = (() => {
           if(!r?.sections)throw new Error('未能读取分析结果，请重试。');
           const userText=confirm?Object.values(selected).filter(Boolean).join('、') || kinds[kind] : prompt;
           if(result.value && userText){
-            h.turns.push({role:'assistant',label:item.file.name,text:result.value.summary},{role:'user',text:userText});
+            h.turns.push({role:'assistant',label:item.file.name,text:result.value.summary,receipt:window.AiActivity.receiptOf(result.value),sources:result.value.sources},{role:'user',text:userText});
           }
           Object.assign(item,{answers,kind:r.kind==='unknown'?'auto':r.kind,intent:question});
+          if(r.mode==='model')r.sources=[{title:item.file.name,kind:r.kind==='prd'?'prd':'document',usage:'cite'}];
           result.value=r;
           Object.keys(selected).forEach(k=>delete selected[k]);
           if(!confirm)h.input='';
@@ -316,7 +317,7 @@ window.HomeDesk = (() => {
             <product-answer v-if="turn.productAnswer" :turn="turn.productAnswer" :api="api"></product-answer>
             <p v-else>{{turn.text}}</p>
             <skill-receipt v-if="turn.methods" :methods="turn.methods"></skill-receipt>
-            <ai-receipt :result="turn.receipt"></ai-receipt>
+            <ai-receipt :result="turn.receipt" :sources="turn.sources"></ai-receipt>
             <desk-result v-if="turn.result" :desk="desk" :result="turn.result"/>
             <local-results v-if="turn.localId&&turn.localId===local?.s.card?.id" :key="turn.localId" :card="local.s.card"/>
             <span v-if="turn.archived" class="muted">历史摘要 · 如需继续分析，请重新上传原文件。</span>
@@ -336,7 +337,7 @@ window.HomeDesk = (() => {
           <p v-if="doc.intent" class="hc-intent">{{doc.intent}}</p>
           <p>{{result.summary}}</p>
           <skill-receipt :methods="result.methods"></skill-receipt>
-          <ai-receipt :result="result"></ai-receipt>
+          <ai-receipt :result="result" :sources="result.sources"></ai-receipt>
           <div v-for="s in result.sections" :key="s.title" class="hc-section">
             <b>{{s.title}}</b><ul><li v-for="(item,i) in s.items" :key="i">{{item}}</li></ul>
           </div>
@@ -397,6 +398,7 @@ window.HomeDesk = (() => {
         <div v-if="doc" class="hc-model"><label><input type="checkbox" v-model="consent" :disabled="busy">用模型深入分析</label>
           <span>{{consent?'本次追问会提交文档节选和确认项，按平台模式可能使用云端模型。':'默认在本机分析，历史只保留摘要。'}}</span>
         </div>
+        <ai-receipt v-if="!busy && h.error && desk.s.retry?.text===h.input" :progress="desk.s.retry.progress"></ai-receipt>
         <div class="hc-live" v-if="!busy && h.error && desk.s.retry?.text===h.input">
           <span role="status">{{h.error}}</span>
           <button type="button" v-if="desk.s.retry.run" @click="desk.s.retry.run()">重新生成</button>

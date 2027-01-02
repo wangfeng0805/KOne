@@ -177,7 +177,9 @@ window.OperationGuide = {
       try {
         const data = await props.api('/api/guide/ask', {...options,method:'POST',body});
         if (!data.answer) throw Error('未收到回答，请重试');
-        result.value = {...data, text, withImage:!!image.value};
+        result.value = {...data, text, withImage:!!image.value,
+          chapters:(data.sources||[]).map(s=>({kind:'guide',title:s.title,id:s.id,
+            usage:data.route==='model'?'cite':data.route==='manual'?'read':'match'}))};
         question.value = '';
         removeImage();
       } catch (e) { error.value = e.message || '提交失败，请重试'; }
@@ -296,7 +298,7 @@ window.OperationGuide = {
                 <p class="og-question"><span v-if="result.withImage">[截图] </span>{{result.text}}</p>
                 <strong class="og-source-label">{{answerSource}}</strong>
                 <div class="og-answer">{{result.answer}}</div>
-                <ai-receipt :result="result"></ai-receipt>
+                <ai-receipt :result="result" :sources="result.chapters" :locate="s=>navigate(s.id)"></ai-receipt>
                 <section v-if="result.route==='data' && result.impact" class="og-impact" aria-label="暂缓明细">
                   <small>#{{result.impact.story}} · 第 {{result.impact.revision}} 版 · {{result.impact.updated_at}} 更新</small>
                   <a v-if="result.impact.items.length" target="_blank" rel="noopener noreferrer"

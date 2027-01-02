@@ -829,6 +829,11 @@ def synthesize_prd(
         user_prompt += f"\n当前已有现行口径供参考增量更新：\n{current}\n"
     user_prompt += "\n" + "\n\n".join(blocks)
 
+    from ..ai_platform.activity_sources import archive_pin, details, editor_pin
+    pins = [archive_pin(d) for d in docs]
+    prior = editor_pin(feat, prior=True) if (feat.current_prd or "").strip() else None
+    if prior:
+        pins.append(prior)
     record(db, actor, "AI合成功能点现行PRD", f"#{feat.id} · {feat.name}", f"基于 {len(docs)} 篇文档")
     db.commit()  # release DB transaction before calling LLM
 
@@ -843,7 +848,7 @@ def synthesize_prd(
             resp = gateway.complete(
                 client,
                 "kasiqa.analyze",
-                citations=[f"archive:{d.id}" for d in docs],
+                citations=pins,
                 temperature=0.1,
                 max_tokens=2400,
                 messages=[
@@ -857,7 +862,12 @@ def synthesize_prd(
         raise HTTPException(502, f"AI 合成失败：{exc}") from None
 
     check_origins()
-    return {"draft_prd": draft, "docs": doc_refs, "warnings": warnings}
+    result = {"draft_prd": draft, "docs": doc_refs, "warnings": warnings}
+    if prior:
+        visible = details(db, actor, "kasiqa.analyze", [prior])["sources"]
+        if visible:
+            result["prior_prd"] = visible[0]
+    return result
 
 
 def promote_feature(

@@ -1255,7 +1255,7 @@ window.ArchiveKnowledge = {
             <el-alert v-for="(w, i) in aiResult.warnings" :key="i" type="warning" :title="w" :closable="false" style="margin-bottom:8px"/>
             <article class="ak-ai-answer">
               <pre>{{ aiResult.answer }}</pre>
-              <ai-receipt :result="aiResult"></ai-receipt>
+              <ai-receipt :result="aiResult" :archives="aiResult.docs"></ai-receipt>
             </article>
           </template>
         </div>

@@ -30,7 +30,7 @@ from ..services.ai_safety import check_request
 from ..models import GenerationJob, DraftReceipt, RatingImage, User, TestCase
 from ..services import delivery_review, design_assist, matrix, matrix_batches, refinement, task_materials
 from ..schemas import ChatRequest
-from ..services import jobs, job_process, object_storage, regression_suggestions, yuque_agent
+from ..services import jobs, job_process, object_storage, process_sources, regression_suggestions, yuque_agent
 from ..services.auth import current_user, require_qa
 from ..services.zentao import story_command_id
 from ..services.uploads import max_upload_mb, read_screenshot
@@ -97,15 +97,17 @@ def running_process(job_id: str, response: Response, user: User = Depends(requir
             raise HTTPException(404, "任务不存在")
         if job.review:
             delivery_review.authorize_review(db, user, **job.review)
-        return dict(status=job.status, running_process=job_process.running(job))
+        return dict(status=job.status, running_process=job_process.running(job, db))
 
 
 @router.get("/jobs/{job_id}")
-def get_job(job_id: str, user: User = Depends(require_qa)):
+def get_job(job_id: str, response: Response, user: User = Depends(require_qa)):
+    response.headers["Cache-Control"] = "private, no-store"
     with SessionLocal() as db:
         job = jobs.load(db, user.username, job_id)
         messages = [dict(m, cards=[jobs.display_card(db, job, c) for c in m["cards"]])
                     for m in job.state["messages"]]
+        process_sources.replay_messages(db, job, messages)
         checkpoint = jobs.recovery_card(job)
         if checkpoint:
             if not messages or messages[-1]["role"] != "bot":
@@ -135,7 +137,7 @@ def get_job(job_id: str, user: User = Depends(require_qa)):
                   if k in assignment} if assignment else None
         return dict(summary(job, names), rating_images=jobs.rating_images(db, [job.id]).get(job.id, []),
                     personal_read=bool(job.state.get("personal_story") and not jobs.card_of(job, "zentao_story")),
-                    running_process=job_process.running(job), skill_ids=job.state.get("skill_ids", []),
+                    running_process=job_process.running(job, db), skill_ids=job.state.get("skill_ids", []),
                     delegation=public, library_id=job.state.get("library_id"), project=job.state.get("project",""), messages=messages,
                     design_sources=design_assist.selections(job.state))
 
@@ -351,8 +353,10 @@ def review_matrix(job_id: str, body: Review, user: User = Depends(require_qa)):
         if body.more and card.get("cursor",0)<card.get("total_parts",0):
             if job.state.get("delegation"):
                 raise HTTPException(409, "请使用分批分析继续委派任务")
-            with task_materials.bind(db, job):
+            with job_process.capture(lambda _: None, job.owner, job.id), task_materials.bind(db, job):
+                cursor = card["cursor"]
                 matrix.extend(db,job,card,jobs.build_coverage)
+                matrix_batches.record_process(job, card, cursor)
         card["revision"] = body.revision + 1
         jobs.save(job)
         tracing.snapshot(db, job, "核对覆盖矩阵", {"coverage":card}, kind="action")
@@ -449,7 +453,8 @@ def start_matrix_analysis(job_id: str, body: Review, user: User = Depends(requir
 
 
 @router.get("/jobs/{job_id}/matrix/analysis")
-def matrix_progress(job_id: str, user: User = Depends(require_qa)):
+def matrix_progress(job_id: str, response: Response, user: User = Depends(require_qa)):
+    response.headers["Cache-Control"] = "private, no-store"
     with SessionLocal() as db:
         return matrix_batches.progress(db, user.username, job_id)
 

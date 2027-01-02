@@ -171,7 +171,7 @@ window.FeatureWorkspace = {
     PrdPrecheck: window.PrdPrecheck,
     PrdPublication: window.PrdPublication,
     PrdEditor: Vue.defineAsyncComponent({
-      loader: () => import('/static/prd-editor.js?v=feishu-5').then(m => m.default),
+      loader: () => import('/static/prd-editor.js?v=feishu-6').then(m => m.default),
       loadingComponent: { template: '<p>正在加载编辑器…</p>' },
       errorComponent: { template: '<p role="alert">编辑器加载失败，请刷新后重试。</p>' },
     }),
@@ -784,7 +784,7 @@ window.FeatureWorkspace = {
         <el-button type="primary" :loading="synLoading" @click="runSynthesize">开始合成初稿</el-button>
         <template v-if="synResult">
           <el-alert v-for="(w, i) in synResult.warnings" :key="i" type="warning" :title="w" :closable="false" style="margin-top:8px"/>
-          <ai-receipt :result="synResult"></ai-receipt>
+          <ai-receipt :result="synResult" :archives="synResult.docs"></ai-receipt>
           <pre class="fw-syn-out">{{ synResult.draft_prd }}</pre>
         </template>
         <template #footer v-if="synResult">

@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import tuple_
+from sqlalchemy.orm import Session
 
 from .model_settings import SCENES
 from .records import Run
@@ -62,6 +63,8 @@ def label(scene, prompt='', trace=''):
     if scene == 'product.review' and (prompt or '').startswith('product.review.precheck.'):
         return 'PRD 预检'
     if scene == 'kasiqa.analyze' and trace:
+        if trace.startswith('prd-ask-'):
+            return 'PRD 问答'
         if trace.startswith('feat-syn-'):
             return '合成现行 PRD'
         if trace.startswith('archive-'):
@@ -102,7 +105,7 @@ def _publish(item):
 
 
 def begin(actor, trace, created, scene, provider, model, prompt, references):
-    item = _item(uuid4().hex, created, scene, provider, model, prompt, trace, references)
+    item = _item(uuid4().hex, created, scene, provider, model, prompt, trace, len(references))
     scope = _window.get()
     if scope:
         key, state = scope
@@ -113,7 +116,8 @@ def begin(actor, trace, created, scene, provider, model, prompt, references):
                     _live[key] = (actor, {}, deque(maxlen=_PAGE))
                 owner, running, _ = _live[key]
                 if owner == actor:
-                    running[item['id']] = item
+                    # Never append private reference keys to a published event or a receipt.
+                    running[item['id']] = (item, scene, tuple(references))
     _publish(item)
     return item
 
@@ -125,8 +129,9 @@ def finish(item, run):
     if scope:
         with _lock:
             slot = _live.get(scope[0])
-            if slot and slot[1].pop(item['id'], None):
-                slot[2].append(done)
+            pending = slot and slot[1].pop(item['id'], None)
+            if pending:
+                slot[2].append((done, pending[1], pending[2]))
                 state = scope[1]
                 if state is not None and slot[0] == getattr(state, 'metrics_actor', None):
                     # Only the current request's own attempts, not unrelated work
@@ -137,9 +142,10 @@ def finish(item, run):
 
 
 def receipt(state):
-    """Bounded summary for successful JSON responses. No IDs, payloads or raw errors."""
+    """Bounded summary for successful JSON responses. Only opaque attempt IDs, never source IDs or payloads."""
     keys = ('label', 'elapsed_ms', 'status', 'route', 'model', 'references', 'input_tokens', 'output_tokens')
-    events = [{k: r[k] for k in keys} for r in getattr(state, 'ai_recent', ())]
+    events = [{k: r[k] for k in keys} | ({"id": r["id"]} if r["references"] else {})
+              for r in getattr(state, 'ai_recent', ())]
     if events:
         payload = dict(total=state.ai_attempts, events=events)
         return base64.b64encode(json.dumps(payload, ensure_ascii=False, separators=(',',':')).encode()).decode()
@@ -153,8 +159,8 @@ def personal(db, actor, before='', failed=False):
         with _lock:
             for owner, active, finished in _live.values():
                 if owner == actor:
-                    running.extend(active.values())
-                    pending.extend(r for r in finished if not failed or r['status']=='error')
+                    running.extend(r for r, _, _ in active.values())
+                    pending.extend(r for r, _, _ in finished if not failed or r['status']=='error')
     query = db.query(Run).filter(Run.actor == actor, Run.status != 'blocked')
     if failed:
         query = query.filter(Run.status == 'error')
@@ -176,3 +182,19 @@ def personal(db, actor, before='', failed=False):
     return dict(running=sorted(running,key=order,reverse=True),
                 finishing=sorted((r for r in pending if r['id'] not in ids),key=order,reverse=True)[:_PAGE],
                 items=saved, next=rows[_PAGE-1].id if len(rows)>_PAGE else None)
+
+
+def sources(db: Session, actor: str, run_id: str) -> dict:
+    """Follow a single attempt from in-flight to flushed without trusting any client source ID."""
+    from . import activity_sources
+
+    with _lock:
+        live = next(((scene, refs) for owner, active, finished in _live.values() if owner == actor
+                     for row, scene, refs in (*active.values(), *finished) if row["id"] == run_id), None)
+    if live is None:
+        row = db.query(Run.agent, Run.task, Run.citations).filter(
+            Run.id == run_id, Run.actor == actor, Run.status != "blocked").first()
+        if not row:
+            raise HTTPException(404, "调用记录不可用，请刷新后重试。")
+        live = (f"{row.agent}.{row.task}", row.citations or [])
+    return activity_sources.details(db, actor, *live)
