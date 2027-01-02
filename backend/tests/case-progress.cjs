@@ -12,7 +12,9 @@ const coverage={job_id:job.id,type:'coverage',revision:1,cursor:2,total_parts:2,
   items:['按实付金额退款','重复退款拦截','退还已使用的优惠券'].map((point,i)=>({id:'T0'+(i+1),point,dimension:'退款',action:'新增',selected:true}))}
 const messages=[{role:'user',text:'为禅道需求 #3021 编写测试用例'},
   {role:'bot',text:'已读取需求和关联任务。',cards:[story],process:[{id:'a',kind:'step',label:'读取需求',status:'ok'}]},
+  {role:'user',text:'请基于禅道研发需求「会员退款规则」和已读取的资料，先确认归属菜单、版本与待定问题，再批量生成测试用例。'},
   {role:'bot',cards:[decision],process:[{id:'b',kind:'step',label:'核对测试范围',status:'ok'}]},
+  {role:'user',text:'确认需求，分析测试点'},
   {role:'bot',text:'请确认本次要覆盖的测试点。',cards:[coverage],process:[
     {id:'c',kind:'model',label:'向量化',model:'BAAI/bge',status:'ok'},
     {id:'d',kind:'step',label:'检索知识库',status:'ok',detail:'找到 1 份参考资料'},
@@ -50,14 +52,20 @@ const messages=[{role:'user',text:'为禅道需求 #3021 编写测试用例'},
     assert.equal(await nav.locator('.case-track button').count(),6)
     assert.match(await nav.innerText(),/已完成 4 \/ 6 步/)
     assert.match(await nav.locator('.case-track [aria-current]').innerText(),/审核范围/)
-    // Completed steps (1-4) auto-collapse; current step (5) auto-expands.
+    // Completed steps (1-4) auto-collapse along with their user prompts; current step (5) auto-expands.
     for(const n of [1,2,3,4])assert.equal(await section(n).evaluate(el=>el.open),false)
     assert.equal(await section(5).evaluate(el=>el.open),true)
+    assert.equal(await page.locator('.msg.user').count(),0)
+    assert.equal(await section(1).locator('.step-prompt').isVisible(),false)
+    assert.equal(await section(3).locator('.step-prompt').isVisible(),false)
+    assert.equal(await section(4).locator('.step-prompt').isVisible(),false)
     for(const [i,name] of ['读取需求','确认资料','分析与确认','提取测试点','审核范围'].entries()){
       const summary=section(i+1).locator(':scope > summary')
       assert.ok((await summary.innerText()).includes('第 '+(i+1)+' 步 · '+name))
       await jump(i+1).click()
       assert.ok(await section(i+1).evaluate(el=>el.open && el.contains(document.activeElement)))
+      if(i===2)assert.match(await section(3).locator('.step-prompt').innerText(),/会员退款规则/)
+      if(i===3)assert.match(await section(4).locator('.step-prompt').innerText(),/确认需求，分析测试点/)
       await summary.click()
       assert.equal(await section(i+1).evaluate(el=>el.open),false)
     }

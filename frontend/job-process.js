@@ -222,7 +222,10 @@ window.JobProcess = (() => {
       }
       return step
     }
-    return {current,done,steps,active:steps[current-1],forMessage}
+    const stepFor=m=>m?.cards?.some(c=>c.type==='coverage')?steps[3]:forMessage(m)
+    const foldsWithNext=i=>messages[i]?.role==='user'&&!!stepFor(messages[i+1])
+    const promptFor=i=>i>0&&foldsWithNext(i-1)?messages[i-1]:null
+    return {current,done,steps,active:steps[current-1],forMessage,foldsWithNext,promptFor}
   }
   const shouldOpenStep=step=>!step||step.state!=='done'||!!step.review
   const Step={
