@@ -17,6 +17,11 @@ window.JobProcess = (() => {
     return entries.filter(e=>!technical.test(e.label)||e.sources?.length||e.references||e.status!=='ok')
       .map(e=>({...e,label:plainLabel(e.label),detail:plainLabel(e.detail)}))
   }
+  function detailParts(text){
+    if(!text)return []
+    return String(text).split(/(https?:\/\/[^\s)）]+)/g).filter(Boolean)
+      .map(part=>/^https?:\/\//.test(part)?{href:part}:{text:part})
+  }
   function update(m,event){
     if(!event?.id||!event.label||!Object.hasOwn(states,event.status))return
     const entries=m.process
@@ -89,7 +94,7 @@ window.JobProcess = (() => {
         nextTick(()=>{if(list.value)list.value.scrollTop=list.value.scrollHeight})
       },{immediate:true})
       return {businessTitle,expanded,items,live,hasAttempt,sourceCount,canFilter,sourced,onlySources,
-        state,phase,list,status,elapsed,totalTime,number,omitted}
+        state,phase,list,status,elapsed,totalTime,number,omitted,detailParts}
     },
     template:
     `<section class="jp-timeline" :class="'jp-'+state">
@@ -112,7 +117,7 @@ window.JobProcess = (() => {
           <li v-for="e in items" v-show="!onlySources||sourced(e)" :key="e.id" :class="'jp-'+(e.status==='running'&&!live?'legacy':e.status)">
             <span class="jp-label">{{e.label}}</span>
             <span class="jp-state">{{status(e)}}<span v-if="number(e.elapsed_ms)"> · {{elapsed(e.elapsed_ms)}}</span></span>
-            <small v-if="e.detail">{{e.detail}}</small>
+            <small v-if="e.detail"><template v-for="(p,i) in detailParts(e.detail)" :key="i"><a v-if="p.href" class="jp-link" :href="p.href" target="_blank" rel="noopener noreferrer">{{p.href}}</a><template v-else>{{p.text}}</template></template></small>
             <small v-if="e.kind==='model'&&!hasAttempt(e)&&e.references>0">登记引用 {{e.references}} 项 · 未登记明细</small>
             <ai-related v-if="hasAttempt(e)" :event="e"/>
             <ai-sources v-if="e.sources?.length" :sources="e.sources" :total="e.source_count"/>

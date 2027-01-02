@@ -154,7 +154,7 @@ def operation(label, detail='', *, kind='step'):
         changes.update(status='stopped', detail='当前步骤已停止。')
         raise
     except BaseException:
-        changes.update(status='error', detail='未完成，请核对任务状态。')
+        changes.update(status='error', detail=f'未完成，请核对任务状态。{detail}' if detail else '未完成，请核对任务状态。')
         raise
     finally:
         status = changes.get('status', 'ok')

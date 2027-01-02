@@ -128,19 +128,30 @@ def _intake(db, job):
     return ""
 
 
+def _story_url(raw: str) -> str:
+    try:
+        info = zentao.parse_story_url(raw)
+    except Exception:
+        return ""
+    return info["url"] or f"{info['base_url']}story-view-{info['story_id']}.html"
+
+
 def _personal_intake(db: Session, job: GenerationJob, started: float) -> None:
     """首页自己测试只读取需求。关联任务、资料范围和后续分析都留给本人确认。"""
     options = job.state["personal_story"]
     if not db.get(Library, options["library_id"]):
         raise HTTPException(404, "用例库不存在")
-    with job_process.operation("读取禅道需求和关联资料") as step:
+    story_url = _story_url(options.get("url", ""))
+    detail = f"禅道地址：{story_url}" if story_url else ""
+    with job_process.operation("读取禅道需求和关联资料", detail) as step:
         result = zentao.fetch_story(options["url"], db, job.owner)
         jobs.story_job(db, job.owner, result, job=job)
         step["sources"] = process_sources.collect(db, job, "read", [
             process_sources.document(job, aid) for aid in result["attachment_ids"]])
         unresolved = sum(s.get("status") != "ok" or bool(s.get("scan_error")) for s in result["sources"])
         if unresolved:
-            step.update(status="warning", detail=f"{unresolved} 项资料未读完整，请查看资料清单。")
+            warn = f"{unresolved} 项资料未读完整，请查看资料清单。"
+            step.update(status="warning", detail=f"{warn}{detail}" if detail else warn)
     card = jobs.card_of(job, "zentao_story")
     card["home_note"] = options["note"]
     if not card["tasks"]:
@@ -169,9 +180,12 @@ def _fail_read(job_id, owner, exc, started, *, ticket_id):
         label = "委派需求读取失败" if delegated else "禅道需求读取失败"
         chat.log_job_failure(job, label, started, type(exc).__name__)
         reason = "读取未完成，请检查禅道编号、权限和连接后重试。"
+        raw_url = (delegated or job.state.get("personal_story") or {}).get("url", "")
+        story_url = _story_url(raw_url)
+        detail = f"{reason}禅道地址：{story_url}" if story_url else reason
         if delegated:
-            delegated["reason"] = reason
-        jobs.append(job, reason, process=job_process.finish(label, reason, "error"))
+            delegated["reason"] = detail
+        jobs.append(job, detail, process=job_process.finish(label, detail, "error"))
         tracing.snapshot(db, job, "读取委派需求失败" if delegated else label, {"error":tracing.error_info(exc)},
                          kind="error", status="error", start=started, summary=type(exc).__name__)
         db.commit()

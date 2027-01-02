@@ -101,7 +101,7 @@ const job={id:'one',title:'邮件对接',status:'decision',messages:[{role:'bot'
     await toggle.click()
     assert.doesNotMatch(await panel.innerText(),/正在等待/)
     const long=[{id:'omission',kind:'step',status:'warning',omitted:2,label:'已省略较早步骤'},...Array.from({length:30},(_,i)=>({...step,id:String(i)})),
-      {...attempt,id:'prior',model:'<b>Example</b>'.repeat(6),status:'error',detail:'<img src=x onerror=alert(1)>',reasoning_content:'PRIVATE',request:'SECRET'},
+      {...attempt,id:'prior',model:'<b>Example</b>'.repeat(6),status:'error',detail:'<img src=x onerror=alert(1)> 禅道地址：https://zentao.example.test/story-view-4482.html',reasoning_content:'PRIVATE',request:'SECRET'},
       finished,{...done,id:'end'}]
     job.messages.push({role:'bot',text:'回看测试点',process:long,cards:[],steps:['旧版状态']})
     await open()
@@ -113,6 +113,7 @@ const job={id:'one',title:'邮件对接',status:'decision',messages:[{role:'bot'
     assert.doesNotMatch(await panel.innerText(),/PRIVATE|SECRET|旧版状态/)
     assert.match(await panel.innerText(),/失败/)
     assert.equal(await panel.locator('img').count(),0)
+    assert.equal(await panel.locator('a.jp-link').getAttribute('href'),'https://zentao.example.test/story-view-4482.html')
     await page.setViewportSize({width:390,height:844})
     await shot('activity-phone')
     assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().width<=390))

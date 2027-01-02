@@ -165,6 +165,9 @@ def test_read_retry_is_personal_and_keeps_job(client, queue, monkeypatch):
         assert event.story_id == "4482"
     assert failed["status"] == "failed" and failed["retryable"] and failed["personal_read"]
     assert "上游错误详情" not in str(failed)
+    proc = failed["messages"][-1]["process"]
+    assert any("story-view-4482.html" in e.get("detail", "") for e in proc if e["label"] == "读取禅道需求和关联资料")
+    assert any("story-view-4482.html" in e.get("detail", "") for e in proc if e["label"] == "禅道需求读取失败")
     assert client.post(f"/api/zentao/delegate/{jid}/retry").status_code == 409
     retried = client.post(retry)
     assert retried.status_code == 202 and retried.json() == dict(job_id=jid, status="reading")
