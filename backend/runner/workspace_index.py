@@ -466,7 +466,8 @@ class Index:
                     if file == self.storage or len(str(file)) > 1000:
                         continue
                     try:
-                        info = entry.stat(follow_symlinks=False)
+                        # Windows DirEntry caches zero file IDs and link counts.
+                        info = file.lstat() if os.name == "nt" else entry.stat(follow_symlinks=False)
                         if _linked(info) or (single_file and not os.path.samestat(expected, info)):
                             continue
                         if stat.S_ISDIR(info.st_mode):

@@ -137,3 +137,36 @@ def bundle():
         "Content-Disposition": 'attachment; filename="kasi-workspace.pyz"',
         "Cache-Control": "no-store",
     })
+
+
+# Published out of band by the release operator. Never serve user-provided paths.
+INSTALLERS = {
+    "windows": "KasiOne-Setup.exe",
+    "mac-arm64": "KasiOne-AppleSilicon.dmg",
+    "mac-intel": "KasiOne-Intel.dmg",
+}
+
+
+def _installer(platform):
+    from pathlib import Path
+    if platform in INSTALLERS:
+        path = Path(settings.DATA_DIR) / "workspace-installers" / INSTALLERS[platform]
+        if not path.is_symlink() and path.is_file() and path.stat().st_size:
+            return path
+    return None
+
+
+@router.get("/installers")
+def installers(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return [name for name in INSTALLERS if _installer(name)]
+
+
+@router.get("/installers/{platform}")
+def download_installer(platform: str):
+    from fastapi.responses import FileResponse
+    path = _installer(platform)
+    if not path:
+        raise HTTPException(404, "该系统的安装包暂未发布，请联系管理员")
+    return FileResponse(path, filename=path.name, media_type="application/octet-stream",
+                        headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
