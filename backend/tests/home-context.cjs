@@ -169,7 +169,8 @@ async function main({page,origin,token,errors,questions}) {
     await rail.locator('.hcx-folder.chosen').getByText('会员卡系统',{exact:true}).waitFor();
     await side('新任务');
     const asked=page.waitForResponse(r=>r.url()===origin+'/api/home/assistant');
-    await button('查研发进度',home).click();
+    await button('更多操作',home.locator('.ai-native-shortcuts')).click();
+    await page.locator('.home-more-menu:visible').getByRole('menuitem',{name:'查研发进度',exact:true}).click();
     const {thread,intent}=await (await asked).json();
     assert.equal(intent,'progress');
     assert.ok(thread.key);

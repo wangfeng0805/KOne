@@ -99,8 +99,6 @@ window.HomeDesk = (() => {
       // 仅在开始新对话时推荐问题。写 PRD 已有独立入口，页面导航始终保留。
       const questions=computed(()=>doc.value||active.value||hasVisibleTurns.value ? [] :
         p.desk.shortcuts.filter(a=>a.intent!=='prd'));
-      const progress=computed(()=>questions.value.find(a=>a.intent==='progress'));
-      const moreQuestions=computed(()=>questions.value.filter(a=>a!==progress.value));
       const enabled=computed(()=>p.capabilities.length>0||p.desk.actions.length>0);
       const hasChoices=computed(()=>Object.values(selected).some(v=>v.trim()));
       const accept=computed(()=>'.pdf,.docx,.md,.txt'+(p.canQa?',.xlsx,.csv':''));
@@ -277,7 +275,7 @@ window.HomeDesk = (() => {
         if(doc.value)return analyze(r.target);
         focus();
       }
-      return {pw,local,restart,progress,moreQuestions,icons,kinds,presets,panels,tools,documents,methods,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
+      return {pw,local,restart,questions,icons,kinds,presets,panels,tools,documents,methods,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
         busy,localOnly,enabled,consent,hasChoices,attach,detach,submit,clear,analyze,open,close,panel,search,problem,visible,
         loading,editing,pick,remove,save,edit,sheet,title,dismiss,focus,
         importDoc:()=>sheet(toCSV(doc.value.file.name,result.value.cases))};
@@ -406,20 +404,17 @@ window.HomeDesk = (() => {
       <slot v-if="!doc && !active && !localOnly" name="suggestions"></slot>
       <slot></slot>
       <nav class="ai-native-shortcuts" aria-label="常用工作">
-        <button v-if="progress" type="button" :disabled="busy" @click="desk.ask(progress.label,progress.intent)">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 17 6-6 4 4 8-9m-6 0h6v6"/></svg>{{progress.label}}
-        </button>
-        <slot name="resume"></slot>
+        <slot name="shortcuts"></slot>
         <el-dropdown ref="moreMenu" trigger="click" placement="bottom" popper-class="home-more-menu" max-height="min(300px, 48dvh)">
           <button type="button" @keydown.esc.stop="$refs.moreMenu.handleClose()" @keydown.tab="$refs.moreMenu.handleClose()">
             更多操作<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           <template #dropdown>
             <el-dropdown-menu>
-              <li v-if="moreQuestions.length" role="group" aria-label="快捷提问">
+              <li v-if="questions.length" role="group" aria-label="快捷提问">
                 <strong>快捷提问</strong>
                 <ul role="presentation">
-                  <el-dropdown-item v-for="action in moreQuestions" :key="action.intent" :disabled="busy"
+                  <el-dropdown-item v-for="action in questions" :key="action.intent" :disabled="busy"
                     @click="desk.ask(action.label,action.intent)">{{action.label}}</el-dropdown-item>
                 </ul>
               </li>

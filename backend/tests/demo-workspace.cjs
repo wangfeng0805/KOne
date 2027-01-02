@@ -114,7 +114,8 @@ async function rehearsal(run) {
           const more=shortcuts.getByRole('button',{name:'更多操作',exact:true});
           const menu=page.locator('.home-more-menu:visible');
           const item=name=>menu.getByRole('menuitem',{name,exact:true});
-          await shortcuts.getByRole('button',{name:'查研发进度',exact:true}).click();
+          await more.click();
+          await item('查研发进度').click();
           await page.getByText('与我相关的需求共',{exact:false}).first().waitFor();
           await page.reload();
           await more.click();

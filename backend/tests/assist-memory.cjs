@@ -72,9 +72,10 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     await page.goto(origin);
     await input.waitFor();
     assert.equal(await page.evaluate(()=>!!window.AssistMemory),true);
-    assert.equal(await shortcuts.getByRole('button').count(),3);
+    assert.deepEqual(await shortcuts.getByRole('button').allInnerTexts(),['继续对话','用例库','知识库','更多操作']);
     await input.fill('保留未提交的问题');
     await more.click();
+    await menu.getByRole('menuitem',{name:'查研发进度',exact:true}).waitFor();
     await menu.getByRole('menuitem',{name:'近一周发版风险',exact:true}).waitFor();
     await menu.getByRole('menuitem',{name:'研发决策驾驶舱',exact:true}).waitFor();
     await more.click();
