@@ -47,8 +47,11 @@
   const diagramHead=/^(?:(?:graph|flowchart)\s+(?:TD|TB|LR|RL|BT)\b|stateDiagram(?:-v2)?\s*$|%% @kone-diagram )/i
   function parse(text,location){
     const lines=text.replace(/\r\n?/g,'\n').split('\n'),blocks=[]
+    // 检索片段若恰好从长链接中间截断，首行会出现残缺的 URL 尾巴（如 html#/mainrouter?...）），展示时跳过。
+    let i=0
+    if(lines.length>1 && !/[\u4e00-\u9fa5]/.test(lines[0]) && /^[^(\s]*[?&#][^\s]+\)\s*$/.test(lines[0].trim())) i=1
     let fence=''
-    for(let i=0;i<lines.length;){
+    for(;i<lines.length;){
       const line=lines[i]
       const delimiter=line.trimStart().match(/^(```|~~~)/)?.[0]
       // 先识别完整图块，避免把分支标注里的竖线当成表格。保留围栏在内的引用行范围。
@@ -122,7 +125,7 @@
     return imageParts(text).flatMap(part=>{
       if(!part.ref)return formatted(part.text)
       const picture=media.index.get(part.ref)
-      const label=part.alt||picture?.alt||'图片'
+      const label=(part.alt||picture?.alt||'图片').replace(/^['"]+|['"]+$/g,'') || '图片'
       const external=/^(?:https?:)?\/\//i.test(part.ref)
       if(!picture||external)return h('span',{class:'pq-unavailable'},label+(external?' · 外链图片未加载':' · 暂不可用'))
       return h(window.ProductMedia.Figure,{session:media,picture,label})
@@ -130,18 +133,25 @@
   }
 
   function grid(t,line,media){
-    // 裁剪工作表和无表头片段末尾全空列，避免 26 列空表格撑破卡片。
-    let maxCol=0
-    for(const r of t.rows){
-      for(let j=r.cells.length-1;j>=0;j--){
-        if(r.cells[j]){ if(j+1>maxCol) maxCol=j+1; break }
+    // 裁剪工作表末尾全空列，以及无表头片段中整列全空的列，避免空表格撑破卡片。
+    const width=Math.max(t.header?.length||0,...t.rows.map(r=>r.cells.length))
+    let keep=Array.from({length:width},(_,j)=>j)
+    if(t.sheet){
+      let maxCol=0
+      for(const r of t.rows){
+        for(let j=r.cells.length-1;j>=0;j--){
+          if(r.cells[j]){ if(j+1>maxCol) maxCol=j+1; break }
+        }
       }
+      if(maxCol>0) keep=keep.slice(0,Math.max(maxCol,2))
+    } else if(!t.header){
+      const nonEmpty=keep.filter(j=>t.rows.some(r=>(r.cells[j]||'').trim()))
+      if(nonEmpty.length) keep=nonEmpty
     }
-    const trimCount=t.sheet && maxCol>0 ? Math.max(maxCol,2) : (!t.header && maxCol>0 ? maxCol : 0)
-    const slice=arr=>trimCount && arr.length>trimCount ? arr.slice(0,trimCount) : arr
     function row(r,heading){
       const hit=line>=r.start && line<=r.end
-      const children=slice(r.cells).map((value,j)=>{
+      const children=keep.map(j=>{
+        const value=r.cells[j]||''
         const label=heading || (t.sheet && j===0)
         const size=value.length>90?'pq-long':value.length>12?'pq-medium':value.length>3?'pq-short':value?'pq-tiny':''
         return h(label?'th':'td',{scope:label?(heading?'col':'row'):undefined,class:{'pq-cell-hit':j===r.column}},
