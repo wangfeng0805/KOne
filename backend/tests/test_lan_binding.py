@@ -11,13 +11,13 @@ API = "/api/workspace-device/lan"
 HOST = '10.1.2.3:8000'
 
 
-def start(ws, private, link, device="", token=True, modes=False):
+def start(ws, private, link, device="", token=True, modes=False,desktop=None):
     origin, public, code = invite(link)
     nonce = secrets.token_hex(24)
     session = Channel(private, PublicKey(bytes.fromhex(public)), 'device', nonce)
     ws.send_json({"public":bytes(private.public_key).hex(), "nonce":nonce})
     session.session += session.decode(ws.receive_bytes())["challenge"]
-    ws.send_bytes(session.encode(dict(origin=origin, token=code if token else '', device=device, system='Mac', read_modes=modes)))
+    ws.send_bytes(session.encode(dict(origin=origin, token=code if token else '', device=device, system='Mac', read_modes=modes,desktop=desktop)))
     return session,session.decode(ws.receive_bytes())
 
 
@@ -197,3 +197,43 @@ def test_grant_bound_to_authorized_browser_and_rechecked_on_return(client):
     assert client.post(path+'/mode',headers=headers,json={'mode':'ask'}).is_success
     assert client.post(path+'/mode',headers=headers,json=mode).status_code==409
     assert client.delete(path,headers=headers).is_success
+
+
+def test_only_owner_can_request_advertised_update_and_no_permissions_change(client):
+    from concurrent.futures import ThreadPoolExecutor
+    _,auth = member("update_owner")
+    auth['Host']=HOST
+    admin={'Host':HOST}
+    private = PrivateKey.generate()
+    link=client.post(API+'/invite',headers=auth).json()['link']
+    with client.websocket_connect(API+'/channel',headers=admin) as ws:
+        session,info=start(ws,private,link)
+        ws.send_bytes(session.encode({'approve':True}))
+        device=session.decode(ws.receive_bytes())['device']
+    path=API+'/devices/'+device
+    assert client.post(path+'/approve',json={'code':info['code']},headers=auth).is_success
+    def update(version,headers=auth,**extra):
+        return client.post(path+'/update',json=dict(version=version,**extra),headers=headers)
+    assert update('check').status_code==409
+    status=dict(version='0.3.0',latest='0.4.0',state='available',platform='mac-arm64')
+    with client.websocket_connect(API+'/channel',headers=admin) as ws:
+        session,online=start(ws,private,link,device,False,True,dict(status,path='/private'))
+        assert online['online']
+        def listing():
+            return client.get(API+'/devices',headers=auth).json()[0]
+        assert listing()['desktop']==status
+        assert update('0.4.0',admin).status_code==404
+        assert update('0.4.0',url='http://other.test').status_code==422
+        assert update('0.5.0').status_code==409
+        assert update('0.4.0',{**auth,'Origin':'https://other.test'}).status_code==403
+        with ThreadPoolExecutor(1) as pool:
+            for version in ('check','0.4.0'):
+                result=pool.submit(update,version)
+                command=session.decode(ws.receive_bytes())
+                assert command=={'id':command['id'],'update':version}
+                if version!='check':
+                    status['state']='downloading'
+                ws.send_bytes(session.encode(dict(id=command['id'],accepted=True,desktop=status)))
+                assert result.result(timeout=3).is_success
+        assert listing()['desktop']==status and listing()['mode']=='ask'
+        assert update('0.4.0').status_code==409

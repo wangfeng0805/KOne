@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import ForeignKey, String
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from runner.workspace_update import version as parse_version, SYSTEMS
 from runner.workspace_lan import Channel, lan_site
 from ..config import settings
 from ..db import Base, SessionLocal, get_db
@@ -150,6 +151,7 @@ async def devices(request:Request, response:Response, all_devices:bool=False, us
                            origin=row.origin, mine=mine, code=row.code if mine else "",
                            mode="continuous" if grant else "ask",
                            trusted=mine and trusted(grant, request, link),
+                           desktop=link.desktop if mine and link else None,
                            supports_modes=bool(link and link.modes),
                            state="pending" if row.code else "active", online=bool(link), seen=row.seen))
     return result
@@ -260,8 +262,55 @@ async def revoke(device:str,user:User=Depends(current_user),db:Session=Depends(g
     return {"removed":True}
 
 
+def desktop_info(data):
+    if not isinstance(data, dict):
+        return None
+    try:
+        version, latest = data["version"], data["latest"]
+        current = parse_version(version)
+        if latest != "" and parse_version(latest) <= current:
+            return None
+        if data["platform"] not in SYSTEMS or data["state"] not in (
+                "checking", "available", "current", "unavailable", "failed", "downloading", "restarting"):
+            return None
+        return dict(version=version, latest=latest, platform=data["platform"], state=data["state"])
+    except (KeyError, ValueError):
+        return None
+
+
+class UpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: str = Field(pattern=r"^(check|[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})$")
+
+
+@router.post("/devices/{device}/update")
+async def update_device(device: str, body: UpdateRequest, request: Request,
+                        user: User = Depends(current_user), db: Session = Depends(get_db)):
+    row = require_device(db, user, device)
+    link = LIVE.get(device)
+    if row.origin != origin_of(request) or row.code or not link or not link.desktop:
+        raise HTTPException(409, "请连接支持一键更新的助手后重试。")
+    if link.ws.client.host != request.client.host:
+        raise HTTPException(409, "请在助手所在电脑上使用同一网络更新。")
+    status = link.desktop
+    if status["state"] in ("downloading", "restarting") or (
+            body.version != "check" and (status["state"] not in ("available", "failed")
+                                         or body.version != status["latest"])):
+        raise HTTPException(409, "更新状态已变化，请重新检查。")
+    uid = user.id
+    db.close()
+    reply = await link.exchange({"update": body.version}, 10)
+    if LIVE.get(device) is not link or not reply or reply.get("accepted") is not True:
+        raise HTTPException(409, "助手忙碌或连接已变化，请稍后重试。")
+    if body.version != "check":
+        event(db, device, uid, "update:" + body.version)
+        db.commit()
+    return {"accepted": True}
+
+
 class Link:
-    def __init__(self, ws, channel, modes):
+    def __init__(self, ws, channel, modes, desktop=None):
+        self.desktop = desktop_info(desktop)
         self.modes = modes
         self.proposal = None
         self.ws, self.channel = ws, channel
@@ -308,6 +357,8 @@ class Link:
                 reply=self.channel.decode(await self.ws.receive_bytes())
                 if not self.waiter or self.waiter.done() or reply.get("id")!=self.request_id:
                     raise ValueError("操作不匹配")
+                if "desktop" in reply:
+                    self.desktop = desktop_info(reply["desktop"])
                 self.waiter.set_result(reply)
         finally:
             beat.cancel()
@@ -394,7 +445,7 @@ async def connect(ws:WebSocket):
             await ws.send_bytes(channel.encode({"revoked":not bool(waiting)}))
             return
         previous=LIVE.get(device)
-        link=Link(ws,channel,body.get("read_modes") is True)
+        link=Link(ws,channel,body.get("read_modes") is True,body.get("desktop"))
         LIVE[device]=link
         if previous:
             await previous.close()

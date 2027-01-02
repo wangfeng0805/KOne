@@ -209,7 +209,8 @@ class Handler(BaseHTTPRequestHandler):
     def allowed(self):
         return (self.headers.get("Host") == "127.0.0.1:"+str(self.server.server_port)
                 and self.headers.get("Origin") == self.server.device.origin
-                and self.path in ("/challenge","/execute"))
+                and (self.path in ("/challenge","/execute")
+                     or (self.path == "/update" and getattr(self.server, "updater", None) is not None)))
 
     def reply(self, status, value):
         data = json.dumps(value, ensure_ascii=False).encode()
@@ -239,8 +240,20 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body,dict):
                 return self.reply(400,{})
             device = self.server.device
-            if self.path == "/challenge":
+            updater = getattr(self.server, "updater", None)
+            if self.path == "/update":
+                if body == {"check": True}:
+                    updater.probe.set()
+                elif not updater.start(body.get("version")):
+                    return self.reply(409, {"detail":"助手忙碌或版本已变化，请稍后重试"})
+                result = updater.snapshot()
+            elif self.path == "/challenge":
                 result = {**device.challenge(), "capabilities": ["choose_files", "recall", "clear"]}
+                if updater:
+                    result["desktop"] = updater.snapshot()
+            elif updater:
+                with updater.operation():
+                    result = device.execute(body)
             else:
                 result = device.execute(body)
         except PermissionError:
