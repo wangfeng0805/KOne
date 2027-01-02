@@ -70,6 +70,10 @@ def test_prd_job_waits_for_confirmation_and_reaches_real_matrix(client, bucket, 
     monkeypatch.setattr("app.agent.loop.run_chat", propose)
     _, cards = turn(client, job_id=jid, card_action=checked_coverage(client, cards[0]))
     drafts = next(card["items"] for card in cards if card["type"] == "case_drafts")
+    # The title cannot supply the missing transfer condition.
+    denied = client.post("/api/drafts/accept", json={"job_id": jid, "drafts": drafts})
+    assert denied.status_code == 409 and "原持有人不得核销" in denied.text
+    drafts[0]["steps"][0]["expected"] = "次卡转赠成功后，原持有人不得核销"
     accepted = client.post("/api/drafts/accept", json={"job_id": jid, "drafts": drafts})
     assert accepted.status_code == 200, accepted.text
     case_id, = accepted.json()["created"]

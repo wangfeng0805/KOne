@@ -23,7 +23,7 @@ from ..models import (
     TestPlan,
     TestPlanCase,
 )
-from . import case_steps, expectations, scope
+from . import case_steps, credential_guard, expectations, scope
 from .audit import record
 from .modules import module_paths, split_hierarchy, subtree_ids
 
@@ -97,6 +97,7 @@ def _snapshot(plan, case, key):
         raise HTTPException(409, f"用例 #{case.id} 不适用于本计划，请核对客户、项目和环境")
     if key is not None and key != _expectation_key(plan, case):
         raise HTTPException(409, "计划范围或用例版本已变化，请刷新并重新核对预期")
+    credential_guard.check_cases([case])
     return dict(**_context(plan), steps=_execution_steps(plan, case))
 
 
@@ -513,7 +514,7 @@ def get_plan(
 
     out = _plan_dict(plan, _finalize_metrics(overall))
     out.update({
-        "items": items,
+        "items": [credential_guard.display(c, item, include_files=False) for (_, c, _), item in zip(sliced, items)],
         "filtered_total": total_filtered,
         "page": page,
         "size": size,
@@ -789,7 +790,7 @@ def case_execution_history(db: Session, case_id: int) -> dict:
                 "plan_removed": lg.plan_id is None,
                 "reference_removed": lg.plan_case_id is None,
                 "case_revision": lg.case_revision,
-                "expectation_snapshot": lg.expectation_snapshot or None,
+                "expectation_snapshot": credential_guard.redact_credentials(lg.expectation_snapshot) or None,
                 "exec_status": lg.exec_status,
                 "exec_status_label": EXEC_STATUSES.get(lg.exec_status, lg.exec_status),
                 "actual_result": lg.actual_result,

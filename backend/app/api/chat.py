@@ -112,7 +112,7 @@ def get_job(job_id: str, response: Response, user: User = Depends(require_qa)):
         if checkpoint:
             if not messages or messages[-1]["role"] != "bot":
                 messages.append(dict(role="bot", text="生成中断", cards=[], files=[], steps=[]))
-            messages[-1]["cards"].append(checkpoint)
+            messages[-1]["cards"].append(jobs.display_card(db, job, checkpoint))
         for message in messages:
             for card in message["cards"]:
                 review = card.get("self_review")
@@ -484,6 +484,9 @@ def trace(case_id: int, user: User = Depends(require_qa)):
                 if exc.status_code in (403, 404, 422):
                     return []
                 raise
+        from ..services import credential_guard
+        if credential_guard.has_credentials(job.state):
+            return []  # A case receipt cannot restore access to a quarantined source.
         card = jobs.card_of(job,"coverage")
         draft = jobs.draft_map(job).get(receipt.draft_id,{})
         if not card:

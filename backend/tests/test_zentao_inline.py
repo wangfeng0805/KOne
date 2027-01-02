@@ -64,7 +64,7 @@ def test_foreign_malformed_and_non_file_images_are_ignored(tracker):
     assert tracker == []
 
 
-def test_query_fallback_uses_only_configured_session_and_trusted_file_params(monkeypatch):
+def test_query_fallback_uses_only_configured_session_and_trusted_file_params(client, monkeypatch):
     calls = []
     def respond(request):
         assert request.url.host == "example.chandao.net"
@@ -201,3 +201,83 @@ Value: same-sensitive-field
     assert "Staff" not in txt and "same-sensitive-field" not in txt
     assert "SMTP enabled" in txt and "Port: 587" in txt and "2028-01-01" in txt
     assert txt.count("【已脱敏密钥1】") == 3
+
+
+def test_metadata_echoes_are_masked_before_local_copy_or_response(client, tracker, monkeypatch):
+    from pathlib import Path
+
+    identifier = "10101010-abcd-1010-abcd-abcdef010101"
+    secret = "synthetic-private-value"
+    spec = f"<p>| Client ID | {identifier} |</p><p>| Client Secret | {secret} |</p>"
+    monkeypatch.setattr(ZentaoClient, "get_story", lambda self, sid, eid: self._story_out(
+        dict(id=sid, title=f"邮件 {identifier}", spec=spec,
+             files=[dict(id=11, title=f"{secret}.txt")]), "", "", [dict(id=1234, name=secret)]))
+    monkeypatch.setattr(ZentaoClient, "get_task", lambda self, tid: dict(
+        id=tid, name=f"核对 {identifier}", desc=spec, files=[dict(id=12, title=f"{secret}.txt")]))
+    story = client.post("/api/zentao/story", json={"url": "448200"}).json()
+    tasks = client.post("/api/zentao/tasks", json=dict(job_id=story["job_id"], base_url=story["base_url"],
+                                                      story_id=448200, task_ids=[1234])).json()
+    with SessionLocal() as db:
+        for payload in (story, tasks):
+            att = db.get(Attachment, payload["attachment_ids"][0])
+            result = str((payload, att.filename, att.extracted_text, Path(att.stored_path).read_text()))
+            assert identifier not in result and secret not in result
+
+
+def test_sensitive_embedded_links_are_not_fetched_or_saved(client, tracker, monkeypatch):
+    from app.models import GenerationJob
+    from pathlib import Path
+
+    visible = "https://example.invalid/doc?view=short"
+    links = [visible, "https://example.invalid/doc?client_secret=demo-non-secret",
+             "https://example.feishu.cn/wiki/ShouldSkip?client_secret=demo-non-secret",
+             "https://example.feishu.cn/wiki/Encoded?%63lient_secret=demo-encoded",
+             "https://example.feishu.cn/wiki/Copy?ref=demo-from-text"]
+    spec = "<p>Client Secret: demo-from-text</p>" + "".join(f'<a href="{u}">链接</a>' for u in links)
+    monkeypatch.setattr(ZentaoClient, "get_story", lambda self, sid, eid: self._story_out(
+        dict(id=sid, title="邮件", spec=spec), "", "", [dict(id=1212, name="邮件")]))
+    monkeypatch.setattr(ZentaoClient, "get_task", lambda self, tid: dict(id=tid, name="核对", desc=spec))
+    seen = []
+    monkeypatch.setattr(external_docs, "fetch_link", lambda db, user, url, *a, **kw: seen.append(url) or [])
+    story = client.post("/api/zentao/story", json={"url": "448201"}).json()
+    assert not seen
+    tasks = client.post("/api/zentao/tasks", json=dict(job_id=story["job_id"], base_url=story["base_url"],
+                                                      story_id=448201, task_ids=[1212])).json()
+    assert not seen
+    with SessionLocal() as db:
+        job = db.get(GenerationJob, story["job_id"])
+        for payload in (story, tasks):
+            assert visible in [s["url"] for s in payload["sources"]]
+            att = db.get(Attachment, payload["attachment_ids"][0])
+            result = str((payload, job.state, att.extracted_text, Path(att.stored_path).read_text()))
+            assert all(secret not in result for secret in ("demo-non-secret", "demo-encoded", "demo-from-text"))
+
+
+def test_archived_story_does_not_import_sensitive_link(client, tracker, monkeypatch):
+    from app.models import ArchiveDocument
+
+    urls = ["https://example.feishu.cn/wiki/BlockedTest?client_secret=demo-non-secret",
+            "https://example.feishu.cn/wiki/NormalTest"]
+    spec = "".join(f'<a href="{u}">文档</a>' for u in urls)
+    monkeypatch.setattr(ZentaoClient, "get_story", lambda self, sid, eid: self._story_out(
+        dict(id=sid, title="邮件", spec=spec), "", "", []))
+    seen = []
+    monkeypatch.setattr(external_docs, "fetch_feishu",
+                        lambda url: seen.append(url) or {"title": "测试", "text": "确认发信权限"})
+    reply = client.post("/api/enterprise/archive/import-links",
+                        json={"library_id": 1, "urls": ["#448202", urls[0]], "auto_promote": False})
+    assert reply.is_success and "demo-non-secret" not in reply.text
+    assert seen == [urls[1]]
+    with SessionLocal() as db:
+        row = db.query(ArchiveDocument).filter_by(source_key="zentao:story:448202").one()
+        assert "demo-non-secret" not in row.body_text and urls[1] in row.body_text
+
+
+def test_link_card_guard_also_handles_unprojected_input():
+    from app.api.zentao import _link_sources
+
+    link = "https://example.invalid/doc?client_secret=demo-non-secret"
+    with SessionLocal() as db:
+        rows = _link_sources(db, "fixture", [link], "tracker.invalid", "prd", "测试")
+    assert rows[0]["status"] == "skipped" and not rows[0]["url"]
+    assert "demo-non-secret" not in str(rows)

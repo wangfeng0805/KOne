@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 from ..ai_platform.data_safety import redact_batch
 from ..domain.enums import MatrixAction
-from ..domain.text_rules import OCR_MARK, SENTENCE_SPLIT_RE
+from ..domain.text_rules import OCR_MARK, SENTENCE_SPLIT_RE, UNCERTAIN_RE
 from . import decision_scope
 
 
@@ -55,21 +55,57 @@ def quote_start(body, quote):
     return first
 
 
+def review_answers(action, card, *, automatic):
+    """Only a deliberate human choice of a current, concrete answer may add a rule."""
+    ids = action.pop("required_answer_ids", [])
+    action.pop("_reviewed_answers", None)
+    if ids == []:
+        return
+    if (automatic or not isinstance(ids, list) or any(not isinstance(key, str) for key in ids)
+            or len(ids) != len(set(ids)) or decision_scope.all_ignored(card, action)):
+        raise HTTPException(422, "请在本轮确认卡上逐项核对必测答复")
+    reviewed = {}
+    for key in ids:
+        questions = [q for q in card.get("questions", []) if q["id"] == key]
+        answers = [a for a in action.get("answers", []) if a["id"] == key]
+        if len(questions) != 1 or len(answers) != 1 or key in action.get("ignored_question_ids", []):
+            raise HTTPException(422, "请先回答本轮问题，不能将已忽略的答复列为必测")
+        question, answer = questions[0], answers[0]
+        text = answer.get("answer")
+        if (question.get("multi") or not isinstance(text, str) or not text.strip()
+                or answer.get("question") != question["question"] or text not in question.get("options", [])
+                or text.strip() in ("是", "否", "不确定", "暂不确定", "待核实", "不清楚", "另行确认")
+                or UNCERTAIN_RE.search(text) or OCR_MARK.search(text)
+                or decision_scope.excluded(text, decision_scope.terms(action))):
+            raise HTTPException(422, "请为必测条款选择一条已核实且不在忽略范围内的明确答复")
+        reviewed[key] = sha256(f"{question['question']}：{text}".encode()).hexdigest()
+    action["_reviewed_answers"] = reviewed
+
+
+def _reviewed_lines(body, confirmed, answer):
+    pin = confirmed.get("_reviewed_answers", {}).get(answer.get("id"))
+    if pin and pin == sha256(body.encode()).hexdigest() and body == f"{answer['question']}：{answer['answer']}":
+        yield len(answer["question"]) + 1, answer["answer"]
+
+
 def clauses(windows, confirmed):
-    """Read only explicit sections in task sources. Never promote OCR or arbitrary prose."""
+    """Read explicit sections and opt-in reviewed answers, never OCR or arbitrary prose."""
     ignored = decision_scope.terms(confirmed)
     result = {}
+    answers = iter(a for a in confirmed.get("answers") or [] if a.get("answer"))
     for sid, parts in groupby(enumerate(windows), key=lambda x: x[1][0]):
         parts = list(parts)
         title = parts[0][1][1]
-        if sid <= 0 or title.startswith("Figma《"):
-            continue
         body = "".join(w[4] for _, w in parts)
-        if "验收" not in body:
+        if sid < 0 and title == "确认卡":
+            lines = _reviewed_lines(body, confirmed, next(answers, {}))
+        elif sid > 0 and not title.startswith("Figma《") and "验收" in body:
+            lines = _lines(body)
+        else:
             continue
         # Parse the intact document so a long section survives window boundaries.
         part = 0
-        for offset, line in _lines(body):
+        for offset, line in lines:
             for sentence in SENTENCE_SPLIT_RE.split(line):
                 text = _BULLET.sub("", sentence.strip()).strip()
                 start = offset + sentence.find(text)
@@ -93,6 +129,7 @@ def pin(card, windows, confirmed):
     rules = clauses(windows, confirmed)
     if rules:
         card["_required_version"] = version(rules)
+    return any(windows[rule.part_index][0] > 0 for rule in rules.values())
 
 
 def version(rules):
@@ -175,3 +212,60 @@ def bind(old, raw, available, parts):
     part = parts[rule.part_index]
     old.update(source=f"{part['title']} · 字符 {part['range']} · 人工补录",
                _citation=[rule.part_index, rule.start, rule.end])
+
+
+# An assertion bound to a selected point is not an independent AC01 checklist.
+# A model-supplied point, title or quoted OCR alone cannot create an obligation.
+_OBLIGATION = re.compile(r"禁止|严禁|不得|不允许|不予|必须|应当|务必|须要|仅允许|不可|不能")
+_SENTENCE = re.compile(r"[^。；;！\n]+")
+
+
+def cited_rules(windows, scope, confirmed, explicit):
+    """Recover complete, mandatory outcomes from verified, selected source ranges."""
+    from . import source_windows
+
+    by_part = defaultdict(list)
+    for point in scope["items"]:
+        cite = point.get("_citation")
+        if (not cite or point["id"] in explicit or not point.get("selected") or point.get("exclusion")
+                or point.get("unclear") or point.get("action") not in ("新增", "补充")):
+            continue
+        index, start, end = cite
+        if not 0 <= index < scope.get("cursor", len(windows)) or index >= len(windows):
+            raise HTTPException(409, STALE)
+        if not 0 <= start < end <= len(windows[index][4]):
+            raise HTTPException(409, STALE)
+        by_part[index].append((point, start, end))
+    if not by_part:
+        return
+    ignored = decision_scope.terms(confirmed)
+    ocr_started = set()
+    found = []
+    for index, (sid, name, _, _, part) in enumerate(source_windows.masked(windows)):
+        if sid <= 0 or sid in ocr_started or name.startswith("Figma《"):
+            continue
+        if marker := OCR_MARK.search(part):
+            ocr_started.add(sid)
+            part = part[:marker.start()]
+        if index not in by_part:
+            continue
+        for line in _SENTENCE.finditer(part):
+            raw = line[0]
+            text = _BULLET.sub("", _HEADER.sub("", raw).strip()).strip()
+            if not text or UNCERTAIN_RE.search(text) or decision_scope.excluded(text, ignored):
+                continue
+            start = line.start() + raw.index(text)
+            end = start + len(text)
+            for point, a, b in by_part[index]:
+                if b <= start or a >= end:
+                    continue
+                # Restore omitted conditions and negations on the same line.
+                expected = (point.get("expected") or "").rstrip("。；！")
+                if not (_OBLIGATION.search(text) or (expected and expected in part[a:b] and text.endswith(expected))):
+                    continue
+                key = sha256(f"citation:{point['id']}:{index}:{start}:{end}".encode()).hexdigest()[:24]
+                found.append((point, Clause(key, index, text, start, end)))
+    if found:
+        masked = redact_batch([rule.text for _, rule in found])
+        for (point, rule), text in zip(found, masked):
+            yield point, replace(rule, text=text)

@@ -19,7 +19,8 @@ from ..services.work_skills import SkillIds
 from ..services import jobs, matrix_batches, yuque_browser, yuque_agent, review_files
 from ..services import external_docs as ext
 from ..services.auth import require_qa
-from ..services.zentao import ZentaoClient, ZentaoError, parse_story_url, redact_source
+from ..ai_platform.credentials import Credentials
+from ..services.zentao import ZentaoClient, ZentaoError, parse_story_url, redact_snapshot
 
 router = APIRouter(prefix="/api", tags=["zentao"])
 router.websocket("/integrations/yuque/reader")(yuque_agent.connect)
@@ -69,8 +70,12 @@ def _document_key(url):
 
 def _link_sources(db: Session, user: str, links: list[str], zentao_host: str, kind: str, parent: str, shared=None) -> list[dict]:
     out = []
-    for url in links[:12]:
+    for url in Credentials().links(links[:12]):
         interrupts.checkpoint()
+        if not url:
+            out.append(ext.source_brief(None, source_type="other", title="链接已隔离", url="", status="skipped",
+                                        message="链接含配置值，未读取。请补充不含凭据的链接。", parent=parent))
+            continue
         host = urlparse(url).netloc
         if host == zentao_host:
             continue
@@ -119,6 +124,8 @@ def login_yuque(request: Request, user: User = Depends(require_qa)):
 @router.post("/documents/read", dependencies=[Depends(yuque_agent.select_reader)])
 def read_document(body: DocumentReq, db: Session = Depends(get_db), user: User = Depends(require_qa)):
     url = body.url.strip()
+    if not Credentials().links([url])[0]:
+        raise HTTPException(400, "请提供不含凭据的文档链接")
     parsed = urlparse(url)
     typ = ext.classify_link(url)
     if (typ not in ("yuque", "feishu") or parsed.scheme != "https" or parsed.username
@@ -261,14 +268,15 @@ def fetch_story(url, db, who):
             if verify and verify not in ("（空）", "(空)"):
                 text += f"\n\n## 验收标准\n{verify}"
             ocr = zc.ocr_inline_images(s["spec"] + s["verify"], attachments=s["files"])
-            text = redact_source(text, ocr)
+            links = ext.extract_links(s["spec"], s["verify"])
+            text, s, links = redact_snapshot(text, ocr, s, links)
             story_url = info["url"] or s["url"]
             story_att = ext.save_source(db, who, source_type="zentao_story", kind="attachment",
                                         title=f"禅道需求 #{s['id']} {s['title']}", url=story_url, text=text)
             sources = [ext.source_brief(story_att, source_type="zentao_story", title=story_att.filename, url=story_url)]
             parent = f"需求 #{s['id']}"
             host = urlparse(zc.base).netloc
-            sources += _link_sources(db, who, ext.extract_links(s["spec"], s["verify"]), host, "prd", parent, {})
+            sources += _link_sources(db, who, links, host, "prd", parent, {})
             sources[0]["files"] = review_files.zentao_files(s["files"], set())
     except ZentaoError as e:
         raise HTTPException(400, str(e)) from e
@@ -346,13 +354,13 @@ def fetch_tasks(body, db, who, job):
                         f"任务类型：{brief['type']}\n状态：{brief['status']}\n\n"
                         f"## 任务描述\n{desc or '（空）'}")
                 ocr = zc.ocr_inline_images(desc_html, attachments=t.get("files") or [])
-                text = redact_source(text, ocr)
+                text, brief, links = redact_snapshot(text, ocr, dict(brief, files=t.get("files") or []),
+                                                     ext.extract_links(desc_html))
                 att = ext.save_source(db, who, source_type="zentao_task", kind="attachment",
                                       title=f"禅道任务 #{tid} {brief['name']}", url=brief["url"], text=text)
                 sources.append(ext.source_brief(att, source_type="zentao_task", title=att.filename, url=brief["url"]))
                 parent = f"任务 #{tid}"
-                sources[-1]["files"] = review_files.zentao_files(t.get("files") or [], seen_files)
-                links = ext.extract_links(desc_html)
+                sources[-1]["files"] = review_files.zentao_files(brief.pop("files"), seen_files)
                 sources += _link_sources(db, who, links, urlparse(zc.base).netloc, "design", parent, shared)
                 tasks_out.append(brief)
     except ZentaoError as e:

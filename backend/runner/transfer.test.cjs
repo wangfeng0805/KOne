@@ -168,3 +168,78 @@ test('a second save is never forwarded, even after an HTTP failure', async t => 
     assert.equal(report.ok, http === 200);
   }
 });
+
+const { finishResult } = require('./cli.cjs');
+const pilot = { languages: { 'zh-CN': '次卡转赠' }, widths: [390] };
+for (const [name, fault, notice, readback, outcome] of [
+  ['current success, remaining unchanged', {}, true, true, 'passed'],
+  ['unexpected deduction', { deduct: true }, true, false, 'failed'],
+  ['missing remaining', { missing: true }, true, undefined, 'blocked'],
+  ['different card', { swap: true }, true, undefined, 'blocked'],
+  ['no success notice', { mute: true }, false, true, 'failed'],
+  ['success only on reload', { reloadNotice: true }, false, true, 'failed'],
+  ['stale notice', { staleNotice: true }, false, true, 'failed'],
+  ['failure containing the success phrase', { failedNotice: true }, false, true, 'failed'],
+  ['hidden notice', { hiddenNotice: true }, false, true, 'failed'],
+  ['navigation interrupts observation', { navigate: true }, null, true, 'blocked'],
+]) {
+  test('single-save transfer: ' + name, async t => {
+    const { report, site } = await run(t, { ...fault, remaining: 10 }, pilot);
+    const result = finishResult(report, '本机模拟');
+    assert.equal(site.writes, 1);
+    assert.equal(report.http, 200);
+    assert.equal(report.result, true);
+    assert.equal(result.outcome, outcome);
+    assert.equal(report.notice, notice);
+    assert.equal(report.readback, readback);
+    assert.equal(report.ok, outcome === 'passed');
+    if (readback !== undefined) {
+      const proof = result.evidence.find(e => e.readback !== undefined);
+      assert.equal(proof.readback, readback);
+      assert.equal(proof.notice, notice);
+      assert.ok(proof.png && proof.detail.includes('成功提示'));
+    }
+    assert.doesNotMatch(JSON.stringify(result), /SECRET|SIM-ACCOUNT|SIM-CARD|SIM-RECEIVER/);
+  });
+}
+
+test('a transient success is captured before the tester returns to the terminal', async t => {
+  const site = await simulation({ transient: true, remaining: 10 });
+  t.after(() => site.close());
+  const report = await execute(browser, { ...site.config, ...pilot }, {
+    async handoff(step, page) {
+      await site.handoff(step, page);
+      if (step === 'save') {
+        await page.locator('#notice').waitFor({ state: 'detached', timeout: 3000 });
+        await page.waitForFunction(() => window.noticeRemoved === true, null, { timeout: 3000 });
+      }
+    },
+  });
+  assert.equal(site.writes, 1);
+  assert.equal(report.notice, true);
+  assert.equal(report.ok, true);
+});
+
+test('notice configuration is checked before any save', async t => {
+  const site = await simulation();
+  t.after(() => site.close());
+  assert.throws(() => checkConfig({ ...site.config, successNotices: {} }));
+  assert.throws(() => checkConfig({ ...site.config, selectors: { ...site.config.selectors, notice: '' } }));
+  const config = { ...site.config, ...pilot, selectors: { ...site.config.selectors, notice: '[bad' } };
+  const report = await execute(browser, config, { handoff: site.handoff });
+  assert.equal(site.writes, 0);
+  assert.equal(report.ok, false);
+});
+
+test('bounded notice window and a configured success delayed by site rendering', async t => {
+  const site = await simulation({ delayed: true });
+  t.after(() => site.close());
+  for (const noticeTimeoutMs of [0, 999, 10001, '2000', null])
+    assert.throws(() => checkConfig({ ...site.config, noticeTimeoutMs }));
+  const { report } = await run(t, { delayed: true }, { ...pilot, noticeTimeoutMs: 1000 });
+  assert.equal(report.notice, false);
+  assert.equal(finishResult(report, '本机模拟').outcome, 'failed');
+  const longer = await execute(browser, { ...site.config, ...pilot, noticeTimeoutMs: 3500 }, { handoff: site.handoff });
+  assert.equal(longer.notice, true);
+  assert.equal(site.writes, 1);
+});

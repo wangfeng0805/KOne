@@ -72,7 +72,8 @@ def _ref(db: Session, body: BugRef) -> tuple[int, str]:
 
 
 def _card(c: TestCase) -> dict:
-    return dict(
+    from ..services.credential_guard import display
+    return display(c, dict(
         id=c.id,
         title=c.title,
         revision=c.revision,
@@ -82,7 +83,7 @@ def _card(c: TestCase) -> dict:
         steps=c.steps,
         tags=c.tags,
         module_path="/".join(filter(None, (c.product, c.module_name, c.menu_l1, c.menu_l2))),
-    )
+    ))
 
 
 _READ_ERRORS = (ZentaoError, ext.SourceError, httpx.HTTPError, ValueError, TypeError, KeyError)

@@ -12,11 +12,13 @@
   "remaining": 3,
   "languageParam": "lang",
   "languages": { "zh-CN": "次卡转赠", "en-US": "Transfer pass" },
+  "noticeTimeoutMs": 2000,
+  "successNotices": { "zh-CN": "转赠成功", "en-US": "Transfer successful" },
   "widths": [1280, 390],
   "selectors": {
     "account": "#account", "card": "#card", "owner": "#owner",
     "remaining": "#remaining", "heading": "h1", "recipient": "#recipient",
-    "save": "#save", "evidence": "#panel",
+    "save": "#save", "notice": "#notice", "evidence": "#panel",
     "mask": [".private"]
   },
   "request": { "card": "cardId", "recipient": "recipientId" },

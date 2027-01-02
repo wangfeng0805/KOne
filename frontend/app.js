@@ -2213,6 +2213,7 @@ const workbenchApp = createApp({
     const editorOpen = ref(false); const editorTab = ref('case');
     const editing = ref(emptyCase(1, '')); const history = ref([]);
     const similarCases = ref([]); let simTimer = null; const pendingDraft = ref(null);
+    const assertionReview = ref({});
     const caseFileInput = ref(null), uploadingCase = ref(false);
     let uploadTarget = null;
 
@@ -2710,7 +2711,15 @@ const workbenchApp = createApp({
       if (pendingDraft.value && !c.id) {
         const draft = pendingDraft.value;
         const edited = { ...draft, ...body };
-        const result = await acceptDrafts([edited], body.attachment_ids);
+        const reviews = {};
+        for (const proof of draft.assertions || []) {
+          const review = assertionReview.value[proof.rule_id];
+          if (!review?.basis.trim()) continue;
+          const expected = c.steps[review.index]?.expected;
+          if (!expected?.trim()) return ElMessage.warning('请核对等义条款对应的步骤和预期结果');
+          reviews[proof.rule_id] = {revision:proof.revision, step_index:review.index, expected, basis:review.basis.trim()};
+        }
+        const result = await acceptDrafts([edited], body.attachment_ids, {[draft.draft_id]:reviews});
         if (result) {
           Object.assign(draft, body, {assertions:edited.assertions});
           draft._state = 'accepted';
@@ -3512,6 +3521,7 @@ const workbenchApp = createApp({
         }
         c._ignoredScopes ??= [];
         c._ignoredQuestionIds ??= [];
+        c._requiredAnswerIds = c._submitted ? (c._requiredAnswerIds || []) : [];
         c._restoreScopes ??= [];
         c._selectedScopes ??= [...(c.scope_options || [])];
         c._answers ??= {};
@@ -3687,6 +3697,7 @@ const workbenchApp = createApp({
       const list = kind === 'scope' ? card._ignoredScopes : card._ignoredQuestionIds;
       const index = list.indexOf(value);
       if (index === -1) {
+        if (kind === 'question') card._requiredAnswerIds = card._requiredAnswerIds.filter(id=>id!==value);
         list.push(value);
         if (kind === 'scope' && card._selectedScopes.includes(value)) {
           card._restoreScopes.push(value);
@@ -3763,6 +3774,7 @@ const workbenchApp = createApp({
           selected_scopes: card._selectedScopes.filter(s => !card._ignoredScopes.includes(s)),
           ignored_scopes: card._ignoredScopes,
           ignored_question_ids: card._ignoredQuestionIds,
+          required_answer_ids: skipAll ? [] : card._requiredAnswerIds,
           shortlist: card._shortlist || [],
           answers,
           custom_note: card._note || '',
@@ -3789,7 +3801,7 @@ const workbenchApp = createApp({
         if (error instanceof TypeError) ElMessage.error('核对结果未保存，请检查连接后重试');
       } finally { taskBusy.value=false; }
     }
-    async function acceptDrafts(drafts, attIds = []) {
+    async function acceptDrafts(drafts, attIds = [], assertionReviews = {}) {
       if (busy.value || !drafts.length) return;
       if (reviewRequired(draftCard.value)) return ElMessage.warning('请先核对小卡自检问题');
       const id=jobId.value, card=draftCard.value;
@@ -3802,7 +3814,7 @@ const workbenchApp = createApp({
         const payload = drafts.map(d => Object.fromEntries(Object.entries(d).filter(([k]) => !k.startsWith('_'))));
         const r = await api('/api/drafts/accept', {
           method: 'POST',
-          json: { job_id: jobId.value, library_id: assignment.value?.libraryId || libraryId.value, drafts: payload, attachment_ids: attIds || [] },
+          json: { job_id: jobId.value, library_id: assignment.value?.libraryId || libraryId.value, drafts: payload, attachment_ids: attIds || [], assertion_reviews: assertionReviews },
         });
         const acceptedIds = r.accepted_ids || r.created;
         drafts.forEach((d, i) => {
@@ -3858,6 +3870,9 @@ const workbenchApp = createApp({
         source: 'ai',
         steps: (d.steps || []).map(s => ({ step: s.step, expected: s.expected, expected_overrides:s.expected_overrides || [], level: s.level || 0 })),
       });
+      assertionReview.value = Object.fromEntries((d.assertions || []).map(a=>[
+        a.rule_id, {index:a.candidate_index ?? a.step_index ?? Math.max(0,d.steps.length-1),basis:''}
+      ]));
       pendingDraft.value = d;
     }
 
@@ -4133,7 +4148,7 @@ const workbenchApp = createApp({
       ratingPhotos, ratingPicker, addPhotos, removePhoto, pastePhoto, hasReview,
       latestCoverage, allDrafts, matrixRows, matrixStats, visibleMatrix, matrixFilter, matrixSearch, showMatrix, reviewPoints, coverageLabel, selectedCount, confirmCoverage,
       insightTab, openInsightTeam, decideTogether, refreshMatrix, recoverMatrix, refineMatrix, pauseMatrix, api, editorRules, taskProject, referenceCases, designSources, designLocked, bugIntake, startBug, quality, trace, citations,
-      busy, interruptTurn, interruptPending, interruptJob, canRetry, retryJob, skipMissing, accepting, invertDrafts, discardDraft, pendingDraft,
+      busy, interruptTurn, interruptPending, interruptJob, canRetry, retryJob, skipMissing, accepting, invertDrafts, discardDraft, pendingDraft, assertionReview,
       knowledge, knowledgeInput, filePicker, pickKnowledge, searchKnowledge, clearKnowledge, searchKinds,
       guideOpen, openGuideDeferred, memoryOpen, modelMode, platformMode, personalMode, setModelMode,
       token, user, canDownloadOriginal, loginForm, loggingIn, login, logout, meta, libraryId, tree, treeRef, treeFilter, filterTreeNode, moduleId, totalAll,

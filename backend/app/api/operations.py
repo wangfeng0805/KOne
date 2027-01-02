@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import BatchChange, Operation, User
+from ..ai_platform.credentials import redact_credentials
 from ..services import undo as undo_service
 from pydantic import BaseModel, Field
 from ..services.auth import require_qa
@@ -36,7 +37,7 @@ def operations(q: str = Query("", max_length=128), page: int = Query(1, ge=1),
             undo = next(i.get('undone_by') for i in source_batch.changes if i['id']==int(cid))
         result.append(dict(id=o.id, created_at=o.created_at, actor=o.actor, action=o.action,
                            target=o.target, detail=o.detail, batch=bool(batch), undone=bool(undo)))
-    return {"total": rows.count(), "items":result}
+    return {"total": rows.count(), "items":redact_credentials(result)}
 
 
 def get_batch(db, user, operation_id, lock=False):

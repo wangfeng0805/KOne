@@ -9,6 +9,7 @@ from sqlalchemy import cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session, load_only
 
+from . import credential_guard
 from ..ai_platform.pool import numbers as extract_req_numbers
 from ..models import (
     COMMENT_RESOLUTIONS,
@@ -415,7 +416,7 @@ def get_review(db: Session, review_id: int) -> dict:
         })
 
     out = _review_summary(rev, item_counts, open_comments_total, umap)
-    out["items"] = items_out
+    out["items"] = [credential_guard.display(c, item, include_files=False) for (_, c), item in zip(rows, items_out)]
     return out
 
 

@@ -17,7 +17,7 @@ from ..domain.text_rules import (
     find_rule_conflicts,
     split_lines,
 )
-from . import job_process, matrix_recovery as recovery, process_sources, required_coverage, source_windows
+from . import credential_guard, job_process, matrix_recovery as recovery, process_sources, required_coverage, source_windows
 from ..models import GenerationJob, Library, Profile, TestCase, User
 from . import advice, business_rules, coverage, decision_scope, design_assist, enterprise, regression_suggestions
 from .auth import require_qa
@@ -210,7 +210,8 @@ def display(db, job, card):
                     hit["revision"] = pinned[hit["id"]]
         for ref in p.get("references", []):
             case = db.get(TestCase, ref["id"])
-            if not case or case.status != "active" or case.revision != ref["revision"]:
+            if (not case or case.status != "active" or case.revision != ref["revision"]
+                    or credential_guard.restricted(case)):
                 p["stale_case"] = True
     if view.pop("_required_version", None):
         rules = required_rules(db, job, card)
@@ -268,10 +269,10 @@ def ensure_current(db, job, card):
         raise HTTPException(409, reason)
 
 
-def required_rules(db, job, card):
+def required_rules(db, job, card, windows=None):
     if "_required_version" not in card:
         return {}
-    rules = required_coverage.clauses(_windows(job, db), job.state["confirmed"])
+    rules = required_coverage.clauses(_windows(job, db) if windows is None else windows, job.state["confirmed"])
     return rules if required_coverage.version(rules) == card["_required_version"] else None
 
 
@@ -310,8 +311,8 @@ def pin_sources(db, job, card, windows=None):
     if required_rules(db, job, card) is None:
         raise HTTPException(409, required_coverage.STALE)
     card["_source_version"] = recovery.source_version(job, windows)
-    required_coverage.pin(card, windows, job.state["confirmed"])
-    card["_needs_scope"] = bool(job.state.get("delegation") and not card.get("_required_version"))
+    independent = required_coverage.pin(card, windows, job.state["confirmed"])
+    card["_needs_scope"] = bool(job.state.get("delegation") and not independent)
 
 
 def _extract(db, job, builder, windows, first, automatic, retry):
@@ -550,6 +551,7 @@ def check_reference(db, job, ref):
         or case.revision != ref["revision"]
     ):
         raise HTTPException(409, f"用例 #{ref['id']} 已变更，请重新核对候选")
+    credential_guard.check_cases([case])
     return case
 
 

@@ -7,6 +7,7 @@ import re
 
 from ..config import settings
 from ..db import SessionLocal
+from .credentials import has_credentials as has_credentials, redact_credentials as redact_credentials
 from .model_mode import current_mode
 from .trace_privacy import Redactor
 

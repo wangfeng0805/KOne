@@ -5,7 +5,7 @@ const example = require('./transfer.example.json');
 
 async function simulation(fault = {}) {
   const config = {
-    ...example, authorized: true,
+    ...example, authorized: true, remaining: fault.remaining ?? example.remaining,
     account: 'SIM-ACCOUNT', card: 'SIM-CARD', recipient: 'SIM-RECEIVER',
   };
   let writes = 0;
@@ -31,6 +31,8 @@ async function simulation(fault = {}) {
     const lang = url.searchParams.get('lang');
     const en = lang === 'en-US';
     const owner = writes && !fault.stale ? config.recipient : config.account;
+    const success = en ? 'Transfer successful' : '转赠成功';
+    const show = !fault.mute && !fault.reloadNotice && !fault.staleNotice;
     res.setHeader('Content-Type', 'text/html;charset=utf-8');
     res.end(`<!doctype html><html lang="${en ? 'en-US' : 'zh-CN'}"><meta charset="utf-8">
       <style>body{font:16px system-ui;color:#173557;background:#f0f4f8}
@@ -40,17 +42,30 @@ async function simulation(fault = {}) {
       <div id="account">${config.account}</div>
       <main id="panel"><small>${en ? 'SIMULATION' : '本机模拟'}</small>
         <h1>${fault.wrongLanguage ? 'Wrong' : config.languages[lang]}</h1>
-        <p>${en ? 'Pass' : '卡号'} <b id="card">${config.card}</b></p>
+        <p>${en ? 'Pass' : '卡号'} <b id="card">${writes && fault.swap ? "SIM-OTHER" : config.card}</b></p>
         <p>${en ? 'Owner' : '持有人'} <b id="owner">${owner}</b></p>
-        <p>${en ? 'Remaining' : '剩余次数'} <b id="remaining">${config.remaining}</b></p>
+        <p>${en ? 'Remaining' : '剩余次数'} <b id="${writes && fault.missing ? "unavailable" : "remaining"}">${writes && fault.deduct ? 8 : config.remaining}</b></p>
         <span class="private">SIM-SECRET</span><br>
         <label>${en ? 'Recipient' : '受赠人'} <input id="recipient"></label>
         <button id="save">${en ? 'Save' : '确认保存'}</button>
+        ${fault.staleNotice || (writes && fault.reloadNotice) ? '<div id="notice">' + success + '</div>' : ''}
       </main>
       <script>document.querySelector('#save').onclick=()=>fetch('/api/cards/transfer',{
         method:'POST',headers:{'Content-Type':'application/json','X-Internal':'SIM-SECRET'},
         body:JSON.stringify({cardId:document.querySelector('#card').innerText,
         recipientId:${fault.wrongRecipient ? "'OTHER'" : "document.querySelector('#recipient').value"}})
+      }).then(r => r.json()).then(data => {
+        if (data.code !== 0) return;
+        if (${!!fault.navigate}) return location.reload();
+        if (!${show}) return;
+        const notice = document.createElement('div');
+        notice.id = 'notice';
+        notice.hidden = ${!!fault.hiddenNotice};
+        notice.textContent = '${fault.failedNotice ? "未" : ""}${success}';
+        const show = () => document.querySelector('#panel').appendChild(notice);
+        if (${!!fault.delayed}) return setTimeout(show, 1500);
+        show();
+        if (${!!fault.transient}) setTimeout(() => { notice.remove(); window.noticeRemoved=true }, 150);
       }).catch(()=>{})</script></html>`);
   });
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));

@@ -66,10 +66,13 @@ async function pair(url, mode) {
 
 function evidence(report, label) {
   const readback = report.readback ? '重新加载后持有人与剩余次数已核对' : '重新加载后持有人或剩余次数不符';
+  const notice = report.notice === true ? '本次保存的成功提示匹配'
+    : report.notice === false ? '未显示预期的成功提示' : '成功提示取证中断';
   const items = (report.shots || []).map(({ lang, width, image, after }) => ({
     kind: 'page', title: label + ' · ' + lang + ' · ' + width + ' px',
-    detail: after ? readback : '已核对语言、标题、布局、测试卡和转赠表单',
-    ok: !after || report.readback, png: image,
+    detail: after ? notice + '，' + readback : '已核对语言、标题、布局、测试卡和转赠表单',
+    ok: !after || (report.readback && report.notice === true), png: image,
+    ...(after ? { notice: report.notice ?? null, readback: report.readback } : {}),
   }));
   const check = value => value ? '匹配' : '未匹配';
   if (report.http) items.push({
@@ -83,8 +86,10 @@ function evidence(report, label) {
 
 function finishResult(report, label) {
   const items = evidence(report, label);
-  const failed = report.http && report.shots.length && items.some(item => !item.ok);
-  const outcome = report.ok ? 'passed' : failed ? 'failed' : 'blocked';
+  const failed = report.http && report.shots.length && items.some(item =>
+    !item.ok && (item.kind === 'api' || item.readback === false || item.notice === false));
+  const passed = report.ok && report.notice === true && report.readback === true;
+  const outcome = passed ? 'passed' : failed ? 'failed' : 'blocked';
   return { outcome, actual: label + ' · ' + report.reason, evidence: items };
 }
 
@@ -96,7 +101,7 @@ async function run(config, demo, center) {
   const shutdown = new AbortController();
   const handoff = async (step, page) => {
     const message = step === 'login' ? '请在浏览器登录指定测试账号，完成后回车' :
-      '请核对测试卡、受赠人和剩余次数，亲自点击一次保存，等待页面响应后回车';
+      '请核对测试卡、受赠人和剩余次数，亲自点击一次保存，保持页面可见，待提示出现或观察期结束后回车。请勿重试';
     await event('pause', { message: demo ? '模拟' + (step === 'login' ? '登录' : '人工保存') : message });
     if (demo) await demo.handoff(step, page);
     else await ask(message + '（Ctrl+C 中止）', { signal: shutdown.signal });

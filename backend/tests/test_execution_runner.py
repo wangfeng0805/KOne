@@ -22,6 +22,8 @@ def test_demo_and_run_simulation_are_review_only(client, batch):
     saved = client.get(ROOT + path(demo)).json()
     assert saved["mode"] == "simulation" and saved["outcome"] == "passed"
     assert len([row for row in saved["evidence"] if row.get("image")]) == 5
+    assert any(row.get("notice") is True and row.get("readback") is True and row.get("image")
+               for row in saved["evidence"])
 
 
 def test_pairing_secrets_are_one_time_bound_and_expire(client, batch):
@@ -120,3 +122,72 @@ def test_simulation_cannot_overwrite_an_intervening_manual_pause(client, batch, 
     post(client, run + "/simulate", 409, fail=False)
     detail = client.get(ROOT + run).json()
     assert detail["mode"] == "manual" and detail["actual"] == "临时核对数据"
+
+
+def test_pilot_pass_requires_notice_and_same_card_readback_on_the_page(client, batch):
+    from test_execution_center import png
+    run = path(batch)
+    auth = pair(client, run, "live")
+    page = dict(kind="page", title="回读", detail="整卡转赠", ok=True, png=png())
+    api = dict(kind="api", title="响应", detail="业务码正常", ok=True)
+    for change in ({}, {"notice": True}, {"readback": True}, {"notice": False, "readback": True},
+                   {"notice": True, "readback": False}, {"notice": None, "readback": True}):
+        event(client, auth, "finish", 422, outcome="passed", actual="旧或矛盾的证据", evidence=[page | change, api])
+    proof = {"notice": True, "readback": True}
+    event(client, auth, "finish", 422, outcome="passed", actual="仅接口", evidence=[page, api | proof])
+    event(client, auth, "finish", outcome="passed", actual="保存提示及回读符合", evidence=[page | proof, api])
+    detail = client.get(ROOT + run).json()
+    assert detail["state"] == "review"
+    assert detail["evidence"][0]["notice"] is True and detail["evidence"][0]["readback"] is True
+
+
+def test_pilot_missing_notice_is_failure_but_unobserved_notice_is_blocked(client, batch):
+    from test_execution_center import png
+    for index, (notice, verdict) in enumerate([(False, "failed"), (None, "blocked")]):
+        run = path(batch, index)
+        auth = pair(client, run, "live")
+        event(client, auth, "finish", outcome=verdict, actual="成功提示未核实", evidence=[
+            dict(kind="page", title="保存与回读", detail="同卡次数正确", ok=False,
+                 png=png(), notice=notice, readback=True),
+            dict(kind="api", title="接口", detail="200", ok=True)])
+        detail = client.get(ROOT + run).json()
+        assert detail["outcome"] == verdict and detail["evidence"][0]["notice"] is notice
+
+
+def test_legacy_pilot_success_cannot_be_confirmed_or_reused_as_proof(client, batch):
+    from app.services.execution_center import ExecutionRun
+    from test_execution_center import png
+    run = path(batch)
+    auth = pair(client, run, "live")
+    event(client, auth, "finish", outcome="passed", actual="保存成功且已回读", evidence=[
+        dict(kind="page", title="回读页面", detail="归属", ok=True, png=png(), notice=True, readback=True),
+        dict(kind="api", title="转赠接口", detail="HTTP 200", ok=True)])
+    with SessionLocal() as db:
+        row = db.get(ExecutionRun, batch["runs"][0]["id"])
+        row.evidence = [{k: v for k, v in e.items() if k not in ("readback", "notice")} for e in row.evidence]
+        db.commit()
+    legacy = client.get(ROOT + run).json()
+    assert legacy["transfer_proof_missing"] and not legacy["can_sync"]
+    post(client, run + "/confirm", 409, confirmed=True)
+    with SessionLocal() as db:
+        row = db.get(ExecutionRun, batch["runs"][0]["id"])
+        row.state = "done"
+        db.commit()
+    post(client, run + "/assets/preview", 409, kind="script")
+    assert client.get(ROOT + run).json()["state"] == "done"
+
+
+def test_offline_interrupted_notice_remains_blocked(client, batch, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from app.api import execution_runner as runner
+    from test_execution_center import png
+
+    evidence = [dict(kind="page", title="保存回读", detail="提示取证中断", ok=False,
+                     png=png(), notice=None, readback=True),
+                dict(kind="api", title="接口", detail="200", ok=True)]
+    response = json.dumps(dict(outcome="blocked", actual="提示取证中断", evidence=evidence)).encode()
+    monkeypatch.setattr(runner.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=response))
+    result = post(client, path(batch) + "/simulate", fail=False)
+    assert result["outcome"] == "blocked" and result["evidence"][0]["notice"] is None

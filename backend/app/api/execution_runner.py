@@ -53,7 +53,7 @@ class Demo(Simulation):
 
 
 class Result(Input):
-    outcome: Literal["passed", "failed"]
+    outcome: Literal["passed", "failed", "blocked"]
     actual: str = Field(min_length=1, max_length=2000)
     evidence: list[ec.Proof] = Field(min_length=2, max_length=12)
 

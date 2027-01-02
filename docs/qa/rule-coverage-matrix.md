@@ -79,7 +79,7 @@
 | `R-CASE-21` 简化选择与后续操作 | `test_smart_import.py` | `simple-workspace.cjs` | `KONE-REG-160` | 复核多个导入入口、收起前后实际设置与结果跳转 |
 | `R-CASE-22` 计划预填与主动引用 | `test_plans_and_reviews.py` | `plan-defaults.cjs`、`plans-and-reviews.cjs` | `KONE-REG-161` | 核对已执行计划的范围锁定及批量引用的实际条数 |
 | `R-CASE-23` 执行批次与修订快照 | `test_execution_center.py`、`test_operation_guide.py`、`test_qa_inbox.py` | `execution-center.cjs` | `KONE-REG-242`, `KONE-REG-253`, `KONE-REG-255` | 切账号及计划，核对风险选取、原修订与计划范围 |
-| `R-CASE-24` 手工记录、转赠实测和模拟隔离 | `test_execution_center.py`、`test_execution_runner.py` | `execution-center.cjs`、`../runner/transfer.test.cjs`、`../runner/cli.test.cjs` | `KONE-REG-243`、`KONE-REG-244`、`KONE-REG-245` | 授权测试站校对登录、提交次数、语言、宽度、业务码、刷新回读与截图遮挡 |
+| `R-CASE-24` 手工记录、转赠实测和模拟隔离 | `test_execution_center.py`、`test_execution_runner.py` | `execution-center.cjs`、`../runner/transfer.test.cjs`、`../runner/cli.test.cjs` | `KONE-REG-243`、`KONE-REG-244`、`KONE-REG-245`、`KONE-REG-327` | 授权测试站校对登录、提交次数、语言、宽度、业务码、本次提示、同卡回读与截图遮挡。离线验证旧提示、缺失、取证中断及旧执行器上报 |
 | `R-CASE-25` 证据、进度、实际验证覆盖与按需同步 | `test_execution_center.py`、`test_operation_guide.py`、`test_qa_inbox.py` | `execution-center.cjs` | `KONE-REG-243`、`KONE-REG-245`、`KONE-REG-255` | 核对确认前后统计和计划并发变更，无权账号不可回查 |
 | `R-CASE-26` 失败证据、禅道缺陷与复测 | `test_execution_center.py`、`test_pilot_defects.py`、`test_operation_guide.py`、`test_qa_inbox.py` | `execution-center.cjs` | `KONE-REG-246`、`KONE-REG-247`、`KONE-REG-255` | 隔离禅道产品核对读写账号、超时查重、跨产品拦截与已修复版本 |
 | `R-CASE-27` 看板范围与实际验证覆盖 | `test_execution_scope.py`、`test_execution_reports.py`、`test_operation_guide.py` | `execution-reports.cjs` | `KONE-REG-257`、`KONE-REG-258` | 核对未入批、跨批重复、模拟成功、旧修订和账号、客户、项目、环境隔离。删除计划后同编号重建不继承原记录 |
@@ -87,7 +87,7 @@
 | `R-CASE-29` 报告快照与人工签核 | `test_execution_reports.py`、`test_operation_guide.py` | `execution-reports.cjs` | `KONE-REG-260`、`KONE-REG-261` | 签核前结果变化须重生成，未验证项限制发布建议，签核不修改发版状态 |
 | `R-CASE-30` 报告证据包 | `test_execution_reports.py`、`test_operation_guide.py` | `execution-reports.cjs` | `KONE-REG-262` | 撤销任一文件权限后重试，检查原版 ZIP、截图及账号隔离 |
 | `R-CASE-31` 飞书授权归档和回读 | `test_report_archive.py`、`test_operation_guide.py` | `execution-reports.cjs`（未配置） | `KONE-REG-263`、`KONE-REG-264` | 授权测试目录核对成员可见性、上传和回执。用模拟响应验证超时、大小超限、回读不符和不重复上传 |
-| `R-CASE-32` 规则与整卡转赠脚本草稿 | `test_execution_assets.py`、`test_operation_guide.py` | `execution-reports.cjs` | `KONE-REG-265`、`KONE-REG-266` | 对照手工、实测和模拟，核对本地建议失效与固定脚本边界，真实转赠仅用授权测试站 |
+| `R-CASE-32` 规则与整卡转赠脚本草稿 | `test_execution_assets.py`、`test_execution_runner.py`、`test_operation_guide.py` | `execution-reports.cjs` | `KONE-REG-265`、`KONE-REG-266`、`KONE-REG-327` | 对照手工、实测和模拟，核对本地建议失效与固定脚本边界。旧记录缺提示或回读不能沉淀复用，真实转赠仅用授权测试站 |
 | `R-CASE-33` 资产审核、归档与复用 | `test_execution_assets.py`、`test_operation_guide.py` | `execution-reports.cjs` | `KONE-REG-267`、`KONE-REG-268` | 双页核对修订冲突、匹配条件、跨版本确认、旧批次快照及失效拦截 |
 
 ## 03 · 需求分析、覆盖矩阵与五层精简漏斗（`R-MAT-*`）
@@ -114,7 +114,7 @@
 | `R-MAT-18` 明示验收条款逐项核对 | `test_required_coverage.py` | `matrix-required.cjs` | `KONE-REG-306`, `KONE-REG-307`, `KONE-REG-308` | AC01 核对分段与条款两种计数、错误及过宽引文、补录重匹配、旧修订和未勾选项。真实文档的同义改写仍需人工核对 |
 | `R-MAT-19` 回退核对和单段重试 | `test_matrix_recovery.py`, `test_matrix_batches.py`, `test_operation_guide.py` | `matrix-recovery.cjs`, `matrix-analysis.cjs` | `KONE-REG-309`, `KONE-REG-310`, `KONE-REG-311` | AC05 首批与续批四类原因、无结果不推进、按段预览与重试、修改保存、人工核对与刷新回读。使用隔离资料和模拟模型 |
 | `R-MAT-20` 资料补读与分段定位 | `test_source_reading.py`, `test_source_windows.py`, `test_task_materials.py`, `test_operation_guide.py` | `task-materials.cjs` | `KONE-REG-313`, `KONE-REG-314` | AC02、03 在隔离库验证正文尾部、缺页、原件版本、跨段条件、引用归属和忽略项。真实飞书权限、复杂表格及扫描页另验 |
-| `R-MAT-21` 逐点依据与逐条断言 | `test_generation_evidence.py`, `test_operation_guide.py` | `task-materials.cjs` | `KONE-REG-316` | AC07 核对分批依据、跨文档限制、缺失预期、伪造覆盖和编辑采纳。真实文档改写、例外关联须人工复核 |
+| `R-MAT-21` 逐点依据与逐条断言 | `test_generation_evidence.py`, `test_cited_assertions.py`, `test_operation_guide.py` | `task-materials.cjs`, `decision-exclusions.cjs` | `KONE-REG-316`, `KONE-REG-328` | AC07 核对分批依据、跨文档限制、缺失预期、伪造覆盖和编辑采纳。复测 #1225 无标题引文、等义核准、条件改动和答复列为必测。真实版本和业务例外另行签认 |
 
 ## 04 · 数字员工编制、弹性调度与自主自检（`R-WF-*`）
 
@@ -205,6 +205,7 @@
 | `R-GOV-21` 完整请求容量 | `test_request_budget.py`, `test_task_materials.py`, `test_source_windows.py`, `test_generation_evidence.py`, `test_gateway_safety.py`, `test_operation_guide.py` | — | `KONE-REG-315` | AC04 本机 32K 模拟输入、缩批及路由拦截。真实模型词表、图像用量和模板开销需按部署核实 |
 | `R-GOV-22` 任务计量与分组 | `test_request_budget.py`, `test_task_materials.py`, `test_interactive.py`, `test_operation_guide.py`, `test_insights.py`, `test_ai_activity.py` | `task-materials.cjs` | `KONE-REG-319` | AC10 比较分词估算、输出预留、已知与未知、回执去重及首页已有额度。服务商账单与真实观察期另验 |
 | `R-GOV-23` 离线对照与业务核验 | `test_reliability.py` | — | `KONE-REG-320` | AC11 合成回放验证对照条件、覆盖、执行及成本判定。独立人工标注、真实执行回读与审核证据另验 |
+| `R-GOV-24` 配置凭据脱敏与旧资料隔离 | `test_configuration_credentials.py`, `test_credential_quarantine.py` | — | `KONE-REG-326` | 按 #4482 结构模拟跨行配置与嵌套回显，核对受限附件、矩阵、用例、导出及复用。历史资料只读核查，不试用凭据 |
 
 ## 07 · 预留边界与部署验收（`R-PLAN-*`）
 

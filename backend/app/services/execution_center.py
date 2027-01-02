@@ -86,6 +86,8 @@ class Proof(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     detail: str = Field(min_length=1, max_length=1500)
     ok: StrictBool
+    notice: StrictBool | None = None
+    readback: StrictBool | None = None
     png: str = Field("", max_length=2796204)
 
 
@@ -113,6 +115,8 @@ def _evidence(db, run, items):
     result, images, total = [], [], 0
     for item in items:
         row = dict(kind=item.kind, title=redact(item.title), detail=redact(item.detail), ok=item.ok)
+        if item.readback is not None:
+            row.update(notice=item.notice, readback=item.readback)
         if item.png:
             data = _image(item.png)
             total += len(data)
@@ -175,6 +179,34 @@ def failed_run(db, user, run_id):
     return run
 
 
+def _check_transfer_proof(run, outcome, evidence):
+    # The save notice is observed before the reload. Attach both observations to
+    # the masked readback image, without adding raw messages or another image.
+    checks = [e for e in evidence if e.model_fields_set & {"notice", "readback"}]
+    if checks:
+        item = checks[0]
+        if (len(checks) != 1 or run.mode == "manual" or not run.pilot or item.kind != "page"
+                or not item.png or item.readback is None or "notice" not in item.model_fields_set
+                or item.ok != (item.notice is True and item.readback)
+                or (item.readback and item.notice is None and outcome != "blocked")):
+            raise HTTPException(422, "保存提示和同卡回读须对应同一张回读截图，取证中断请标记阻塞。")
+    elif run.mode != "manual" and run.pilot and outcome == "passed":
+        raise HTTPException(422, "缺少本次成功提示和同卡回读证据，请升级执行器并核查记录，勿重复转赠。")
+
+
+def _transfer_proof_missing(run):
+    """Old completed runs remain readable. Missing evidence cannot authorize new decisions."""
+    return run.pilot and run.mode != "manual" and run.outcome == "passed" and not any(
+        e.get("kind") == "page" and e.get("image") and e.get("ok") is True
+        and e.get("notice") is True and e.get("readback") is True for e in run.evidence
+    )
+
+
+def require_transfer_proof(run):
+    if _transfer_proof_missing(run):
+        raise HTTPException(409, "旧执行结果缺少成功提示或同卡回读证据。请先核查记录，勿重复转赠。")
+
+
 def finish(db, run, actor, outcome, actual, evidence):
     """Receiving evidence never signs off a case or touches a plan."""
     if not actual.strip() or outcome not in ("passed", "failed", "skipped", "blocked") or len(evidence) > 12:
@@ -184,6 +216,7 @@ def finish(db, run, actor, outcome, actual, evidence):
             raise HTTPException(422, "手工记录只能提交手工证据")
     elif any(e.kind == "manual" for e in evidence):
         raise HTTPException(422, "执行器只能提交页面和接口证据")
+    _check_transfer_proof(run, outcome, evidence)
     if outcome in ("passed", "failed"):
         if run.mode == "manual":
             if not evidence:
@@ -233,10 +266,11 @@ def detail(db, run):
                     .join(ExecutionBatch).filter(ExecutionBatch.owner_id == batch.owner_id,
                                                  ExecutionRun.parent_id == run.id).order_by(ExecutionRun.id.desc()))
         retries = [dict(child._mapping) for child in children]
-    return dict(**_row(run), environment=run.environment, version=run.version, steps=run.steps,
+    missing = _transfer_proof_missing(run)
+    return dict(**_row(run), transfer_proof_missing=missing, environment=run.environment, version=run.version, steps=run.steps,
                 precondition=run.precondition, requirement_ids=run.requirement_ids, actual=run.actual, retests=retries,
                 evidence=run.evidence, timeline=run.timeline, defect=public_for_run(db, run.id),
-                can_sync=bool(run.baseline.get("sync") and run.mode != "simulation"
+                can_sync=bool(not missing and run.baseline.get("sync") and run.mode != "simulation"
                               and run.outcome in ("passed", "failed")),
                 expires_at=run.expires_at.isoformat() + "Z" if run.expires_at else None)
 
@@ -321,6 +355,7 @@ def new_demo(db, user, library_id):
 
 def confirm(db: Session, user, run, sync):
     expect(run, "review")
+    require_transfer_proof(run)
     run.state = "done"
     run.synced = sync
     log(run, user.username, "已人工确认并同步原计划" if sync else "已人工确认，仅保存在批次内")

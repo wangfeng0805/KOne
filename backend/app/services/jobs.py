@@ -12,7 +12,7 @@ from ..agent.tools import TurnContext, ask_user_decision
 from ..domain.cards import card_of
 from ..domain.enums import JobStatus, MatrixAction, RUNNING_JOB_STATUSES
 from ..models import Attachment, GenerationJob, RatingImage, User
-from . import advice, bugs, cases, decision_scope, design_assist, job_process, matrix, process_sources, scope
+from . import advice, bugs, cases, credential_guard, decision_scope, design_assist, job_process, matrix, process_sources, scope
 from . import delegation as delegated_work
 from . import review_files, task_materials, zentao
 from .coverage import build_coverage, coverage_prompt, ExtractionFailed
@@ -108,6 +108,8 @@ def load(db, owner, job_id, lock=False, *, authorize=True):
         raise HTTPException(404, "任务不存在")
     if authorize and job.state.get("delivery_review"):
         delegated_work.check_access(db, job)
+    if authorize:
+        credential_guard.check_job(job)
     if authorize and job.state.get("input_version"):
         verify_files(db, owner, job.state["attachment_ids"])
     story = card_of(job, "zentao_story")
@@ -177,6 +179,7 @@ def verify_files(db, owner, ids):
     files = db.query(Attachment).filter(Attachment.id.in_(ids), Attachment.uploaded_by == owner).all()
     if len(files) != len(set(ids)):
         raise HTTPException(403, "附件不存在或无权使用")
+    credential_guard.check_files(files)
     by_id = {a.id: a for a in files}
     return [by_id[i] for i in dict.fromkeys(ids)]
 
@@ -290,6 +293,9 @@ def prepare(db, owner, body, *, automatic=False):
                 if a["id"] in decision.get("answer_rules", {})
                 and a["answer"] == _answer_text(decision["_answers"].get(a["id"]))
             ]
+        from . import required_coverage
+        required_coverage.review_answers(action, decision, automatic=automatic)
+        decision["_requiredAnswerIds"] = list(action.get("_reviewed_answers", {}))
         state["confirmed"] = action
         shortlist = action.get("shortlist", [])
         if not isinstance(shortlist, list) or len(shortlist) > 3 or any(not isinstance(k, str) for k in shortlist):
@@ -475,6 +481,9 @@ def decision(db, job, emit, files):
 def display_card(db, job, card):
     if card["type"] == "coverage":
         return matrix.display(db, job, card)
+    if card["type"] == "case_drafts" and (card.get("recovery") or card is card_of(job, "case_drafts")):
+        from . import draft_assertions
+        return draft_assertions.display(db, job, card)
     if card["type"] != "decision_card":
         return card
     # Never replay cached excerpts. Recheck the revision and current access before every response.
@@ -757,6 +766,7 @@ def reopen_decision(job, card):
     names = {q["question"] for q in card["questions"] if q["id"] in invalid}
     card["auto_decisions"] = [d for d in card["auto_decisions"] if d["subject"] not in names]
     card["_submitted"] = False
+    card.pop("_requiredAnswerIds", None)
     for key in ("decision_rules", "confirmed", "generated", "coverage_progress"):
         job.state.pop(key, None)
     job.status = "decision"

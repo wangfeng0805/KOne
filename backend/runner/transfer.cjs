@@ -1,5 +1,6 @@
 'use strict';
 const { chromium } = require('playwright');
+const { watchNotice } = require('./notice.cjs');
 const { existsSync } = require('node:fs');
 
 async function launch(headless) {
@@ -26,7 +27,7 @@ function checkConfig(c) {
   requireCheck(c.authorized === true && !url.search && !url.hash);
   const nonempty = x => typeof x === 'string' && x.trim().length > 0;
   requireCheck([c.account, c.card, c.recipient, c.languageParam,
-    ...['account','card','owner','remaining','heading','recipient','save','evidence'].map(k => c.selectors[k]),
+    ...['account','card','owner','remaining','heading','recipient','save','evidence','notice'].map(k => c.selectors[k]),
     c.request.card, c.request.recipient, c.response.code, c.response.owner, c.response.remaining,
   ].every(nonempty));
   requireCheck(c.account !== c.recipient && Number.isSafeInteger(c.remaining) && c.remaining > 0);
@@ -38,6 +39,9 @@ function checkConfig(c) {
   requireCheck(c.api !== c.loginApi && !c.api.startsWith('//') && !c.loginApi.startsWith('//'));
   const languages = Object.entries(c.languages);
   requireCheck(languages.length && languages.every(([lang, title]) => /^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(lang) && nonempty(title)));
+  requireCheck(languages.every(([lang]) => nonempty(c.successNotices?.[lang])));
+  requireCheck(c.noticeTimeoutMs === undefined || (Number.isInteger(c.noticeTimeoutMs) &&
+    c.noticeTimeoutMs >= 1000 && c.noticeTimeoutMs <= 10000));
   requireCheck(Array.isArray(c.widths) && c.widths.length && c.widths.length * languages.length <= 10);
   requireCheck(c.widths.every(w => Number.isInteger(w) && w >= 320 && w <= 2560));
   return url;
@@ -91,7 +95,11 @@ async function installGuard(context, page, c, gate, report, beforeSave) {
           field(json, c.response.remaining) === c.remaining;
       }
       requireCheck(response.status() < 300 || response.status() >= 400);
+      const inspect = transfer && report.http === 200 && report.business && report.result;
+      if (inspect) report.notice = null;
+      const monitor = inspect && await watchNotice(gate.review, c).catch(() => null);
       await route.fulfill({ response });
+      if (monitor) report.notice = await monitor.evaluate(s => s.result).catch(() => null);
     } catch {
       await route.abort().catch(() => {});
     } finally {
@@ -117,7 +125,7 @@ async function checkPage(page, c, lang, owner) {
 
 async function capture(page, c, report, lang, width, after = false) {
   const s = c.selectors;
-  const mask = [s.account, s.card, s.owner, s.recipient, 'input,textarea,[contenteditable]', ...s.mask];
+  const mask = [s.notice, s.account, s.card, s.owner, s.recipient, 'input,textarea,[contenteditable]', ...s.mask];
   for (const selector of s.mask) requireCheck(await page.locator(selector).count() > 0);
   const region = page.locator(s.evidence);
   const box = await region.boundingBox();
@@ -134,6 +142,8 @@ async function capture(page, c, report, lang, width, after = false) {
 // button, including account and card at click time, before releasing one POST.
 function observeSave(page, { selectors, account, card, recipient, remaining }) {
   return page.locator(selectors.save).evaluateHandle((button, expected) => {
+    // Validate the selector before authorizing a real write. Toasts may mount later.
+    if (document.querySelectorAll(expected.selectors.notice).length > 1) throw new Error();
     const review = { confirmed: false };
     button.addEventListener('click', event => {
       const element = key => document.querySelector(expected.selectors[key]);
@@ -185,20 +195,26 @@ async function execute(browser, c, { handoff, beforeSave = async () => {} }) {
     await handoff('save', page);
     let timer;
     try {
-      await Promise.race([submitted, new Promise(resolve => { timer = setTimeout(resolve, 16000); })]);
+      await Promise.race([submitted, new Promise(resolve => { timer = setTimeout(resolve, 17000 + (c.noticeTimeoutMs ?? 2000)); })]);
     } finally { clearTimeout(timer); }
     requireCheck(report.http);
     report.reason = '接口状态、业务码或返回值不符合预期';
     requireCheck(report.http === 200 && report.business && report.result);
     report.reason = '转赠接口成功，保存后页面核验未完成，请勿重复提交';
     const lang = langs.at(-1);
+    // Navigation may have destroyed the observation context just before commit.
+    if (report.notice === null) await page.locator('body').waitFor({ state: 'attached' });
     await open(lang);
     report.readback = await checkPage(page, c, lang, c.recipient);
     await capture(page, c, report, lang, c.widths.at(-1), true);
     if (!report.readback) report.reason = '保存后重新打开页面，持有人或次数回读不符';
     requireCheck(report.readback);
+    report.reason = report.notice === false
+      ? '接口及回读成功，保存后未显示预期的成功提示，请勿重复提交'
+      : '接口及回读成功，未取得本次保存的成功提示证据，请先核查记录，勿重复提交';
+    requireCheck(report.notice === true);
     report.ok = true;
-    report.reason = '转赠请求、响应和保存后页面回读均符合预期';
+    report.reason = '转赠请求、响应、本次保存的成功提示和页面回读均符合预期';
   } catch {
     // Playwright error text can contain credentials, DOM, URLs and account data.
   } finally {

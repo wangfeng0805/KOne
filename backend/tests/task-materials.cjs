@@ -57,6 +57,25 @@ async def with_sample(app):
                 db.add(Run(actor=owner,trace=job.id,agent="kasiqa",task="generate",prompt="fixture",
                            model="fixture",provider="local",status="ok" if count else "error",
                            elapsed_ms=3,input_tokens=count,output_tokens=6 if count else None,citations=[]))
+            # An interface clause has no acceptance heading, but its prohibition is directly cited.
+            quote="扫码输车牌匹配不到入场记录禁止出场"
+            start=0
+            doc=Attachment(filename="出场规则",stored_path="fixture",uploaded_by=owner,extracted_text=quote)
+            db.add(doc)
+            db.flush()
+            job=jobs.create(db,owner,"出场等义核对","drafts",[doc.id])
+            job.state.update(library_id=1,module_id=None,confirmed={},message="生成草稿",
+                             input_version=task_materials.revision(task_materials.read(db,[doc])))
+            jobs.append(job,job.title,[dict(type="local_prd",filename=doc.filename,preview="",characters=0,_phase="done")])
+            scope=matrix.draft_card(db,job,extract)
+            scope["_submitted"]=True
+            jobs.append(job,"已确认",[scope])
+            draft=dict(draft_id="d4",point_ids=["T01"],priority=2,title="出场提醒",product="停车",
+                       steps=[dict(step="扫码输入车牌",expected="当扫码输车牌匹配不到入场记录时，系统禁止出场")])
+            draft_assertions.annotate(draft_assertions.requirements(db,job,scope),draft)
+            card=dict(type="case_drafts",items=[draft],attachment_ids=[doc.id])
+            draft_assertions.summarize(card)
+            jobs.append(job,"请核对预期",[card])
             db.commit()
         yield
 app.router.lifespan_context=with_sample
@@ -134,6 +153,22 @@ uvicorn.Server(uvicorn.Config(app,log_level="warning")).run(sockets=[sock])
     await page.locator('.draft-proof summary').click();
     await page.getByText(/第 1 步预期.*整卡转赠后剩余次数保持不变/).waitFor();
     assert.equal(await button('采纳').count(),0);
+    await open('出场等义核对');
+    await page.getByText('逐条断言 0 / 1').waitFor();
+    await button('编辑后采纳').click();
+    await page.locator('.case-editor').getByPlaceholder('等义核准依据').fill('核对接口规范，未匹配入场记录时禁止出场');
+    await button('保存并入库').click();
+    const reviewed=page.waitForResponse(r=>r.url().endsWith('/drafts/accept'));
+    await button('确认执行').click();
+    const checked=await reviewed;
+    assert.equal(checked.status(),200,await checked.text());
+    const [review]=(await checked.json()).proofs.d4;
+    assert.equal(review.origin,'citation');
+    assert.equal(review.review.reviewer,'qa_test');
+    await open('出场等义核对');
+    await page.getByText('逐条断言 1 / 1').waitFor();
+    await page.locator('.draft-proof summary').click();
+    await page.getByText(/核准依据.*未匹配入场记录时禁止出场/).waitFor();
     assert.deepEqual(errors,[]);
     console.log('PASS material gaps and pagination, task usage and distribution, versioned rating, missing assertion blocked after reload');
   } finally {

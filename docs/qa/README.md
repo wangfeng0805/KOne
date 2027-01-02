@@ -79,6 +79,24 @@ node backend/tests/model-metrics.cjs
 node backend/tests/operation-guide.cjs
 ```
 
+## 一期真实资料试点的 P0 复验
+
+请按[回归用例](regression-cases.md)的步骤逐项保留版本、操作、返回码和脱敏结果。三组模拟都在隔离库中执行。模拟通过不能代替业务验收。缺少同版资料、签认、测试授权或必要回读时，记为阻塞。
+
+- `KONE-REG-326` 用 #4482 邮件配置的结构构造虚构字段。分别核对请求、工具回显、旧附件与矩阵拦截、用例详情和导出。存量检查只记录命中范围，不尝试登录、发送邮件或打印凭据。
+- `KONE-REG-327` 结合 `KONE-REG-244`、`KONE-REG-266` 区分保存前旧提示、本次成功提示和重开后提示。缺提示与取证中断分别判失败与阻塞。实测只用授权站点和专用测试卡，人工确认保存一次，缺证先核查记录。
+- `KONE-REG-328` 结合 `KONE-REG-316` 用 #1225 博思高 T04 分别核对无标题引文和明示验收条款。另测错误条件、同义改写及修订失效。其他供应商须独立核验。
+
+在仓库根目录使用 Node.js 20 或更高版本运行。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_configuration_credentials.py tests/test_credential_quarantine.py tests/test_cited_assertions.py tests/test_generation_evidence.py tests/test_execution_runner.py tests/test_execution_center.py tests/test_execution_assets.py)
+node --test backend/runner/*.test.cjs
+env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/execution-center.cjs
+env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/task-materials.cjs
+env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/decision-exclusions.cjs
+```
+
 ## AI 安全与知识访问
 
 `KONE-REG-221` 至 `KONE-REG-232` 覆盖岗位、下载与导出、业务范围、指令干扰、工具权限、模型脱敏、云端传输、安全事件和知识策略。使用临时库中的模拟资料和虚构身份。用仅问答成员和获原文权限的成员对照，验证更换文档修订和撤回授权后重新提问、重新打开引用和模型重试。切勿用真实密钥、客户截图或真实全库导出验证。

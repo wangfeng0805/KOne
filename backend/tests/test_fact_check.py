@@ -54,6 +54,12 @@ def test_config_unique_field_no_model_guess(stored, job, monkeypatch):
     card = question()
     card['questions'][0].update(question='Port 是多少？', options=['587','25'])
     model(monkeypatch)
+    # Old unmasked sources stop here. The fresh import still preserves the port.
+    with pytest.raises(HTTPException) as blocked:
+        resolution.questions(db, job, card)
+    assert blocked.value.status_code == 409 and "999" not in blocked.value.detail
+    from app.ai_platform.credentials import redact_credentials
+    a.extracted_text = redact_credentials(a.extracted_text)
     assert resolution.questions(db, job, card)[0]["answer"] == '587'
     assert card["verification"]["images"] == 1
     assert "999" not in str(card)

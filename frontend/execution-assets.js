@@ -20,7 +20,7 @@ window.ExecutionAssets = {
     const plan = computed(() => plans.value.find(p => p.id === planId.value))
     const different = computed(() => !!plan.value && (version.value.trim() !== item.value.version ||
       (!!plan.value.version && plan.value.version !== version.value.trim())))
-    const eligible = computed(() => props.run?.verified && props.run.outcome === 'passed' && props.run.mode !== 'simulation')
+    const eligible = computed(() => props.run?.verified && !props.run.transfer_proof_missing && props.run.outcome === 'passed' && props.run.mode !== 'simulation')
     const ready = computed(() => !busy.value && Object.keys(fields).every(k => form.value[k]?.trim()))
     const has = kind => rows.value.some(row => row.kind === kind)
     const lookup = () => '/runs/' + props.run.id + '/assets'
@@ -220,7 +220,7 @@ window.ExecutionAssets = {
               <summary>查看 Playwright 启动脚本</summary>
               <p>复制下面的脚本，在 KOne 项目根目录另存为 transfer-{{asset.id}}.cjs。只在获准的测试站点使用。</p>
               <pre tabindex="0">{{asset.script}}</pre>
-              <p>复用后在新批次选择「浏览器实测」，生成配对码。在项目根目录执行下方命令，按提示登录、核对后亲自保存一次。跨版本请使用新批次中的脚本和配置。</p>
+              <p>复用后在新批次选择「浏览器实测」，生成配对码。在项目根目录执行下方命令，按提示登录、核对后亲自保存一次。保持页面可见，核对成功提示与同卡回读。跨版本请使用新批次中的脚本和配置。</p>
               <pre tabindex="0">node transfer-{{asset.id}}.cjs "$HOME/transfer.json" {{center}}</pre>
             </details>
           </template>

@@ -12,6 +12,7 @@ from ..ai_platform.model_mode import current_mode, use_mode
 from ..config import settings
 from ..db import SessionLocal
 from ..models import CaseHistory, TestCase
+from . import credential_guard
 from . import case_steps, expectations, llm, field_search, scope, zentao
 from .modules import module_paths, split_hierarchy, subtree_ids, sync_hierarchy_fields
 from .search_index import case_text, index, text_hash
@@ -87,7 +88,7 @@ def to_dict(case: TestCase, path: str = "") -> dict:
              attachments=[{"id": a.id, "source_type": a.source_type, "kind": a.kind or "attachment", "filename": a.filename,
                            "mime": a.mime, "size": a.size, "caption": a.caption}
                           for a in case.attachments])
-    return d
+    return credential_guard.display(case, d)
 
 
 def brief(case: TestCase, path: str) -> dict:
@@ -96,7 +97,7 @@ def brief(case: TestCase, path: str) -> dict:
         p0, p1, p2, p3 = split_hierarchy(path)
     atts = case.attachments or []
     img_cnt = sum(1 for a in atts if (a.mime or "").startswith("image/") or a.kind == "image")
-    return {
+    return credential_guard.display(case, {
         "id": case.id, "revision": case.revision, "title": case.title, "module_path": path,
         "product": p0, "module_name": p1, "menu_l1": p2, "menu_l2": p3,
         "priority": case.priority, "case_type": case.case_type, "stage": case.stage,
@@ -106,7 +107,7 @@ def brief(case: TestCase, path: str) -> dict:
         "attachment_count": len(atts), "image_count": img_cnt,
         "status": case.status, "source": case.source,
         **_activity(case),
-    }
+    })
 
 
 def snapshot_case(case: TestCase) -> dict:
@@ -212,8 +213,11 @@ def sync_index(db: Session, case_ids: list[int], embed_async: bool = True) -> No
             index.remove(case.id)
             continue
         path = paths.get(case.module_id, "")
-        documents[case.id] = field_search.document(case, path)
-        vec = index.upsert(case, path, sync_qdrant=False)
+        entry = credential_guard.index_copy(case)
+        documents[case.id] = field_search.document(entry, path)
+        vec = index.upsert(entry, path, sync_qdrant=False)
+        if entry is not case:
+            continue
         if vec is not None:
             batch_vecs.append((case.id, vec))
         elif not data_safety.cloud_enabled():
@@ -239,7 +243,8 @@ def embed_cases(case_ids: list[int]) -> int:
         paths = module_paths(db)
         todo = []
         for case in db.query(TestCase).filter(TestCase.id.in_(case_ids)):
-            if case.status == "deleted" or (case.embed_hash == _LOCAL_PENDING and not local):
+            if (case.status == "deleted" or (case.embed_hash == _LOCAL_PENDING and not local)
+                    or credential_guard.restricted(case)):
                 continue
             text = case_text(case, paths.get(case.module_id, ""))
             h = text_hash(text)
@@ -277,11 +282,12 @@ def rebuild_index(db: Session) -> None:
     missing = []
     for case in db.query(TestCase).filter(TestCase.status != "deleted").yield_per(500):
         path = paths.get(case.module_id, "")
-        documents[case.id] = field_search.document(case, path)
-        vec = index.upsert(case, path, sync_qdrant=False)
+        entry = credential_guard.index_copy(case)
+        documents[case.id] = field_search.document(entry, path)
+        vec = index.upsert(entry, path, sync_qdrant=False)
         if vec is not None:
             cached_pairs.append((case.id, vec))
-        elif case.embed_hash != _LOCAL_PENDING:
+        elif entry is case and case.embed_hash != _LOCAL_PENDING:
             missing.append(case.id)
         if len(documents) >= 500:
             field_search.refresh(db, documents)
@@ -328,7 +334,7 @@ def search(db: Session, query: str, filters: dict, top_k: int = 50, mode: str = 
     out = []
     for h in hits:
         c = cases.get(h["id"])
-        if c:
+        if c and not credential_guard.restricted(c):
             item = brief(c, paths.get(c.module_id, ""))
             item.update(score=h["score"], hits=h["hits"], similarity=h["similarity"],
                         keyword_rel=h["keyword_rel"], snippet=h["snippet"],
@@ -357,6 +363,11 @@ def literal_results(db, q, query, rules, offset, limit):
         else:
             hits = list(dict.fromkeys(k for k,val in field_search.fields(c,path)
                         if val and k not in ('priority','case_type','version') and any(t in val.lower() for t in terms)))
+        if credential_guard.restricted(c):
+            row.update(score=1.0, hits=hits, similarity=None, keyword_rel=1.0,
+                       snippet="配置资料已隔离", steps_preview="配置资料已隔离")
+            results.append(row)
+            continue
         lines = [c.precondition] + [f"{i}. {s.get('step','')} → {s.get('expected','')}" for i,s in enumerate(c.steps or [],1)]
         words = [r.value.lower() for r in rules if r.op in ('eq','contains')] or terms
         lines = [line for line in lines if line]

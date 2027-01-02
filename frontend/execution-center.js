@@ -248,7 +248,7 @@ window.ExecutionCenter = {
       </div>
     </header>
     <div v-if="tab==='runs'||tab==='proof'" class="ec-pilot ec-line">
-      <div><strong>会员卡 · 次卡转赠</strong><p>用隔离数据体验页面检查、接口核验和转赠后回读。演练不会操作真实次卡。</p></div>
+      <div><strong>会员卡 · 次卡转赠</strong><p>用隔离数据核对接口、保存成功提示和同卡回读。演练不会操作真实次卡。</p></div>
       <div class="ec-actions">
         <el-button type="primary" plain :loading="busy==='演练'" :disabled="!!busy" @click="demo(false)">演练次卡转赠</el-button>
         <el-button plain :loading="busy==='异常演练'" :disabled="!!busy" @click="demo(true)">模拟接口异常</el-button>
@@ -406,7 +406,7 @@ window.ExecutionCenter = {
           </div>
         </template>
         <template v-else>
-          <p v-if="choice==='live'" class="ec-note">仅适用于获准的测试站点和整卡转赠成功场景。请核对用例要求转赠后归属接收人、剩余次数不变。需本人登录并确认保存一次。</p>
+          <p v-if="choice==='live'" class="ec-note">仅适用于获准的测试站点和整卡转赠成功场景。请在本机配置各语言的成功提示，亲自登录并保存一次。保持页面可见，核对本次保存的成功提示，再重新打开同卡核对归属受赠人、剩余次数不变。缺证时先核查记录，勿重复保存。</p>
           <p v-else class="ec-note">使用隔离样例和模拟接口。确认后计入进度，不计入实际验证覆盖率，不同步计划，不提缺陷。</p>
           <div class="ec-actions">
             <el-button type="primary" :disabled="!!busy" @click="change('pair',{mode:choice})">生成配对码</el-button>
@@ -441,9 +441,10 @@ window.ExecutionCenter = {
           <span>{{run.verified?'已计入实际验证覆盖率':'未计入实际验证覆盖率'}} · {{run.synced?'已同步原计划':'未同步计划'}}</span>
         </div>
         <p class="ec-actual">{{run.actual}}</p>
+        <p v-if="run.transfer_proof_missing" class="ec-note">旧记录缺少本次成功提示或同卡回读证据。{{run.state==='review'?'请点「证据不足，改判阻塞」。':'保留历史结果，不能沉淀或复用资产。'}}请先核查转赠记录，勿重复保存。</p>
         <div class="ec-proof">
           <article v-for="(e,i) in run.evidence" :key="i">
-            <div class="ec-line"><b>{{e.title}}</b><span v-if="e.kind!=='manual'" :class="e.ok?'ec-passed':'ec-failed'">{{e.ok?'符合':'不符合'}}</span></div>
+            <div class="ec-line"><b>{{e.title}}</b><span v-if="e.notice===null && e.readback">提示缺证</span><span v-else-if="e.kind!=='manual'" :class="e.ok?'ec-passed':'ec-failed'">{{e.ok?'符合':'不符合'}}</span></div>
             <p>{{e.detail}}</p>
             <el-image v-if="images[e.image]" :src="images[e.image]" fit="contain" :alt="e.title"
               :preview-src-list="imgList" :initial-index="imgList.indexOf(images[e.image])" preview-teleported/>
@@ -451,11 +452,11 @@ window.ExecutionCenter = {
           </article>
         </div>
         <div v-if="run.state==='review'" class="ec-review">
-          <p>{{run.mode==='simulation'?'演练仅计入执行进度。':'请对照预期和证据确认实际结果。'}}确认后保留本次记录。</p>
+          <p v-if="!run.transfer_proof_missing">{{run.mode==='simulation'?'演练仅计入执行进度。':'请对照预期和证据确认实际结果。'}}确认后保留本次记录。</p>
           <div class="ec-actions">
             <el-checkbox v-if="run.can_sync" v-model="sync">同步原计划</el-checkbox>
             <el-button v-if="['passed','failed'].includes(run.outcome)" :disabled="!!busy" @click="reject">证据不足，改判阻塞</el-button>
-            <el-button type="primary" :disabled="!!busy" @click="change('confirm',{confirmed:true,sync_plan:sync})">确认结果</el-button>
+            <el-button v-if="!run.transfer_proof_missing" type="primary" :disabled="!!busy" @click="change('confirm',{confirmed:true,sync_plan:sync})">确认结果</el-button>
           </div>
         </div>
         <execution-defect v-if="run.verified && run.outcome==='failed'" :api="api" :run="run"

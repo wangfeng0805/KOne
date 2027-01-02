@@ -2,7 +2,7 @@
 from fastapi import HTTPException
 
 from ..models import BatchChange, CaseHistory, Operation, TestCase
-from . import cases, case_steps
+from . import cases, case_steps, credential_guard
 from .audit import attach, describe
 
 
@@ -13,6 +13,9 @@ def inspect_items(db, items, lock=False):
     later = []
     for cid,c in rows.items():
         item = items[cid]
+        if credential_guard.display(c, item["before"]) != item["before"] or (
+                c.status == "deleted" and credential_guard.restricted(c)):
+            conflicts.add(cid)
         if c.status == "deleted" and item["after"].get("status") != "deleted":
             conflicts.add(cid)
         required_files = case_steps.file_ids(item["before"].get("steps", []))
@@ -41,7 +44,8 @@ def preview(db, batch):
                            current=current,state=state,revision=i['revision'],
                            restore_deleted=i['after'].get('status')=='deleted',
                            delete_again=i['before'].get('status')=='deleted'))
-    return result
+    return [credential_guard.display(rows[item["id"]], item) if item["id"] in rows else item
+            for item in credential_guard.redact_credentials(result, sources=batch.changes)]
 
 
 def apply(db, user, batch, body):

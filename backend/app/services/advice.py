@@ -6,11 +6,11 @@ from difflib import SequenceMatcher
 from collections import Counter, defaultdict
 
 from sqlalchemy import or_
-from sqlalchemy.orm import lazyload
 from sqlalchemy.orm import Session
 
 from ..domain.text_rules import NUMBER_RE as _NUMBER, UUID_RE as _UUID, extract_numbers as _numbers
 from ..models import TestCase
+from . import credential_guard
 from . import cases, expectations
 from .modules import module_paths
 
@@ -196,7 +196,6 @@ def compare(
         criteria.extend((TestCase.precondition.contains(code), TestCase.title.contains(code)))
     q = (
         db.query(TestCase)
-        .options(lazyload(TestCase.attachments))
         .filter_by(library_id=library_id, status="active")
         .filter(or_(*criteria))
     )
@@ -204,7 +203,7 @@ def compare(
     ranked = []
     for c in q:
         projects = getattr(c, "projects", []) or []
-        if c.id == exclude_id or not allowed(projects, project):
+        if c.id == exclude_id or not allowed(projects, project) or credential_guard.restricted(c):
             continue
         entry = {
             key: getattr(c, key)

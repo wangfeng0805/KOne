@@ -91,7 +91,7 @@ async function main() {
       assert.equal(result.outcome, 'passed');
       assert.equal(result.mode, 'simulation');
       assert.ok(result.evidence.some(row => row.kind === 'api' && row.ok));
-      assert.ok(result.evidence.some(row => row.kind === 'page' && row.ok));
+      assert.ok(result.evidence.some(row => row.kind === 'page' && row.ok && row.notice && row.readback && row.image));
       await checkUnchanged();
       console.log('PASS isolated CLI pairing, handoffs, finish and evidence readback');
     };
@@ -137,6 +137,7 @@ async function main() {
     await page.getByText(/HTTP 200/).first().waitFor({ timeout: 30000 });
     await page.waitForFunction(() => [...document.images].some(image =>
       image.complete && image.naturalWidth > 250 && /^(blob:|data:image\/png)/.test(image.src)));
+    await page.locator('.ec-proof').getByText(/本次保存的成功提示匹配/).waitFor();
     await capture('center');
     await page.locator('.ec-proof .el-image').first().click();
     await page.locator('.el-image-viewer__wrapper:visible').waitFor();
@@ -171,6 +172,7 @@ async function main() {
     await page.locator('.ec-item').getByText(/复测自执行/).waitFor();
     await button('开始核验').click();
     await page.locator('.ec-detail').getByText('浏览器实测',{exact:true}).click();
+    await page.locator('.ec-detail').getByText(/本次保存的成功提示/).waitFor();
     await button('生成配对码').click();
     await page.locator('.ec-code').waitFor();
     await page.getByPlaceholder('如需停止，请填写原因').fill('仅验证配对');

@@ -190,7 +190,7 @@ def test_mixed_five_case_batch_and_overlapping_plan_results(client):
         post(client, path(batch, i) + "/confirm", confirmed=True, sync_plan=i == 0)
     h = pair(client, path(batch, 4), "simulation")
     event(client, h, "finish", outcome="passed", actual="模拟转赠", evidence=[
-        dict(kind="page", title="转赠结果", detail="已转赠", ok=True, png=png()),
+        dict(kind="page", title="转赠结果", detail="已转赠", ok=True, png=png(), notice=True, readback=True),
         dict(kind="api", title="转赠接口", detail="HTTP 200", ok=True)])
     post(client, path(batch, 4) + "/confirm", confirmed=True)
     metrics = client.get(ROOT + "/batches/" + str(batch["id"])).json()["metrics"]

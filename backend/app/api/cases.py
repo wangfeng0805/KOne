@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, undefer_group
 
 from ..config import settings
 from ..db import get_db
+from ..services import credential_guard
 from ..models import CASE_TYPES, Attachment, CaseHistory, Library, TestCase, User
 from ..schemas import BatchUpdate, CaseActivityFilters, CaseCreate, CaseUpdate, DraftAccept, SearchRequest, SimilarRequest
 from ..services.audit import batch_item, batch_record, case_change, record
@@ -154,6 +155,7 @@ def export_search(body: client_excel.SearchExport, preview: bool = False,
 
 
 def _excel_response(db, rows, layout=None, preview=False):
+    credential_guard.check_cases(rows)
     if preview:
         if not layout:
             raise HTTPException(400, "预览需指定模板")
@@ -182,6 +184,7 @@ def _bind_attachments(db: Session, case: TestCase, att_ids: list[int], owner: st
     ):
         raise HTTPException(422, "附件不存在或不可关联，请重新选择")
     atts = [by_id[i] for i in dict.fromkeys(att_ids)]
+    credential_guard.check_transfer_files(db, atts)
     defaults = {key: value for key, value in zentao.attachment_documents(atts).items()
                 if value and key not in explicit_fields and not getattr(case, key)}
     case_svc.prepare_documents(defaults)
@@ -351,6 +354,8 @@ def restore(case_id: int, body: RestoreRequest, db: Session = Depends(get_db), u
     before = case_svc.snapshot_case(case)
     note = f"从 R{case.revision} 回退到 R{body.revision}"
     snapshot = dict(target.snapshot)
+    if credential_guard.display(case, snapshot) != snapshot:
+        raise HTTPException(409, "历史版本含未脱敏配置，请核对脱敏资料后重新编辑用例")
     snapshot.setdefault("environments", [])
     # Restoring pre-feature snapshots must clear newer overrides.
     if "steps" in snapshot:
@@ -370,8 +375,15 @@ def restore(case_id: int, body: RestoreRequest, db: Session = Depends(get_db), u
 @router.get("/cases/{case_id}/history")
 def history(case_id: int, db: Session = Depends(get_db), _: User = Depends(require_qa)):
     rows = db.query(CaseHistory).filter_by(case_id=case_id).order_by(CaseHistory.revision.desc()).all()
-    return [{"revision": h.revision, "changed_by": h.changed_by, "note": h.note,
-             "changed_at": h.changed_at, "snapshot": h.snapshot} for h in rows]
+    if not rows:
+        return []
+    case = db.get(TestCase, case_id)
+    if not case:
+        return []
+    return credential_guard.display(case, [
+        dict(revision=h.revision, changed_by=h.changed_by, note=h.note,
+             changed_at=h.changed_at, snapshot=h.snapshot) for h in rows
+    ])
 
 
 # ---------- 检索 ----------
@@ -508,6 +520,7 @@ def _read_attachment(db: Session, att_id: int, user: User) -> Attachment:
 @router.get("/attachments/{att_id}")
 def attachment_info(att_id: int, response: Response, db: Session = Depends(get_db), user: User = Depends(require_qa)):
     att = _read_attachment(db, att_id, user)
+    credential_guard.check_transfer_files(db, [att])
     response.headers["Cache-Control"] = "private, no-store"
     return {**case_steps.file_metadata(att), "preview": (att.extracted_text or "")[:4000]}
 
@@ -519,6 +532,7 @@ _INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bm
 def download(att_id: int, download: bool = False, db: Session = Depends(get_db), user: User = Depends(require_qa)):
     att = _read_attachment(db, att_id, user)
     check_transfer(db, user, "download")
+    credential_guard.check_transfer_files(db, [att])
     # Upload MIME is client-supplied. Never serve active formats like HTML or SVG inline.
     mime = att.mime.partition(";")[0].strip().lower()
     inline = mime in _INLINE_TYPES
@@ -605,7 +619,9 @@ def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User =
         raise HTTPException(409, "请先核对小卡自检发现的问题，再审核入库")
     if job and job.state["library_id"] != body.library_id:
         raise HTTPException(409, "用例库与任务不匹配")
-    matrix.ensure_current(db, job, jobs.card_of(job, "coverage"))
+    scope_card = jobs.card_of(job, "coverage")
+    matrix.ensure_current(db, job, scope_card)
+    required = draft_assertions.requirements(db, job, scope_card)
     name = user.display_name or user.username
     lib_id = _default_lib_id(db, body.library_id)
     ids = []
@@ -663,7 +679,9 @@ def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User =
         if job:
             from ..services import bugs
             matrix.validate_acceptance(db, job, original, data)
-            draft_assertions.validate_acceptance(db, job, original, data)
+            draft_assertions.validate_acceptance(db, job, original, data, required=required,
+                                                 reviews=body.assertion_reviews.get(original["draft_id"]),
+                                                 reviewer=user.username)
             bugs.prepare_draft(db, job, data)
         if job:
             # Bind formal cases to the requirement independently of generation provenance.
@@ -704,6 +722,7 @@ def accept_drafts(body: DraftAccept, db: Session = Depends(get_db), user: User =
     if proofs:
         # An interrupted generation exposes a checkpoint, not a final message card.
         view = jobs.recovery_card(job) or jobs.card_of(job, "case_drafts")
+        view = draft_assertions.display(db, job, view, required=required)
         result.update(proofs=proofs, assertion_coverage=view["assertion_coverage"])
     db.commit()
     case_svc.sync_index(db, ids)

@@ -42,7 +42,8 @@ from ..models.knowledge import PrdFile
 from . import doc_parser, enterprise as ek, external_docs as ext, llm
 from .audit import record
 from .uploads import max_upload_bytes
-from .zentao import ZentaoClient, ZentaoError, parse_story_url, redact_source
+from ..ai_platform.credentials import Credentials
+from .zentao import ZentaoClient, ZentaoError, parse_story_url, redact_snapshot
 
 log = logging.getLogger(__name__)
 
@@ -1785,7 +1786,11 @@ def import_archive_from_links(
             results.append({"status": "failed", "input": canon or "Figma", "source_type": "figma",
                             "message": message, **origin})
 
-    for raw in cleaned_lines:
+    for raw in Credentials().links(cleaned_lines):
+        if not raw:
+            results.append({"status": "failed", "input": "链接已隔离", "source_type": "other",
+                            "message": "链接含配置值，未读取。请补充不含凭据的链接。"})
+            continue
         # 1. Check if Zentao Story URL or ID (#6004 / story-view-6004.html / execution-storyView-...)
         try:
             zt_info = _parse_any_zentao_story(raw)
@@ -1815,9 +1820,9 @@ def import_archive_from_links(
                     if verify and verify not in ("（空）", "(空)"):
                         body += f"\n\n## 验收标准\n{verify}"
                     ocr = zc.ocr_inline_images((s.get("spec") or "") + (s.get("verify") or ""), attachments=s.get("files") or [])
-                    body = redact_source(body, ocr)
-                    story_url = zt_info["url"] or s.get("url") or f"{zt_info['base_url']}story-view-{s['id']}.html"
                     embedded_links = ext.extract_links(s.get("spec") or "", s.get("verify") or "")
+                    body, s, embedded_links = redact_snapshot(body, ocr, s, embedded_links)
+                    story_url = zt_info["url"] or s.get("url") or f"{zt_info['base_url']}story-view-{s['id']}.html"
                     zt_host = urlparse(zc.base).netloc
 
                 # The story itself may be promoted. Strip transient Figma sharing
@@ -1862,7 +1867,7 @@ def import_archive_from_links(
 
                 # Keep the existing limit on linked documents per story.
                 for link in embedded_links[:8]:
-                    if urlparse(link).netloc == zt_host:
+                    if not link or urlparse(link).netloc == zt_host:
                         continue
                     ltype = ext.classify_link(link)
                     if ltype == "figma":

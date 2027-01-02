@@ -10,6 +10,12 @@ from ..services.audit import record
 from ..services.jobs import card_of
 from ..services.zentao import split_references
 from .records import UserRequirement
+from .credentials import Credentials
+
+
+def _safe_links(groups, mask):
+    return {kind: list(filter(None, mask.links([s for s in links if isinstance(s, str)])))
+            for kind, links in groups.items() if isinstance(links, list)}
 
 
 def numbers(value):
@@ -27,7 +33,7 @@ def _url(value):
     try:
         url = urlsplit(value or "")
         if url.scheme in ("https", "http") and url.hostname and not url.username:
-            return value
+            return Credentials().links([value])[0]
     except (ValueError, TypeError):
         pass
     return ""
@@ -195,9 +201,13 @@ def collect(db, owner, library_id, detail_key=None, *, projection=None):
             doc_link_count=link_count,
         )
         if detail_key is not None:
+            mask = Credentials()
+            body = mask.clean(dict(description=ur.description, acceptance=ur.acceptance))
+            links = _safe_links(links, mask)
             item.update(
-                description=ur.description,
-                acceptance=ur.acceptance,
+                **mask.echoes(body),
+                title=mask.echoes(mask.clean(item["title"])),
+                story_url=mask.links([item["story_url"]])[0],
                 requested_date=ur.requested_date,
                 opened_by=ur.opened_by or "",
                 assigned_to=ur.assigned_to or "",
@@ -252,6 +262,11 @@ def import_zentao_records(db, library_id: int, records: list[dict], actor: str =
     now = datetime.now()
     for raw in records:
         ext_id = str(raw.get("id") or raw.get("external") or "").strip().lstrip("#")
+        # Learn credential echoes across description, acceptance and metadata
+        # before truncating any one of them to its database column width.
+        mask = Credentials()
+        original = raw
+        raw = mask.echoes(mask.clean(raw))
         title = str(raw.get("title") or "").strip()
         if not ext_id or not title:
             stats["skipped"] += 1
@@ -264,10 +279,10 @@ def import_zentao_records(db, library_id: int, records: list[dict], actor: str =
         except (TypeError, ValueError):
             priority = None
         links = {
-            "yuque": [u for u in (raw.get("yuque_links") or []) if isinstance(u, str) and u.strip()],
-            "feishu": [u for u in (raw.get("feishu_links") or []) if isinstance(u, str) and u.strip()],
-            "figma": [u for u in (raw.get("figma_links") or []) if isinstance(u, str) and u.strip()],
-            "other": [u for u in (raw.get("other_links") or []) if isinstance(u, str) and u.strip()][:10],
+            "yuque": [u for u in (original.get("yuque_links") or []) if isinstance(u, str) and u.strip()],
+            "feishu": [u for u in (original.get("feishu_links") or []) if isinstance(u, str) and u.strip()],
+            "figma": [u for u in (original.get("figma_links") or []) if isinstance(u, str) and u.strip()],
+            "other": [u for u in (original.get("other_links") or []) if isinstance(u, str) and u.strip()][:10],
         }
         payload = dict(
             kind=kind,
@@ -280,7 +295,7 @@ def import_zentao_records(db, library_id: int, records: list[dict], actor: str =
             stage=str(raw.get("stage") or "").strip()[:32],
             closed_reason=str(raw.get("closed_reason") or "").strip()[:64],
             priority=priority,
-            url=str(raw.get("url") or "").strip()[:1024],
+            url=mask.links([str(original.get("url") or "").strip()])[0][:1024],
             description=str(raw.get("spec_text") if "spec_text" in raw else raw.get("description") or "").replace("\x00", ""),
             acceptance=str(raw.get("verify_text") if "verify_text" in raw else raw.get("acceptance") or "").replace("\x00", ""),
             requested_date=str(raw.get("requested_date") or "").strip()[:10],
@@ -288,7 +303,7 @@ def import_zentao_records(db, library_id: int, records: list[dict], actor: str =
             opened_date=str(raw.get("opened_date") or "").strip()[:32],
             assigned_to=str(raw.get("assigned_to") or "").strip()[:64],
             last_edited_date=str(raw.get("last_edited_date") or "").strip()[:32],
-            external_links=links,
+            external_links=_safe_links(links, mask),
             imported_at=now,
         )
         row = existing.get(ext_id)

@@ -42,7 +42,7 @@ def finish(client, run, mode="manual", passed=True, confirm=True):
     else:
         auth = pair(client, run, mode)
         event(client, auth, "finish", outcome=result, actual="已核对归属", evidence=[
-            dict(kind="page", title="回读页面", detail="归属", ok=True, png=png()),
+            dict(kind="page", title="回读页面", detail="归属", ok=True, png=png(), notice=True, readback=True),
             dict(kind="api", title="转赠接口", detail="HTTP 200", ok=passed)])
     if confirm:
         post(client, run + "/confirm", confirmed=True)

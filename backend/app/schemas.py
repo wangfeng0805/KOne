@@ -264,6 +264,8 @@ class ChatRequest(BaseModel):
 
 
 class DraftAccept(BaseModel):
+    # Human decisions travel separately. Never infer approval from a generated draft.
+    assertion_reviews: dict[str, dict[str, dict]] = Field(default_factory=dict)
     job_id: str | None = None
     library_id: int = 1
     drafts: list[dict]

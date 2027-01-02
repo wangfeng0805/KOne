@@ -4,11 +4,11 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import HTTPException
-from sqlalchemy.orm import Session, lazyload
+from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..models import Attachment, BugEvidence, GenerationJob, Library, TestCase, User
-from . import advice, cases, external_docs as ext, review_files, scope
+from . import advice, cases, credential_guard, external_docs as ext, review_files, scope
 from .audit import case_change
 from .zentao import ZentaoClient, ZentaoError
 
@@ -153,7 +153,6 @@ def _has(refs: str, bug_id: int) -> bool:
 def linked(db: Session, library_id: int, project: str, bug_id: int) -> list[TestCase]:
     rows = (
         db.query(TestCase)
-        .options(lazyload(TestCase.attachments))
         .filter(
             TestCase.library_id == library_id,
             TestCase.status == "active",
@@ -161,7 +160,8 @@ def linked(db: Session, library_id: int, project: str, bug_id: int) -> list[Test
         )
         .order_by(TestCase.id)
     )
-    return [c for c in rows if _has(c.bug_ids, bug_id) and advice.allowed(c.projects, project)]
+    return [c for c in rows if _has(c.bug_ids, bug_id) and advice.allowed(c.projects, project)
+            and not credential_guard.restricted(c)]
 
 
 def _add_id(current: str, value: str) -> str:
@@ -193,6 +193,7 @@ def add_link(
     )
     if not case or not advice.allowed(case.projects, project):
         raise HTTPException(409, "用例不在当前项目的有效范围，请重新选择")
+    credential_guard.check_cases([case])
     changes = _changes(bug_id, case.bug_ids, case.tags)
     if case.bug_ids == changes["bug_ids"] and case.tags == changes["tags"]:
         return case

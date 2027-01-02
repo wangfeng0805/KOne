@@ -99,6 +99,8 @@ def _expand(att: Attachment, data: bytes, ext: str) -> tuple[str, str]:
 
 def read_attachment(db: Session, att: Attachment) -> Reading:
     """Caller must first resolve the row using the authorized owner and ID."""
+    from .credential_guard import check_files, check_source
+    check_files([att])
     caption = att.caption or ""
     preview = att.extracted_text or (caption if (att.mime or "").startswith("image/") else "")
     ext = Path(att.filename).suffix.lower()
@@ -144,6 +146,7 @@ def read_attachment(db: Session, att: Attachment) -> Reading:
         result = _info(preview, ext, missing=missing, reason="旧预览未保存原件版本，无法核实缺失部分")
         result.info["action"] = "请重新上传同版原件后发起分析"
         return result
+    check_source(full)
     if len(full) > MAX_CHARS:
         return _info(full[:MAX_CHARS], ext, missing=f"第 {MAX_CHARS + 1} 字起", reason="已达补取字符上限")
     if unread:

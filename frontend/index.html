@@ -1049,9 +1049,15 @@
                       <el-checkbox-group v-if="q.multi" v-model="card._answers[q.id]" :disabled="card._submitted" size="small">
                         <el-checkbox v-for="opt in q.options" :key="opt" :label="opt" :value="opt">{{ opt }}</el-checkbox>
                       </el-checkbox-group>
-                      <el-radio-group v-else v-model="card._answers[q.id]" :disabled="card._submitted" size="small" class="q-radios">
+                      <el-radio-group v-else v-model="card._answers[q.id]" :disabled="card._submitted" size="small" class="q-radios"
+                                      @change="card._requiredAnswerIds=card._requiredAnswerIds.filter(id=>id!==q.id)">
                         <el-radio-button v-for="opt in q.options" :key="opt" :value="opt">{{ opt }}</el-radio-button>
                       </el-radio-group>
+                      <el-checkbox-group v-if="!q.multi && card._answers[q.id] && (!card._submitted || card._requiredAnswerIds.includes(q.id))"
+                                         v-model="card._requiredAnswerIds" :disabled="card._submitted" size="small">
+                        <el-checkbox :value="q.id" :label="q.id">将此答复列为必测条款</el-checkbox>
+                        <span class="muted">仅勾选已核实且包含具体预期的答复。</span>
+                      </el-checkbox-group>
                     </template>
                   </div>
                 </div>
@@ -1267,7 +1273,7 @@
                 </div>
                 <div v-if="card.assertion_coverage?.total" class="assertion-summary" :class="{'cr-warning':card.assertion_coverage.missing.length}">
                   <b>逐条断言 {{card.assertion_coverage.covered}} / {{card.assertion_coverage.total}}</b>
-                  <span v-if="card.assertion_coverage.missing.length"> · 请点「编辑后采纳」补齐对应步骤的预期结果。</span>
+                  <span v-if="card.assertion_coverage.missing.length"> · 请点「编辑后采纳」补齐预期或核准等义改写。</span>
                   <span v-else> · 已核对草稿设计，实际结果仍需执行验证。</span>
                 </div>
                 <div v-for="d in card.items" :key="d.draft_id" :data-draft-id="d.draft_id" tabindex="-1" :class="['draft', d._state]">
@@ -1292,7 +1298,9 @@
                       <b>{{a.point_id}} · {{a.text}}</b>
                       <div>{{a.source}} · 第 {{a.part_index+1}} 段 · 修订 {{a.revision.slice(0,8)}}</div>
                       <div v-if="a.covered">第 {{a.step_index+1}} 步预期 · {{a.expected}}</div>
+                      <div v-else-if="a.reviewable" class="decision-needed">第 {{a.candidate_index+1}} 步为等义候选，需人工核准</div>
                       <div v-else class="decision-needed">未在预期结果中核实该条款</div>
+                      <div v-if="a.review">核准依据 · {{a.review.basis}}（{{a.review.reviewer}}）</div>
                     </div>
                     <div v-for="l in d.source_links">
                       {{l.point_id}} · {{l.role==='constraint'?'限制或例外':'原文'}} · {{l.source}} · {{l.location}} · 修订 {{l.revision.slice(0,8)}}
@@ -1653,6 +1661,22 @@
 
             <!-- 2. 前置条件 -->
             <el-form-item label="前置条件"><el-input v-model="editing.precondition" type="textarea" :rows="2" placeholder="账号角色、测试数据状态、后台配置开关等" /></el-form-item>
+
+            <el-form-item v-if="pendingDraft?.assertions?.length" label="必测条款">
+              <div class="draft-proof">
+                <p>请在对应步骤写明完整预期。保留条件、对象和结果的等义改写可填写核准依据，保存时系统会复核。</p>
+                <div v-for="a in pendingDraft.assertions" :key="a.rule_id">
+                  <b>{{a.point_id}} · {{a.text}}</b>
+                  <div>{{a.source}} · 第 {{a.part_index+1}} 段 · 修订 {{a.revision.slice(0,8)}}</div>
+                  <div class="dc-line" v-if="assertionReview[a.rule_id]">
+                    <el-select v-model="assertionReview[a.rule_id].index" aria-label="核准步骤" style="width:125px">
+                      <el-option v-for="(s,i) in editing.steps" :key="i" :value="i" :label="'第 '+stepNo(i)+' 步'" />
+                    </el-select>
+                    <el-input v-model="assertionReview[a.rule_id].basis" maxlength="500" placeholder="等义核准依据" />
+                  </div>
+                </div>
+              </div>
+            </el-form-item>
 
             <!-- 7. 用例步骤 -->
             <el-form-item label="用例步骤">

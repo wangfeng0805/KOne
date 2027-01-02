@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 import httpx
 
 from ..config import settings
+from ..ai_platform.credentials import Credentials
 from .uploads import max_upload_bytes
 from . import external_docs as ext
 
@@ -52,6 +53,8 @@ def parse_story_url(raw: str) -> dict:
             raise ZentaoError("请粘贴完整的禅道需求地址（或在 .env 配置 ZENTAO_BASE_URL 后直接输入需求ID）")
         return {"base_url": settings.ZENTAO_BASE_URL.rstrip("/") + "/", "story_id": int(raw.lstrip("#")),
                 "execution_id": None, "url": ""}
+    if raw and not Credentials().links([raw])[0]:
+        raise ZentaoError("需求链接含配置值，请改用研发需求编号或不含凭据的链接")
     p = urlparse(raw)
     if not p.scheme or not p.netloc:
         raise ZentaoError("禅道地址格式不正确，请粘贴浏览器地址栏中的需求详情链接")
@@ -201,9 +204,14 @@ def _strip_mail_headers(ocr: str) -> str:
 
 def redact_source(text: str, ocr: str = "") -> str:
     """Redact ZenTao evidence before saving to disk, database or model context."""
+    return redact_snapshot(text, ocr, {})[0]
+
+
+def redact_snapshot(text: str, ocr: str, metadata: dict, links=()) -> tuple[str, dict, list[str]]:
+    """Share aliases across visible fields, including file titles and task names."""
     if ocr:
         text += "\n\n" + _strip_mail_headers(ocr)
-    aliases = {}
+    mask = Credentials()
     result = []
     secret_context = False
     for line in text.splitlines():
@@ -212,18 +220,21 @@ def redact_source(text: str, ocr: str = "") -> str:
         if row and (key != "value" or secret_context):
             value = row["value"].strip()
             if value and not value.startswith("【已脱敏"):
-                kind = "密钥" if key == "value" or ("secret" in key and not key.endswith("id")) else "标识"
-                token = aliases.setdefault(value, f"【已脱敏{kind}{len(aliases) + 1}】")
+                identifier = key != "value" and key.endswith("id")
+                token = mask.alias(value, identifier)
                 line = f'{row["start"]}{token}{row["end"]}'
         # A generic 'Value' row acquires meaning only next to a secret field.
         secret_context = bool(re.match(r"^\s*\|?\s*(?:client[ _-]?secret|secret[ _-]?id)\b", line, re.I))
         result.append(line)
     # Mask repeats of a credential in notes, including any OCR copy of the same value.
-    text = "\n".join(result)
-    repeats = [re.escape(v) for v in sorted(aliases, key=len, reverse=True) if len(v) >= 8]
-    if repeats:
-        text = re.sub("|".join(repeats), lambda m: aliases[m[0]], text)
-    return _EMAIL.sub("【已脱敏邮箱】", text)
+    text = mask.clean("\n".join(result))
+    # Extract links and image references before projecting the visible snapshot.
+    fields = mask.clean({k: v for k, v in metadata.items() if k not in ("spec", "verify", "desc")})
+    safe_links = mask.links(links)
+    for original, safe in zip(links, safe_links):
+        if not safe:
+            text = text.replace(original, "【链接已隔离】")
+    return _EMAIL.sub("【已脱敏邮箱】", mask.echoes(text)), mask.echoes(fields), safe_links
 
 
 class _InlineImages(HTMLParser):

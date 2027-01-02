@@ -1973,3 +1973,20 @@ def test_business_rules_handbook(client, monkeypatch):
         faq = next(q for q in chapter["questions"] if q["text"] == question)
         assert expected in "".join(faq["answer"])
     assert guide.direct_match("客户 A 的退票规则 REFUND-01 到底上线了吗？") is None
+
+
+@pytest.mark.parametrize("question, key, phrase", [
+    ("配置资料已隔离，怎么恢复分析或导出？", "audit_tips", "重新读取"),
+    ("确认卡的答复怎么列为必测条款？", "required_coverage", "将此答复列为必测条款"),
+    ("逐条断言的等义改写如何核准？", "draft", "等义核准依据"),
+    ("整卡转赠没有成功提示算通过吗？", "execution_center", "保持页面可见"),
+    ("历史转赠实测为什么不能沉淀脚本？", "execution_assets", "同卡回读"),
+])
+def test_pilot_handoff_answers(question, key, phrase):
+    article = guide.direct_match(question)
+    assert article and article["id"] == key
+    faq = next(q for q in article["questions"] if q["text"] == question)
+    assert phrase in "".join(faq["answer"])
+    assert guide.search(question, "start")[0] is article
+    assert phrase in guide.manual().split(f'<a id="{key}"></a>')[1].split('<a id="')[0]
+    assert all(link in guide.BY_ID for link in article["related"])

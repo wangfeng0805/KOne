@@ -3,6 +3,8 @@ import json
 import math
 import re
 
+from .credentials import Credentials, _distinct, _DuplicateField
+
 
 _MASK = "[已脱敏]"
 _CUT = "[已截断]"
@@ -47,25 +49,16 @@ _SECRET_ROW = re.compile(
 )
 
 
-class _DuplicateField(ValueError):
-    pass
-
-
-def _distinct(pairs):
-    data = dict(pairs)
-    if len(data) != len(pairs):
-        raise _DuplicateField()
-    return data
-
-
 class Redactor:
     """Handle JSON-wrapped strings and repeated credentials within one event."""
 
     def __init__(self):
+        self.credentials = Credentials()
         self.secrets = set()
         self.parents = set()
 
     def mask_echoes(self, value):
+        value = self.credentials.echoes(value)
         if not self.secrets:
             return value
         return _echoes(value, sorted(self.secrets, key=len, reverse=True))
@@ -81,6 +74,8 @@ class Redactor:
         return _MASK
 
     def clean(self, value, depth=0):
+        if depth == 0:
+            value = self.credentials.clean(value)
         if depth > 14 or id(value) in self.parents:
             return _CUT
         if isinstance(value, (dict, tuple, list)):

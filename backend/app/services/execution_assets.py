@@ -98,7 +98,7 @@ def _script_content() -> dict:
     return dict(condition="本人登录已授权的测试站点，持有剩余次数为正的有效次卡。",
                 boundary="仅验证整卡转赠成功。核对受赠人后本人保存一次，不拆分、不自动重试。",
                 assertions="核对多语言、窗口宽度和转赠表单。核对转赠请求参数、HTTP 200 和业务成功码。"
-                           "响应及重新打开的页面均须显示持有人已变更为受赠人，剩余次数不变。")
+                           "重新打开页面前核对本次保存的成功提示。响应及同卡回读的持有人均须改为受赠人，剩余次数不变。")
 
 
 def _script(parameters: dict) -> str:
@@ -148,6 +148,7 @@ def _validate_source(case: TestCase | None, run: ec.ExecutionRun, batch: ec.Exec
     if (not run.verified or run.outcome != "passed" or not batch.plan_id or not run.evidence
             or not all(e.get("ok") is True for e in run.evidence)):
         raise HTTPException(409, "仅已确认通过且有证据的手工或实测记录可沉淀资产。")
+    ec.require_transfer_proof(run)
     if run.mode == "live" and (not any(e.get("kind") == "api" for e in run.evidence)
                               or not any(e.get("kind") == "page" and e.get("image") for e in run.evidence)):
         raise HTTPException(409, "浏览器实测需同时具备页面截图和接口核验。")
