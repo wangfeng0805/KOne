@@ -718,6 +718,56 @@ window.CoverageReview = {
       r.attachments = (r.attachments || []).filter(a => a.id !== aid);
       edit(r);
     }
+    const stepTableMap = new WeakMap();
+    function parseStepLines(text) {
+      const raw = String(text || '').trim();
+      if (!raw) return [];
+      return raw.split('\n').map(l => l.replace(/^\s*\d+[.、)\s]+/, '').trim()).filter(Boolean);
+    }
+    function stepRowsOf(r) {
+      let list = stepTableMap.get(r);
+      if (!list) {
+        const ops = parseStepLines(r.operation);
+        const exps = parseStepLines(r.expected);
+        const count = Math.max(ops.length, exps.length, 1);
+        list = Vue.reactive(Array.from({ length: count }, (_, i) => ({
+          step: ops[i] || '',
+          expected: exps[i] || '',
+        })));
+        stepTableMap.set(r, list);
+      }
+      return list;
+    }
+    function syncStepRows(r) {
+      const list = stepRowsOf(r);
+      const multi = list.length > 1;
+      const ops = list.map((s, i) => s.step.trim() ? (multi ? `${i + 1}. ${s.step.trim()}` : s.step.trim()) : '').filter(Boolean);
+      const exps = list.map((s, i) => s.expected.trim() ? (multi ? `${i + 1}. ${s.expected.trim()}` : s.expected.trim()) : '').filter(Boolean);
+      r.operation = ops.join('\n');
+      r.expected = exps.join('\n');
+      edit(r);
+    }
+    function addStepRow(r, idx) {
+      if (readonly.value) return;
+      const list = stepRowsOf(r);
+      list.splice(idx + 1, 0, { step: '', expected: '' });
+      syncStepRows(r);
+    }
+    function removeStepRow(r, idx) {
+      if (readonly.value) return;
+      const list = stepRowsOf(r);
+      if (list.length <= 1) {
+        list[0].step = '';
+        list[0].expected = '';
+      } else {
+        list.splice(idx, 1);
+      }
+      syncStepRows(r);
+    }
+    function onStepDrop(r, e) {
+      const files = e.dataTransfer?.files;
+      if (files?.length) uploadStepFiles(r, files);
+    }
     function add(base,rule) {
       if (readonly.value) return;
       const row = {id:'new-'+Date.now()+'-'+rows.value.length,point:base?.point||'',dimension:'人工补录',
@@ -748,7 +798,7 @@ window.CoverageReview = {
       emit('refresh',props.card,more);
     }
     return {localChanges,regressionAvailable,regressionOpen,addRegression,helpOpen,showHelp,leaveHelp,closeHelp,active,actions,fields,rows,rules,gaps,preview,excerpt,selection,matrixPage,matrixPageRows,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
-      isManual,removeManual,editorRow,openEditor,closeEditor,uploadingStepFile,stepFileInput,triggerStepUpload,onStepFilePicked,onStepPaste,removeStepAttachment,isImageFile,
+      isManual,removeManual,editorRow,openEditor,closeEditor,uploadingStepFile,stepFileInput,triggerStepUpload,onStepFilePicked,onStepPaste,onStepDrop,removeStepAttachment,isImageFile,stepRowsOf,syncStepRows,addStepRow,removeStepRow,
       scenes,flows,view,showingScenes,preselection,narrow,undoNarrow,
       recovery,attention,outcomeLabel,ackOpen,basis,dirty,checked,cancelAck,recover,canPreview,
       assessment,canRefine,retained,stale,unsaved,markChanged,filters,options,systems,system,filterBy,resetFilters,editingExclusion,
@@ -1025,7 +1075,7 @@ window.CoverageReview = {
         <span v-if="locked || batching">{{r.exclusion?'已排除':r.action}}<span v-if="!r.exclusion && locked && r.action!==label(r)"> · {{label(r)}}</span></span>
         <div v-else class="cr-tools">
           <el-button v-if="isManual(r)" link type="danger" size="small" :disabled="busy" @click="removeManual(r)">删除</el-button>
-          <el-button v-if="!r._regressionPick && !r._requiredId" link type="primary" size="small" :disabled="busy" @click="openEditor(r)">弹窗编辑</el-button>
+          <el-button v-if="!r._regressionPick && !r._requiredId" link type="primary" size="small" :disabled="busy" @click="openEditor(r)">弹窗写用例</el-button>
           <el-select size="small" style="width:104px" :aria-label="rowName(r)+' 处理方式'"
             :model-value="r.exclusion?'忽略':r.action" :disabled="busy" @change="v=>changeAction(r,v)">
             <el-option v-for="a in actions" :key="a" :value="a" :disabled="r._dirty || (a==='复用'&&!r.case_ids?.length)"/>
@@ -1088,32 +1138,72 @@ window.CoverageReview = {
       </details>
       <el-input v-if="r.action==='补充' && !locked" v-model="r.gap" @input="markChanged(r)" @keydown.enter="$enter($event, () => !batching && refresh(false))" :disabled="busy" size="small" placeholder="需补充的条件或断言" />
       </template>
-      <details v-if="!batching" class="cr-detail" :open="r.unclear && !locked && !r.exclusion"
+      <details v-if="!batching" class="cr-detail cr-case-detail" :open="r.unclear && !locked && !r.exclusion"
         @toggle="toggleDetail(r.id,$event.target.open)">
-        <summary>{{r.unclear?'澄清规则':'对象、条件、操作与预期'}}{{locked?'':' · 拆分或排除'}}</summary>
+        <summary>{{r.unclear ? '澄清规则 · 写用例' : locked ? '用例要点' : '写用例'}}</summary>
         <template v-if="expanded.has(r.id)">
-        <template v-for="(name,k) in fields" :key="k">
-          <p v-if="(locked || r._requiredId) && r[k]">{{name}} · {{r[k]}}</p>
-          <el-input v-if="!locked && !r._regressionPick && !r._requiredId && k==='business_object'" v-model="r[k]" @keydown.enter="$enter($event, () => !batching && refresh(false))" :disabled="busy" size="small" :placeholder="name" @input="edit(r)" />
-          <el-input v-else-if="!locked && !r._regressionPick && !r._requiredId" v-model="r[k]" type="textarea" :autosize="{minRows:2,maxRows:6}" :disabled="busy" size="small" :placeholder="k==='operation'?name+'（支持多行输入，Ctrl/Cmd+V 粘贴截图）':name" @input="edit(r)" @paste="k==='operation' && onStepPaste(r,$event)" />
-          <div v-if="k==='operation' && (r.attachments?.length || (!locked && !r._regressionPick && !r._requiredId && api))" class="cr-step-files">
-            <div v-if="!locked && !r._regressionPick && !r._requiredId && api" class="cr-bar">
-              <el-button link type="primary" size="small" :disabled="busy || uploadingStepFile" @click="triggerStepUpload(r)">＋ 插入步骤截图 / 附件</el-button>
-              <small class="cr-meta">支持粘贴截图、预览与复制</small>
-            </div>
-            <div v-for="f in (r.attachments || [])" :key="f.id" class="cr-step-file">
+        <template v-if="locked || r._requiredId || r._regressionPick">
+          <template v-for="(name,k) in fields" :key="k">
+            <p v-if="r[k]">{{name}} · {{r[k]}}</p>
+          </template>
+          <div v-if="r.attachments?.length" class="cr-step-files">
+            <div v-for="f in r.attachments" :key="f.id" class="cr-step-file">
               <case-file-image v-if="isImageFile(f)" :file="f" :token="token" :show-copy="true" />
               <button type="button" class="cr-link" :title="'预览 '+f.filename" @click="viewAttachment(f.id)">{{f.filename}}</button>
-              <el-button v-if="!locked && !r._regressionPick && !r._requiredId" link type="danger" size="small" :disabled="busy" @click="removeStepAttachment(r,f.id)">移除</el-button>
             </div>
           </div>
         </template>
-        <div v-if="!locked">
-          <el-input v-model.trim="r.exclusion" @keydown.enter="$enter($event, () => !batching && refresh(false))" clearable :disabled="busy" size="small" placeholder="排除本项时填写理由"
+        <div v-else class="zt-case-form">
+          <div class="zt-case-grid">
+            <label class="zt-field"><span>业务对象</span>
+              <el-input v-model="r.business_object" :disabled="busy" size="small" placeholder="例如：停车场配置 / 订单退款" @input="edit(r)" />
+            </label>
+            <label class="zt-field"><span>澄清结果及依据</span>
+              <el-input v-model="r.clarification" :disabled="busy" size="small" placeholder="有待确认或冲突规则时填写依据" @input="edit(r)" />
+            </label>
+          </div>
+          <label class="zt-field"><span>前置条件</span>
+            <el-input v-model="r.precondition" type="textarea" :autosize="{minRows:2,maxRows:5}" :disabled="busy" size="small" placeholder="执行本用例前需满足的系统状态、账号权限或测试数据" @input="edit(r)" />
+          </label>
+          <div class="zt-field">
+            <div class="zt-field-head">
+              <span>用例步骤</span>
+              <el-button link type="primary" size="small" :disabled="busy" @click="openEditor(r)">放大弹窗编辑 ↗</el-button>
+            </div>
+            <div class="zt-steps-table">
+              <div class="zt-steps-head"><span>#</span><span>步骤</span><span>预期</span><span>操作</span></div>
+              <div v-for="(st,si) in stepRowsOf(r)" :key="si" class="zt-steps-row">
+                <span class="zt-step-no">{{si+1}}</span>
+                <el-input v-model="st.step" type="textarea" :autosize="{minRows:1,maxRows:5}" :disabled="busy" size="small" :placeholder="'步骤 '+(si+1)+'（可直接粘贴截图）'" @input="syncStepRows(r)" @paste="onStepPaste(r,$event)" />
+                <el-input v-model="st.expected" type="textarea" :autosize="{minRows:1,maxRows:5}" :disabled="busy" size="small" placeholder="预期结果" @input="syncStepRows(r)" />
+                <span class="zt-step-ops">
+                  <button type="button" class="zt-step-btn" title="新增同级步骤" aria-label="新增步骤" :disabled="busy" @click="addStepRow(r,si)">＋</button>
+                  <button type="button" class="zt-step-btn danger" title="删除此步骤" aria-label="删除步骤" :disabled="busy" @click="removeStepRow(r,si)">✕</button>
+                </span>
+              </div>
+            </div>
+          </div>
+          <div v-if="api" class="zt-field">
+            <span>附件</span>
+            <div class="zt-dropzone" @click="triggerStepUpload(r)" @dragover.prevent @drop.prevent="onStepDrop(r,$event)">
+              <strong>选择文件</strong>
+              <small>可点击添加、拖拽上传或 Ctrl/Cmd+V 粘贴截图（支持直接预览和复制）</small>
+            </div>
+            <div v-if="r.attachments?.length" class="cr-step-files">
+              <div v-for="f in r.attachments" :key="f.id" class="cr-step-file">
+                <case-file-image v-if="isImageFile(f)" :file="f" :token="token" :show-copy="true" />
+                <button type="button" class="cr-link" :title="'预览 '+f.filename" @click="viewAttachment(f.id)">{{f.filename}}</button>
+                <el-button link type="danger" size="small" :disabled="busy" @click="removeStepAttachment(r,f.id)">移除</el-button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div v-if="!locked" class="zt-case-foot">
+          <el-input v-model.trim="r.exclusion" @keydown.enter="$enter($event, () => !batching && refresh(false))" clearable :disabled="busy" size="small" placeholder="排除本项时填写理由（选填）"
             @focus="editingExclusion={row:r,excluded:!!r.exclusion}" @blur="editingExclusion=null" @input="r.selected=false;markChanged(r)"/>
           <div class="cr-bar">
             <div class="cr-tools">
-              <el-button v-if="!r._regressionPick && !r._requiredId" size="small" type="primary" plain @click="openEditor(r)" :disabled="busy">弹窗编辑</el-button>
+              <el-button v-if="!r._regressionPick && !r._requiredId" size="small" type="primary" plain @click="openEditor(r)" :disabled="busy">弹窗写用例</el-button>
               <el-button v-if="isManual(r)" size="small" type="danger" plain @click="removeManual(r)" :disabled="busy">{{r.id.startsWith('new-')?'取消补录':'删除补录'}}</el-button>
               <el-button v-if="!r.id.startsWith('new-')" size="small" @click="add(r)" :disabled="busy">拆分出一项</el-button>
             </div>
@@ -1185,40 +1275,59 @@ window.CoverageReview = {
     </template>
     </case-step>
     <input ref="stepFileInput" type="file" multiple style="display:none" @change="onStepFilePicked" />
-    <el-dialog :model-value="!!editorRow" @update:model-value="v=>!v && closeEditor()" :title="editorRow ? '编辑测试点 · '+rowName(editorRow) : ''" width="min(760px, 94vw)" class="cr-editor-dialog" append-to-body>
-      <div v-if="editorRow" class="cr-editor-form">
-        <label><span>测试点描述</span>
-          <el-input v-model="editorRow.point" type="textarea" :autosize="{minRows:2,maxRows:5}" :disabled="busy" placeholder="输入操作、条件和可观察的结果" @input="edit(editorRow)" />
+    <el-dialog :model-value="!!editorRow" @update:model-value="v=>!v && closeEditor()" :title="editorRow ? '写用例 · '+rowName(editorRow) : ''" width="min(860px, 95vw)" class="cr-editor-dialog" append-to-body>
+      <div v-if="editorRow" class="zt-case-form zt-case-modal">
+        <div class="zt-case-grid">
+          <label class="zt-field"><span class="zt-req">用例名称 / 测试点</span>
+            <el-input v-model="editorRow.point" type="textarea" :autosize="{minRows:2,maxRows:4}" :disabled="busy" placeholder="输入清晰的操作场景与验证目标" @input="edit(editorRow)" />
+          </label>
+          <label class="zt-field"><span>业务对象</span>
+            <el-input v-model="editorRow.business_object" :disabled="busy" placeholder="例如：停车场配置 / 订单退款" @input="edit(editorRow)" />
+          </label>
+        </div>
+        <label class="zt-field"><span>前置条件</span>
+          <el-input v-model="editorRow.precondition" type="textarea" :autosize="{minRows:2,maxRows:5}" :disabled="busy" placeholder="执行本用例前需满足的系统状态、账号权限或测试数据" @input="edit(editorRow)" />
         </label>
-        <label><span>业务对象</span>
-          <el-input v-model="editorRow.business_object" :disabled="busy" placeholder="业务对象" @input="edit(editorRow)" />
-        </label>
-        <label><span>前置条件</span>
-          <el-input v-model="editorRow.precondition" type="textarea" :autosize="{minRows:2,maxRows:6}" :disabled="busy" placeholder="前置条件" @input="edit(editorRow)" />
-        </label>
-        <label><span>操作步骤 <small class="cr-meta">（支持多行，可直接 Ctrl/Cmd+V 粘贴截图）</small></span>
-          <el-input v-model="editorRow.operation" type="textarea" :autosize="{minRows:4,maxRows:10}" :disabled="busy" placeholder="1. ...\n2. ..." @input="edit(editorRow)" @paste="onStepPaste(editorRow,$event)" />
-        </label>
-        <div v-if="api" class="cr-step-files">
-          <div class="cr-bar">
-            <el-button size="small" type="primary" plain :loading="uploadingStepFile" :disabled="busy" @click="triggerStepUpload(editorRow)">＋ 插入截图 / 附件</el-button>
-            <small class="cr-meta">已关联 {{(editorRow.attachments||[]).length}} 个附件 · 图片支持直接预览和复制</small>
+        <div class="zt-field">
+          <div class="zt-field-head">
+            <span>用例步骤</span>
+            <small class="cr-meta">支持逐行增删步骤，在步骤框内可直接 Ctrl/Cmd+V 粘贴截图</small>
           </div>
-          <div v-for="f in (editorRow.attachments || [])" :key="f.id" class="cr-step-file">
-            <case-file-image v-if="isImageFile(f)" :file="f" :token="token" :show-copy="true" />
-            <button type="button" class="cr-link" :title="'预览 '+f.filename" @click="viewAttachment(f.id)">{{f.filename}}</button>
-            <el-button link type="danger" size="small" :disabled="busy" @click="removeStepAttachment(editorRow,f.id)">移除</el-button>
+          <div class="zt-steps-table">
+            <div class="zt-steps-head"><span>#</span><span>步骤</span><span>预期</span><span>操作</span></div>
+            <div v-for="(st,si) in stepRowsOf(editorRow)" :key="si" class="zt-steps-row">
+              <span class="zt-step-no">{{si+1}}</span>
+              <el-input v-model="st.step" type="textarea" :autosize="{minRows:2,maxRows:6}" :disabled="busy" :placeholder="'步骤 '+(si+1)" @input="syncStepRows(editorRow)" @paste="onStepPaste(editorRow,$event)" />
+              <el-input v-model="st.expected" type="textarea" :autosize="{minRows:2,maxRows:6}" :disabled="busy" placeholder="预期结果" @input="syncStepRows(editorRow)" />
+              <span class="zt-step-ops">
+                <button type="button" class="zt-step-btn" title="新增同级步骤" aria-label="新增步骤" :disabled="busy" @click="addStepRow(editorRow,si)">＋</button>
+                <button type="button" class="zt-step-btn danger" title="删除此步骤" aria-label="删除步骤" :disabled="busy" @click="removeStepRow(editorRow,si)">✕</button>
+              </span>
+            </div>
           </div>
         </div>
-        <label><span>可观察预期</span>
-          <el-input v-model="editorRow.expected" type="textarea" :autosize="{minRows:3,maxRows:8}" :disabled="busy" placeholder="可观察预期" @input="edit(editorRow)" />
-        </label>
-        <label><span>澄清结果及依据</span>
-          <el-input v-model="editorRow.clarification" type="textarea" :autosize="{minRows:2,maxRows:6}" :disabled="busy" placeholder="澄清结果及依据" @input="edit(editorRow)" />
-        </label>
-        <label><span>排除理由（选填）</span>
-          <el-input v-model.trim="editorRow.exclusion" clearable :disabled="busy" placeholder="排除本项时填写理由" @input="editorRow.selected=false;markChanged(editorRow)" />
-        </label>
+        <div v-if="api" class="zt-field">
+          <span>附件 <small class="cr-meta">（已关联 {{(editorRow.attachments||[]).length}} 个）</small></span>
+          <div class="zt-dropzone" @click="triggerStepUpload(editorRow)" @dragover.prevent @drop.prevent="onStepDrop(editorRow,$event)">
+            <strong>{{uploadingStepFile ? '正在上传…' : '选择文件'}}</strong>
+            <small>可点击添加、拖拽上传或 Ctrl/Cmd+V 粘贴截图，图片支持直接预览和复制</small>
+          </div>
+          <div v-if="editorRow.attachments?.length" class="cr-step-files">
+            <div v-for="f in editorRow.attachments" :key="f.id" class="cr-step-file">
+              <case-file-image v-if="isImageFile(f)" :file="f" :token="token" :show-copy="true" />
+              <button type="button" class="cr-link" :title="'预览 '+f.filename" @click="viewAttachment(f.id)">{{f.filename}}</button>
+              <el-button link type="danger" size="small" :disabled="busy" @click="removeStepAttachment(editorRow,f.id)">移除</el-button>
+            </div>
+          </div>
+        </div>
+        <div class="zt-case-grid">
+          <label class="zt-field"><span>澄清结果及依据</span>
+            <el-input v-model="editorRow.clarification" type="textarea" :autosize="{minRows:2,maxRows:4}" :disabled="busy" placeholder="有待确认或规则冲突时填写依据" @input="edit(editorRow)" />
+          </label>
+          <label class="zt-field"><span>排除理由（选填）</span>
+            <el-input v-model.trim="editorRow.exclusion" clearable :disabled="busy" placeholder="排除本项时填写理由" @input="editorRow.selected=false;markChanged(editorRow)" />
+          </label>
+        </div>
       </div>
       <template #footer>
         <div class="cr-bar">
@@ -1226,7 +1335,7 @@ window.CoverageReview = {
             <el-button v-if="editorRow && isManual(editorRow)" type="danger" plain size="small" :disabled="busy" @click="removeManual(editorRow)">{{editorRow.id.startsWith('new-')?'取消补录':'删除补录'}}</el-button>
             <el-button v-if="editorRow && !editorRow.id.startsWith('new-')" size="small" :disabled="busy" @click="add(editorRow);closeEditor()">拆分出一项</el-button>
           </div>
-          <el-button type="primary" size="small" @click="closeEditor">完成</el-button>
+          <el-button type="primary" @click="closeEditor">保存并返回</el-button>
         </div>
       </template>
     </el-dialog>

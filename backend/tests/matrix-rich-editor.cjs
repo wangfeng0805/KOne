@@ -143,20 +143,23 @@ const pngBytes = Buffer.from(
     await row2.getByRole('button', { name: '删除', exact: true }).click()
     assert.equal(await page.locator('.cr-row[data-point="T02"]').count(), 0)
 
-    // 3. Friendly modal editor supports multi-line steps + uploading a step screenshot with copy & preview.
-    await row1.getByRole('button', { name: '弹窗编辑' }).click()
+    // 3. Friendly Zentao-style "写用例" modal editor supports multi-row steps + expected + attachments with copy & preview.
+    await row1.getByRole('button', { name: '弹窗写用例' }).click()
     const dlg = page.locator('.cr-editor-dialog:visible')
     await dlg.waitFor()
-    const stepBox = dlg.locator('textarea').nth(2)
-    await stepBox.fill('1. 打开停车场管理\n2. 核对车道配置')
+    await dlg.locator('.zt-steps-row textarea').first().fill('打开停车场管理')
+    await dlg.locator('.zt-steps-row textarea').nth(1).fill('页面正常展示车道配置')
+    await dlg.locator('.zt-step-btn[aria-label="新增步骤"]').first().click()
+    assert.equal(await dlg.locator('.zt-steps-row').count(), 2)
+    await dlg.locator('.zt-steps-row').nth(1).locator('textarea').first().fill('核对车道配置')
     const [chooser] = await Promise.all([
       page.waitForEvent('filechooser'),
-      dlg.getByRole('button', { name: /插入截图/ }).click(),
+      dlg.locator('.zt-dropzone').click(),
     ])
     await chooser.setFiles({ name: 'step-shot.png', mimeType: 'image/png', buffer: pngBytes })
     await dlg.getByText('step-shot.png', { exact: true }).waitFor()
     await dlg.locator('img').waitFor()
-    await dlg.getByRole('button', { name: '完成' }).click()
+    await dlg.getByRole('button', { name: '保存并返回' }).click()
     await dlg.waitFor({ state: 'hidden' })
     assert.deepEqual(errors, [])
     console.log('PASS product rule markdown/tables/images, manual point deletion, and modal step editor with attachments')
