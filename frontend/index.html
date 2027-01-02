@@ -928,7 +928,8 @@
             </div>
           </div>
 
-          <div v-for="(m, i) in messages" :key="(jobId||'')+'-'+i" :class="['msg', m.role]">
+          <template v-for="(m, i) in messages" :key="(jobId||'')+'-'+i">
+          <div v-if="!caseFlow?.foldsWithNext(i)" :class="['msg', m.role]">
             <div v-if="m.files && m.files.length" class="msg-files">
               <span v-for="f in m.files" :key="f.id" class="file-chip">
                 {{ kindIcon(f.kind) }} {{ f.filename }}
@@ -936,6 +937,14 @@
             </div>
             <case-step :step="caseFlow?.forMessage(m)">
             <template v-if="!m.cards?.some(c=>c.type==='coverage')">
+            <div v-if="caseFlow?.promptFor(i)" class="step-prompt">
+              <div v-if="caseFlow.promptFor(i).files?.length" class="msg-files">
+                <span v-for="f in caseFlow.promptFor(i).files" :key="f.id" class="file-chip">
+                  {{ kindIcon(f.kind) }} {{ f.filename }}
+                </span>
+              </div>
+              <div class="bubble" v-if="caseFlow.promptFor(i).text">{{ caseFlow.promptFor(i).text }}</div>
+            </div>
             <job-process v-if="m.role==='bot' && (m.process?.length || m.steps?.length || m.startedAt)" :message="m" :embedded="!!caseFlow?.forMessage(m)"></job-process>
             <div class="bubble" v-if="m.text && m.role==='user'">{{ m.text }}</div>
             <div class="bubble md" v-if="m.text && m.role!=='user'" v-html="renderMd(m.text)" @click="onMdClick"></div>
@@ -1170,6 +1179,14 @@
                 @impact="(target,undo)=>refineMatrix(target,undo,'impact')"
                 @pause="pauseMatrix" @submit="confirmCoverage" @open="openCase">
                 <template #extraction>
+                  <div v-if="caseFlow?.promptFor(i)" class="step-prompt">
+                    <div v-if="caseFlow.promptFor(i).files?.length" class="msg-files">
+                      <span v-for="f in caseFlow.promptFor(i).files" :key="f.id" class="file-chip">
+                        {{ kindIcon(f.kind) }} {{ f.filename }}
+                      </span>
+                    </div>
+                    <div class="bubble" v-if="caseFlow.promptFor(i).text">{{ caseFlow.promptFor(i).text }}</div>
+                  </div>
                   <job-process v-if="m.process?.length || m.steps?.length || m.startedAt" :message="m" embedded></job-process>
                   <div class="bubble md" v-if="m.text" v-html="renderMd(m.text)" @click="onMdClick"></div>
                 </template>
@@ -1388,6 +1405,7 @@
               </case-step>
             </template>
           </div>
+          </template>
           <div v-if="interruptTurn || (!chatting && inProgress(activeJob?.status))" class="steps job-progress" role="status">
             <span v-if="interruptPending">正在中断，等待当前请求结束…</span>
             <span v-else-if="interruptTurn?.steps?.length">{{ interruptTurn.steps.at(-1) }}…</span>

@@ -169,6 +169,9 @@
 }
 .step-status.review {background:#fff3d9; color:#8c540c}
 .case-step[data-state=done] .step-status.review:before {content:none}
+.step-prompt {margin-bottom:8px; padding:8px 12px; border-radius:8px; background:#f2f6ff; border:1px solid #dce6fa; color:#233d63; font-size:13px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere}
+.step-prompt .msg-files {margin-bottom:4px}
+.step-prompt .bubble {background:transparent; border:0; padding:0; margin:0; color:inherit; max-width:none; box-shadow:none}
 
 /* The task read is independent of model calls and may continue while the user switches chats. */
 .zt-reading {font-size:13px; line-height:1.6; color:#2457b6}
