@@ -65,8 +65,10 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class Device:
+    validate_site = staticmethod(site)
+
     def __init__(self, origin, storage, picker=pick_folder, file_picker=pick_files):
-        self.origin = site(origin)
+        self.origin = self.validate_site(origin)
         self.storage = storage
         self.picker = picker
         self.file_picker = file_picker

@@ -23,7 +23,7 @@ def build():
         options = ["--onedir", "--osx-bundle-identifier", "com.kasione.workspace"] if mac else ["--onefile"]
         run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--noupx",
             "--name", "KasiOne", "--distpath", tmp, "--workpath", tmp/"build", "--specpath", tmp,
-            "--collect-data", "docx", *options, entry)
+            "--hidden-import", "_cffi_backend", "--collect-data", "docx", *options, entry)
         if mac:
             app = tmp / "KasiOne.app"
             run("codesign", "--force", "--deep", "--sign", "-", app)

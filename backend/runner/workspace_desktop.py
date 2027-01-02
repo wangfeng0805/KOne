@@ -1,4 +1,5 @@
 """Per-user graphical installer and login helper. No browser session is stored here."""
+from contextlib import nullcontext
 import http.client
 import json
 import os
@@ -13,8 +14,10 @@ import threading
 import time
 
 if __package__:
+    from . import workspace_lan as lan
     from .workspace_device import Device, Handler, PORT, ThreadingHTTPServer, site
 else:
+    import workspace_lan as lan
     from workspace_device import Device, Handler, PORT, ThreadingHTTPServer, site
 
 LABEL = "com.kasione.workspace"
@@ -64,18 +67,22 @@ def pair_server(port=PORT):
     return server
 
 
+def startup_mode(origin):
+    return "lan" if origin == "lan" else site(origin)
+
+
 def windows_command(target, origin):
-    return f'"{target}" --background {site(origin)}'
+    return f'"{target}" --background {startup_mode(origin)}'
 
 
 def launch_agent(target, origin):
     return plistlib.dumps(dict(Label=LABEL, RunAtLoad=True,
-                                ProgramArguments=[str(target), "--background", site(origin)]))
+                                ProgramArguments=[str(target), "--background", startup_mode(origin)]))
 
 
 def install(origin):
     """Copy out of Downloads/the mounted image before registering at login."""
-    origin = site(origin)
+    origin = startup_mode(origin)
     exe = Path(sys.executable).resolve()
     if sys.platform == "win32":
         import winreg
@@ -148,6 +155,45 @@ def background(root, origin):
             raise ValueError("无法打开系统选择窗口，请重试")
         return choice
 
+    if origin == "lan":
+        from tkinter import ttk
+        from tkinter.scrolledtext import ScrolledText
+        config = json.loads(lan.CONFIG.read_text(encoding="utf-8"))
+        def review(scope, preview):
+            answer = queue.Queue(1)
+            def show():
+                import tkinter as tk
+                panel = tk.Toplevel(root)
+                panel.title("KASI ONE · 内网操作确认")
+                panel.attributes("-topmost", True)
+                ttk.Label(panel, text=scope, wraplength=590, padding=14).pack(anchor="w")
+                text = ScrolledText(panel, width=74, height=20, wrap="word")
+                text.insert("1.0",preview)
+                text.configure(state="disabled")
+                text.pack(padx=14)
+                def finish(allow):
+                    if answer.empty():
+                        answer.put_nowait(allow)
+                    panel.destroy()
+                panel.protocol("WM_DELETE_WINDOW", lambda:finish(False))
+                panel.bind("<Escape>",lambda _:finish(False))
+                panel.after(90000,lambda:finish(False))
+                ttk.Button(panel,text="仅本次允许",command=lambda:finish(True)).pack(side="right",padx=12,pady=12)
+                ttk.Button(panel,text="拒绝",command=lambda:finish(False)).pack(side="right")
+                panel.lift()
+            root.after(0,show)
+            return answer.get(timeout=100)
+        device = lan.LanDevice(config["origin"], lan.CONFIG.parent, review,
+                               picker=lambda title:pick(title,False),file_picker=lambda title:pick(title,True))
+        stop = threading.Event()
+        def run():
+            lan.listen(device, config, stop)
+            root.after(0,root.quit)
+        threading.Thread(target=run,daemon=True).start()
+        root.mainloop()
+        stop.set()
+        return
+
     with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
         server.device = Device(origin, Path.home()/".kasi-workspace",
                                picker=lambda title: pick(title, False),
@@ -174,8 +220,7 @@ def setup(root):
     try:
         server = pair_server()
     except OSError:
-        messagebox.showinfo(TITLE, "本地端口已被占用。请回到网页检查连接。如需重新安装，请先退出正在运行的助手。")
-        return
+        server = None
     root.title(TITLE)
     root.resizable(False, False)
     root.attributes("-topmost", True)
@@ -183,7 +228,28 @@ def setup(root):
     frame.pack()
     ttk.Label(frame, text="连接 KASI ONE", font=("", 16, "bold")).pack(anchor="w")
     label = ttk.Label(frame, text="请保持网页的「本地资料」或「工作空间」打开。\n等待网页连接，随后请核对站点地址。", padding=(0,16))
+    if not server:
+        label.config(text="直连助手已运行或端口被占用。更新请先退出旧版。\n使用公司内网时可从剪贴板绑定。")
     label.pack()
+    def pair_lan():
+        try:
+            link = root.clipboard_get()
+            origin, _, _ = lan.invite(link)
+            def confirm(username,code):
+                return messagebox.askyesno(TITLE,
+                    f"绑定到 {origin}\n账号：{username}\n配对码：{code}\n\n请记住配对码，稍后在网页核对。确认安装并随登录启动？",
+                    parent=root,default="no")
+            config = lan.bind(link, confirm)
+            if config:
+                lan.write_config(config)
+                approved.append("lan")
+                approved.append(config["code"])
+                root.quit()
+        except ValueError as exc:
+            messagebox.showwarning(TITLE,str(exc),parent=root)
+        except Exception:
+            messagebox.showwarning(TITLE,"请复制新的绑定信息，核对公司网络和站点后重试。",parent=root)
+    ttk.Button(frame, text="内网 HTTP · 从剪贴板绑定", command=pair_lan).pack(anchor="w",pady=6)
     cancel = ttk.Button(frame, text="取消", command=root.quit)
     cancel.pack(anchor="e")
     root.protocol("WM_DELETE_WINDOW", root.quit)
@@ -197,7 +263,7 @@ def setup(root):
             messagebox.showinfo(TITLE, "未完成连接，请打开工作台的资料面板，允许浏览器访问本机后重新打开安装包。")
             root.quit()
             return
-        if not server.proposals.empty():
+        if server and not server.proposals.empty():
             origin = server.proposals.get_nowait()
             if origin not in denied:
                 if messagebox.askyesno(TITLE, f"请核对浏览器地址，只连接你信任的工作台。\n\n{origin}\n\n确认安装并随当前用户登录启动？\n文件和文件夹需另行选择授权。", parent=root, default="no"):
@@ -208,11 +274,13 @@ def setup(root):
                 label.config(text="已拒绝该站点。等待其他站点，或取消后重新打开安装包。")
         root.after(250, poll)
 
-    with server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+    with server or nullcontext():
+        if server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
         root.after(100, poll)
         root.mainloop()
-        server.shutdown()
+        if server:
+            server.shutdown()
     if not approved:
         return
     origin = approved[0]
@@ -220,6 +288,9 @@ def setup(root):
     cancel.pack_forget()
     root.update()
     child = install(origin)
+    if origin == "lan":
+        messagebox.showinfo(TITLE,f"请回网页核对配对码 {approved[1]} 并确认绑定。",parent=root)
+        return
     for _ in range(60):
         if child.poll() is not None:
             break
@@ -233,6 +304,12 @@ def setup(root):
 def self_test():
     """Smoke-test the distributed binary without registering login items."""
     import docx, openpyxl, pypdf, tkinter.filedialog, certifi
+    from websockets.sync.client import connect as websocket_connect
+    from nacl.public import PrivateKey
+    a,b = PrivateKey.generate(),PrivateKey.generate()
+    outgoing = lan.Channel(a,b.public_key,'web')
+    incoming = lan.Channel(b,a.public_key,'device')
+    assert incoming.decode(outgoing.encode({"mode":"lan"})) == {"mode":"lan"}
     root = tkinter.Tk()
     root.withdraw()
     root.update_idletasks()
@@ -290,7 +367,7 @@ if __name__ == "__main__":
         window.withdraw()
         try:
             if len(sys.argv) == 3 and sys.argv[1] == "--background":
-                background(window, site(sys.argv[2]))
+                background(window, startup_mode(sys.argv[2]))
             elif getattr(sys, "frozen", False):
                 setup(window)
         except Exception as exc:
