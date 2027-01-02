@@ -61,7 +61,27 @@ const root = path.resolve(__dirname,'../../frontend')
     const calls=await page.evaluate(()=>requests)
     assert.equal(calls.length,3)
     assert.ok(calls.every(([url,cache])=>url.startsWith('/api/jobs/test/process/') && cache==='no-store'))
+    // Segmented sources hide raw character ranges and support inline 查看原文 / 收起原文.
+    await page.evaluate(()=>{
+      const base='/api/jobs/test/process/'+'f'.repeat(32)+'/sources/'
+      items.value=[
+        {kind:'story',title:'禅道需求 #1225',usage:'read',location:'字符 1–15',reader:base+'1'},
+        {kind:'document',title:'确认卡',usage:'read',location:'字符 1–51',reader:base+'1'},
+      ]
+    })
+    const bodyText=await page.locator('.aia-sources').innerText()
+    assert.doesNotMatch(bodyText,/字符\s*\d+/)
+    assert.match(bodyText,/第 1 段 · 禅道需求 #1225/)
+    assert.match(bodyText,/第 2 段 · 文档 确认卡/)
+    const toggleBtn=page.getByRole('button',{name:'查看原文'}).nth(1)
+    await toggleBtn.click()
+    const excerpt=page.locator('.aia-excerpt')
+    await excerpt.waitFor()
+    assert.match(await excerpt.innerText(),/来源内容/)
+    assert.equal(await excerpt.locator('img,a').count(),0)
+    await page.getByRole('button',{name:'收起原文'}).click()
+    await excerpt.waitFor({state:'hidden'})
     assert.deepEqual(errors,[])
-    console.log('Source reader mobile preview, navigation, escaping, retry and revocation passed')
+    console.log('Source reader mobile preview, navigation, escaping, retry, inline excerpt and revocation passed')
   }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1})

@@ -51,6 +51,12 @@
 .aia-case-step span{display:block;padding-left:12px;color:#087456}
 .aia-sources .aia-doc-link{background:#f2f7ff;border-color:#d5e4fc}
 .aia-doc-link>span{font-size:14px;line-height:1;font-weight:600}
+.aia-source-rows{flex-direction:column;gap:6px}
+.aia-doc-entry{display:flex;flex-direction:column;gap:4px;max-width:100%}
+.aia-source-rows .aia-doc-entry{width:100%}
+.aia-doc-row{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
+.aia-sources .aia-excerpt-btn{margin:0;padding:2px 4px;font-size:12px;text-decoration:underline;text-underline-offset:2px}
+.aia-excerpt{margin:2px 0 4px;padding:8px 12px;border-left:2px solid #7ba1d9;border-radius:0 6px 6px 0;background:#f5f8ff;color:#203351;font-size:13px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
 dialog.aia-reader{box-sizing:border-box;margin:auto;width:min(920px,96vw);max-width:96vw;max-height:92dvh;padding:0;border:1px solid #dce5f3;border-radius:12px;background:#fff;color:#193152;box-shadow:0 18px 64px #10244340;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
 .aia-reader[open]{display:flex;flex-direction:column}
 .aia-reader::backdrop{background:rgb(15 35 64 / 40%)}

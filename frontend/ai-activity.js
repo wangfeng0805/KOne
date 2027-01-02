@@ -24,6 +24,22 @@ window.AiActivity = (() => {
   // render public fields, never URLs, markdown or arbitrary event payloads.
   const kinds={document:'文档',prd:'PRD',story:'需求',knowledge:'知识库',case:'用例',rule:'规则',archive:'归档',guide:'手册'}
   const uses={read:'已读取',match:'检索命中',context:'生成参考',cite:'已引用',reuse:'已复用'}
+  const charSpan=/(?:^|\s*·\s*)字符\s*(\d+)[–-](\d+)/
+  function cleanLocation(loc){
+    if(!loc)return ''
+    return loc.replace(/(?:^|\s*·\s*)字符\s*\d+[–-]\d+/g,'').replace(/^\s*·\s*|\s*·\s*$/g,'').trim()
+  }
+  function excerptOf(data,location){
+    const text=data?.body_text||''
+    const m=charSpan.exec(location||'')
+    if(m){
+      const start=Math.max(0,Number(m[1])-1), end=Number(m[2])
+      if(end>start)return text.slice(start,end).trim()
+    }
+    const offset=Number.isSafeInteger(data?.offset)&&data.offset>0&&data.offset<text.length?data.offset:0
+    const slice=text.slice(offset,offset+600).trim()
+    return (offset>0?'…':'')+slice+(offset+600<text.length?'…':'')
+  }
   const readerPath=/^\/api\/(?:jobs\/[a-z0-9_-]{1,32}\/process\/[a-f0-9]{32}|platform\/my-activity\/[a-z0-9_-]{1,32})\/sources\/\d{1,5}$/i
   const DocumentReader={
     props:['source'],
@@ -58,7 +74,8 @@ window.AiActivity = (() => {
       }
       Vue.onMounted(()=>{dialog.value.showModal();load()})
       onBeforeUnmount(()=>{request?.abort();dialog.value?.close()})
-      return {dialog,body,mark,doc,failed,content,load,locate,close:()=>emit('close')}
+      const locationText=computed(()=>cleanLocation(p.source.location))
+      return {dialog,body,mark,doc,failed,content,locationText,load,locate,close:()=>emit('close')}
     },
     template:`
       <teleport to="body">
@@ -68,7 +85,7 @@ window.AiActivity = (() => {
             <button type="button" autofocus @click="close">关闭</button>
           </div>
           <div class="aia-reader-title">{{source.title}}<span v-if="source.revision"> · R{{source.revision}}</span></div>
-          <div v-if="source.location" class="aia-reader-location">{{source.location}}</div>
+          <div v-if="locationText" class="aia-reader-location">{{locationText}}</div>
           <div v-if="failed" class="aia-reader-feedback" role="alert">
             暂时无法查看，请核对资料版本和查看权限。
             <button type="button" @click="load">重试</button>
@@ -114,6 +131,7 @@ window.AiActivity = (() => {
       const access=Vue.inject('activityAccess',null)
       const reading=ref(null)
       const more=ref(false), selected=ref(null), preview=ref(null), message=ref('')
+      const expandedSource=ref(null), excerptText=ref(''), excerptLoading=ref(false), excerptError=ref('')
       const groups=computed(()=>{
         const map=new Map()
         for(const s of p.sources||[]){
@@ -125,12 +143,15 @@ window.AiActivity = (() => {
         return [...map]
       })
       const hidden=computed(()=>groups.value.reduce((n,[,rows])=>n+Math.max(0,rows.length-4),0))
-      function name(s){
+      const isSegmented=rows=>rows.length>1&&rows.some(r=>charSpan.test(r.location||''))
+      function name(s,i,rows){
         const id=['case','story'].includes(s.kind)&&Number.isSafeInteger(s.id)?' #'+s.id:''
         const revision=s.revision?' · R'+s.revision:''
         const kind=Object.hasOwn(kinds,s.kind)?kinds[s.kind]:'资料'
         const label=s.kind==='story'&&s.title.includes('需求')?'':kind+id+' '
-        return label+s.title+revision+(s.location?' · '+s.location:'')
+        const loc=cleanLocation(s.location)
+        const prefix=rows&&isSegmented(rows)&&charSpan.test(s.location||'')?'第 '+(i+1)+' 段 · ':''
+        return prefix+label+s.title+revision+(loc?' · '+loc:'')
       }
       const canView=s=>!!p.locate || (access?.canQA.value && s.kind==='case' &&
         Number.isSafeInteger(s.id) && s.id>0 && Number.isSafeInteger(s.revision) && s.revision>0)
@@ -142,9 +163,17 @@ window.AiActivity = (() => {
         return ''
       }
       const box=ref(null)
-      let request
+      let request, excerptRequest
+      function closeExcerpt(){
+        excerptRequest?.abort()
+        expandedSource.value=null
+        excerptText.value=''
+        excerptLoading.value=false
+        excerptError.value=''
+      }
       function close(){
         request?.abort()
+        closeExcerpt()
         reading.value=null
         selected.value=null
         preview.value=null
@@ -155,6 +184,12 @@ window.AiActivity = (() => {
       watch(()=>p.sources,rows=>{
         if(reading.value&&!rows?.some(s=>s.reader===reading.value.reader&&s.revision===reading.value.revision&&
           s.title===reading.value.title&&s.location===reading.value.location))close()
+        if(expandedSource.value){
+          const current=rows?.find(s=>s.reader===expandedSource.value.reader&&s.revision===expandedSource.value.revision&&
+            s.title===expandedSource.value.title&&s.location===expandedSource.value.location)
+          if(current)expandedSource.value=current
+          else closeExcerpt()
+        }
         if(!selected.value)return
         const current=rows?.find(s=>s.kind==='case' && s.id===selected.value.id &&
           s.revision===selected.value.revision && s.title===selected.value.title && s.usage===selected.value.usage)
@@ -164,6 +199,24 @@ window.AiActivity = (() => {
       if(access)watch([access.canQA,access.libraryId],close)
       watch([()=>selected.value?.id,preview,message],()=>box.value?.[0]?.scrollIntoView({block:'nearest'}),{flush:'post'})
       onBeforeUnmount(close)
+      async function toggleExcerpt(s){
+        if(expandedSource.value===s){closeExcerpt();return}
+        if(!canRead(s))return
+        closeExcerpt()
+        expandedSource.value=s
+        excerptLoading.value=true
+        const ctl=excerptRequest=new AbortController()
+        try{
+          const data=await access.api(s.reader,{quiet:true,cache:'no-store',signal:ctl.signal})
+          if(ctl.signal.aborted)return
+          if(typeof data?.body_text!=='string'||!data.body_text)excerptError.value='暂时无法查看原文，请核对资料版本和权限。'
+          else excerptText.value=excerptOf(data,s.location)||data.body_text
+        }catch{
+          if(!ctl.signal.aborted)excerptError.value='暂时无法查看原文，请核对资料版本和权限。'
+        }finally{
+          if(!ctl.signal.aborted)excerptLoading.value=false
+        }
+      }
       async function view(s){
         if(p.locate)return p.locate(s)
         const previous=selected.value
@@ -184,20 +237,32 @@ window.AiActivity = (() => {
           if(!ctl.signal.aborted)message.value='暂时无法查看此用例，请核对当前权限和版本。'
         }
       }
-      return {groups,more,hidden,name,canRead,reading,unavailable,canView,view,close,selected,preview,message,box}
+      return {groups,more,hidden,isSegmented,name,canRead,reading,unavailable,canView,view,close,selected,preview,message,box,
+        expandedSource,excerptText,excerptLoading,excerptError,toggleExcerpt}
     },
     template:`
       <div v-if="groups.length" class="aia-sources">
         <div v-for="[label,rows] in groups" :key="label" class="aia-source-group">
           <span class="aia-purpose">{{label}} · {{rows.length}} 项</span>
-          <div class="aia-chips">
+          <div class="aia-chips" :class="{'aia-source-rows':isSegmented(rows)}">
             <template v-for="(s,i) in (more?rows:rows.slice(0,4))" :key="i">
               <button v-if="canView(s)" type="button" class="aia-chip" :aria-expanded="locate?null:selected===s" @click="view(s)">
-                {{name(s)}} <span aria-hidden="true">{{locate?'↓':selected===s?'−':'＋'}}</span>
+                {{name(s,i,rows)}} <span aria-hidden="true">{{locate?'↓':selected===s?'−':'＋'}}</span>
               </button>
-              <button v-else-if="canRead(s)" type="button" class="aia-chip aia-doc-link" aria-haspopup="dialog"
-                :title="'查看资料 · '+s.title" @click="close();reading=s">{{name(s)}} <span aria-hidden="true">↗</span></button>
-              <span v-else class="aia-chip">{{name(s)}}<template v-if="unavailable(s)"> · {{unavailable(s)}}</template></span>
+              <div v-else-if="canRead(s)" class="aia-doc-entry">
+                <div class="aia-doc-row">
+                  <button type="button" class="aia-chip aia-doc-link" aria-haspopup="dialog"
+                    :title="'查看资料 · '+s.title" @click="close();reading=s">{{name(s,i,rows)}} <span aria-hidden="true">↗</span></button>
+                  <button type="button" class="aia-link aia-excerpt-btn" :aria-expanded="expandedSource===s"
+                    @click="toggleExcerpt(s)">{{expandedSource===s?'收起原文':'查看原文'}}</button>
+                </div>
+                <div v-if="expandedSource===s" class="aia-excerpt" role="status">
+                  <template v-if="excerptLoading">正在读取原文…</template>
+                  <template v-else-if="excerptError">{{excerptError}}</template>
+                  <template v-else>{{excerptText}}</template>
+                </div>
+              </div>
+              <span v-else class="aia-chip">{{name(s,i,rows)}}<template v-if="unavailable(s)"> · {{unavailable(s)}}</template></span>
             </template>
           </div>
           <div ref="box" v-if="selected&&rows.includes(selected)" class="aia-preview">
