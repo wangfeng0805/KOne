@@ -5,20 +5,19 @@
 2. RESTful v1 接口（/api.php/v1，Token 登录）：经典接口不可用时回退。
 """
 import json
-import logging
 import re
 import unicodedata
+from copy import copy
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 
 from ..config import settings
+from ..ai_platform import interrupts
 from ..ai_platform.credentials import Credentials
 from .uploads import max_upload_bytes
 from . import external_docs as ext
-
-log = logging.getLogger(__name__)
 
 _STORY_QUERY = re.compile(r"[?&]storyID=(\d+)(?:&|$)", re.I)
 _TASK_PATTERNS = [re.compile(r"task-view-(\d+)", re.I), re.compile(r"[?&]taskID=(\d+)", re.I)]
@@ -31,6 +30,10 @@ _TASK_STATUS = {"wait": "未开始", "doing": "进行中", "done": "已完成", 
 
 class ZentaoError(Exception):
     pass
+
+
+class _SiteLoading(ZentaoError):
+    """The hosted site is starting. Changing API or credentials will not help."""
 
 
 def story_command_id(text: str) -> str | None:
@@ -154,19 +157,67 @@ def attachment_documents(files, meta=None):
     return refs
 
 
-def _decode(resp: httpx.Response):
-    try:
-        j = resp.json()
-    except ValueError:
+_LOGIN_ERROR = "禅道登录状态已失效，请重试或检查服务账号"
+_PERMISSION_ERROR = "禅道账号无权限查看该对象"
+
+
+def _check_denial(message: str) -> None:
+    # Only classify server text. It may contain credentials, internal URLs or a full login page.
+    if re.search(r"user-login|[?&]f=login|登录|sign[ -]?in|log[ -]?in|unauthorized|invalid token", message, re.I):
+        raise ZentaoError(_LOGIN_ERROR)
+    if re.search(r"权限|拒绝访问|无权|access denied|permission denied|no permission|forbidden", message, re.I):
+        raise ZentaoError(_PERMISSION_ERROR)
+
+
+def _raise_http_error(resp: httpx.Response) -> None:
+    if resp.status_code == 401:
+        raise ZentaoError(_LOGIN_ERROR)
+    if resp.status_code == 403:
+        raise ZentaoError(_PERMISSION_ERROR)
+    if resp.status_code == 429:
+        raise ZentaoError("禅道请求过于频繁，请稍后重试")
+    if resp.status_code in (408, 504):
+        raise ZentaoError("禅道响应超时，请稍后重试")
+    if 300 <= resp.status_code < 400:
+        _check_denial(resp.headers.get("location", ""))
+        raise ZentaoError("禅道返回重定向，请检查登录状态和禅道地址")
+    raise ZentaoError(f"禅道接口返回 HTTP {resp.status_code}，请稍后重试")
+
+
+def _decode(resp: httpx.Response, *, legacy=False):
+    if resp.status_code == 404 or (legacy and resp.status_code in (405, 501)):
         return None
-    if isinstance(j, dict) and "data" in j and isinstance(j["data"], str) and j.get("status"):
-        if j.get("status") != "success":
+    if resp.status_code != 200:
+        _raise_http_error(resp)
+    try:
+        obj = resp.json()
+    except (ValueError, RecursionError):
+        _check_denial(resp.text[:4096])
+        if legacy:  # Older deployments may only expose a REST endpoint for this object.
             return None
+        if not resp.content.strip():
+            raise ZentaoError("禅道返回空内容，请稍后重试") from None
+        raise ZentaoError("禅道返回的内容不是有效 JSON，请检查接口或登录状态") from None
+    if legacy and isinstance(obj, dict) and obj.get("status") == "success" and "data" in obj:
+        data = obj["data"]
         try:
-            return json.loads(j["data"])
-        except ValueError:
+            obj = json.loads(data) if isinstance(data, str) else data
+        except (ValueError, RecursionError):
             return None
-    return j
+    if not isinstance(obj, dict):
+        if legacy:
+            return None
+        raise ZentaoError("禅道返回的数据格式异常，请稍后重试")
+    if not obj.get("id") and obj.get("code") in (401, "401", 403, "403"):
+        raise ZentaoError(_LOGIN_ERROR if str(obj["code"]) == "401" else _PERMISSION_ERROR)
+    if obj.get("status") in ("fail", "failed", "error") or obj.get("locate") or obj.get("error"):
+        for key in ("reason", "message", "error", "locate", "data"):
+            if isinstance(obj.get(key), str):
+                _check_denial(obj[key])
+        if legacy:
+            return None
+        raise ZentaoError("禅道未能返回所请求的资料，请检查账号和对象状态")
+    return obj
 
 
 _EMAIL = re.compile(r"[\w.+%=-]{1,128}[ \t]*[@＠][ \t]*[a-z0-9.-]{1,253}\.[a-z]{2,}", re.I)
@@ -289,13 +340,32 @@ class ZentaoClient:
         self.client = ext.http_client(follow_redirects=False)
         self.mode = ""          # legacy / rest
         self.session_param: dict = {}
+        self.on_loading = None
+        self.image_budget = None
+        self.missing_images = 0
 
     def close(self):
         self.client.close()
 
+    def fork_reader(self) -> "ZentaoClient":
+        """Reuse authentication only for the same base. Each reader owns its client and must close it."""
+        reader = type(self)(self.base)
+        try:
+            reader.mode = self.mode
+            reader.session_param = self.session_param.copy()
+            reader.client.timeout = self.client.timeout
+            reader.client.headers = self.client.headers.copy()
+            for cookie in self.client.cookies.jar:
+                reader.client.cookies.jar.set_cookie(copy(cookie))
+            return reader
+        except Exception:
+            reader.close()
+            raise
+
     def __enter__(self):
         try:
-            self.login()
+            if not self.mode:
+                self.login()
         except Exception:
             self.close()
             raise
@@ -304,49 +374,73 @@ class ZentaoClient:
     def __exit__(self, *a):
         self.close()
 
+    def _request(self, method, path, **options):
+        # Hosted ZenTao can return a loading page with HTTP 200. Real JSON may
+        # also be labelled text/html. Match only this known page, never user text.
+        for delay in (3, 7, None):
+            response = self.client.request(method, self.base + path, **options)
+            if (response.status_code != 200 or not response.content.lstrip().startswith(b"<")
+                    or "您访问的站点正在加载" not in response.text[:4096]):
+                return response
+            if delay is None:
+                raise _SiteLoading("禅道站点正在加载，请稍后重试")
+            (self.on_loading or interrupts.wait)(delay)
+
     # ---------------- 登录
     def login(self) -> None:
+        credentials = {"account": settings.ZENTAO_ACCOUNT, "password": settings.ZENTAO_PASSWORD}
         try:
-            sess = _decode(self.client.get(self.base + "api-getSessionID.json"))
+            sess = _decode(self._request("GET", "api-getSessionID.json"), legacy=True)
             if isinstance(sess, dict) and sess.get("sessionID"):
                 name, sid = sess.get("sessionName") or "zentaosid", sess["sessionID"]
-                self.session_param = {name: sid}
+                if (not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", name)
+                        or not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9_.,-]+", sid)):
+                    raise ZentaoError("禅道登录会话格式异常")
+                session = {name: sid}
                 self.client.cookies.set(name, sid)
-                r = self.client.post(self.base + "user-login.json", params=self.session_param,
-                                     data={"account": settings.ZENTAO_ACCOUNT, "password": settings.ZENTAO_PASSWORD})
-                j = r.json() if r.headers.get("content-type", "").find("json") >= 0 else {}
-                if j.get("status") == "success" or j.get("user"):
+                r = self._request("POST", "user-login.json", params=session, data=credentials)
+                j = r.json() if r.status_code == 200 else None
+                if isinstance(j, dict) and (j.get("status") == "success" or ("status" not in j and j.get("user"))):
+                    self.session_param = session
                     self.mode = "legacy"
                     return
-                if j.get("status") == "failed" and "reason" in j:
-                    log.info("zentao legacy login failed: %s", j.get("reason"))
-        except (httpx.HTTPError, ValueError) as e:
-            log.info("zentao legacy login unavailable: %s", e)
+        except _SiteLoading:
+            raise
+        except (httpx.HTTPError, ValueError, RecursionError, ZentaoError):
+            pass  # Fall back once. Do not log raw server errors or session-bearing URLs.
+        self.client.cookies.clear()
         try:
-            r = self.client.post(self.base + "api.php/v1/tokens",
-                                 json={"account": settings.ZENTAO_ACCOUNT, "password": settings.ZENTAO_PASSWORD})
-            tok = (r.json() or {}).get("token") if r.status_code in (200, 201) else None
-        except (httpx.HTTPError, ValueError) as e:
-            raise ZentaoError(f"无法连接禅道：{e.__class__.__name__}") from e
-        if not tok:
+            r = self._request("POST", "api.php/v1/tokens", json=credentials)
+            if r.status_code not in (200, 201):
+                _raise_http_error(r)
+            data = r.json()
+            tok = data.get("token") if isinstance(data, dict) else None
+        except httpx.TimeoutException:
+            raise ZentaoError("禅道登录超时，请稍后重试") from None
+        except httpx.HTTPError:
+            raise ZentaoError("无法连接禅道，请检查网络后重试") from None
+        except (ValueError, RecursionError):
+            raise ZentaoError("禅道登录接口返回格式异常，请检查服务配置") from None
+        if not isinstance(tok, str) or not re.fullmatch(r"[!-~]+", tok):
             raise ZentaoError("禅道登录失败：请检查 .env 中的 ZENTAO_ACCOUNT / ZENTAO_PASSWORD")
         self.client.headers["Token"] = tok
         self.mode = "rest"
 
     # ---------------- 通用
+    def _read(self, path: str, params: dict, *, legacy=False):
+        try:
+            response = self._request("GET", path, params=params or None)
+        except httpx.TimeoutException:
+            raise ZentaoError("禅道读取超时，请稍后重试") from None
+        except httpx.HTTPError:
+            raise ZentaoError("无法连接禅道，请检查网络后重试") from None
+        return _decode(response, legacy=legacy)
+
     def _legacy(self, path: str):
-        r = self.client.get(self.base + path, params=self.session_param)
-        if r.status_code != 200:
-            return None
-        return _decode(r)
+        return self._read(path, self.session_param, legacy=True)
 
     def _rest(self, path: str, **params):
-        r = self.client.get(self.base + "api.php/v1/" + path, params=params or None)
-        if r.status_code == 404:
-            return None
-        if r.status_code in (401, 403):
-            raise ZentaoError("禅道账号无权限查看该对象")
-        return r.json() if r.status_code == 200 else None
+        return self._read("api.php/v1/" + path, params)
 
     def page_url(self, kind: str, obj_id: int) -> str:
         return f"{self.base}{kind}-view-{obj_id}.html"
@@ -425,21 +519,34 @@ class ZentaoClient:
 
     # ---------------- 任务
     def get_task(self, task_id: int) -> dict:
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", str(task_id)):
+            raise ZentaoError("禅道任务编号格式异常")
         t = None
         if self.mode == "legacy":
             data = self._legacy(f"task-view-{task_id}.json")
             if isinstance(data, dict):
                 t = data.get("task")
         if not t:
-            t = self._rest(f"tasks/{task_id}")
-            t = (t or {}).get("task", t)
-        if not t:
-            raise ZentaoError(f"没有找到任务 #{task_id}")
-        files = t.get("files") or {}
-        t["files"] = [{"id": int(f.get("id")), "title": f.get("title", ""), "extension": f.get("extension", ""), "size": f.get("size")}
-                      for f in (files.values() if isinstance(files, dict) else files)
-                      if isinstance(f, dict) and f.get("id")]
-        return t
+            data = self._rest(f"tasks/{task_id}")
+            if data is None:
+                raise ZentaoError(f"没有找到任务 #{task_id}")
+            t = data.get("task", data)
+        if (not isinstance(t, dict) or not t.get("id")
+                or any(t.get(k) is not None and not isinstance(t[k], str) for k in ("name", "desc", "type", "status"))):
+            raise ZentaoError("禅道任务数据格式异常，请稍后重试")
+        if str(t["id"]) != str(task_id):
+            raise ZentaoError("禅道返回的任务编号与请求不匹配，未纳入分析")
+        files = t.get("files") or []
+        if not isinstance(files, (list, dict)):
+            raise ZentaoError("禅道任务附件格式异常")
+        attachments = []
+        for f in (files.values() if isinstance(files, dict) else files):
+            if (not isinstance(f, dict) or not re.fullmatch(r"[1-9][0-9]{0,18}", str(f.get("id")))
+                    or any(f.get(k) is not None and not isinstance(f[k], str) for k in ("title", "extension"))):
+                raise ZentaoError("禅道任务附件格式异常")
+            attachments.append({"id": int(f["id"]), "title": f.get("title") or "",
+                                "extension": f.get("extension") or "", "size": f.get("size")})
+        return dict(t, files=attachments)
 
     # ---------------- 附件 / 正文图片
     def download_file(self, file_id: int, *, max_bytes: int | None = None) -> bytes | None:
@@ -451,13 +558,21 @@ class ZentaoClient:
 
     def _download(self, path: str, params: dict, max_bytes: int | None = None) -> bytes | None:
         try:
-            with self.client.stream("GET", self.base + path, params=params) as r:
+            options = {}
+            if self.image_budget:
+                left = self.image_budget()
+                if left <= 0:
+                    return None
+                options["timeout"] = min(left, self.client.timeout.read or left)
+            with self.client.stream("GET", self.base + path, params=params, **options) as r:
                 ctype = r.headers.get("content-type", "").lower()
                 if r.status_code != 200 or "text/html" in ctype or "json" in ctype:
                     return None
                 limit = max_upload_bytes() if max_bytes is None else max_bytes
                 data = bytearray()
                 for chunk in r.iter_bytes(65536):
+                    if self.image_budget and self.image_budget() <= 0:
+                        return None
                     if len(data) + len(chunk) > limit:
                         raise ZentaoError("附件超过大小上限，已停止下载")
                     data.extend(chunk)
@@ -471,11 +586,16 @@ class ZentaoClient:
         images.close()
         parts = []
         for i, (fid, fallback) in enumerate(images.images.items(), 1):
+            if self.image_budget and self.image_budget() <= 0:
+                self.missing_images += len(images.images) - i + 1
+                break
             data = self.download_file(fid)
             if not data and fallback:
                 path, params = fallback
                 data = self._download(path, {**params, **self.session_param})
-            if data:
+            if not data:
+                self.missing_images += 1
+            else:
                 words = ext.ocr_image_bytes(data).strip()
                 if words:
                     parts.append(f"[正文图片{i} 识别文字]\n{words[:2500]}")

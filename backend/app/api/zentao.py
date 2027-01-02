@@ -16,6 +16,8 @@ from ..services.ai_safety import check_request
 from ..models import Attachment, GenerationJob, Library, Operation, User
 from ..schemas import DesignSources
 from ..services.work_skills import SkillIds
+from ..services import turn_guard, zentao_task_read as task_read
+from ..services.zentao_links import document_key as _document_key, link_sources as _link_sources
 from ..services import jobs, matrix_batches, yuque_browser, yuque_agent, review_files
 from ..services import external_docs as ext
 from ..services.auth import require_qa
@@ -44,7 +46,14 @@ class TasksReq(BaseModel):
     job_id: str | None = None
     base_url: str
     story_id: int
-    task_ids: list[int] = Field(default_factory=list)
+    task_ids: list[int] = Field(default_factory=list, max_length=20)
+    background: bool = False
+    retry: bool = False
+    run_id: str | None = None
+
+
+class CancelRead(BaseModel):
+    run_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
 def _check_base(base_url: str) -> str:
@@ -60,48 +69,6 @@ def _check_base(base_url: str) -> str:
                 or p.path.rstrip("/") != configured.path.rstrip("/")):
             raise HTTPException(400, f"仅支持公司禅道地址：{allow}")
     return base_url
-
-
-def _document_key(url):
-    parsed = urlparse(url)
-    host = parsed.hostname
-    return (parsed.scheme, "yuque.com" if host == "www.yuque.com" else host, parsed.path.rstrip("/"))
-
-
-def _link_sources(db: Session, user: str, links: list[str], zentao_host: str, kind: str, parent: str, shared=None) -> list[dict]:
-    out = []
-    for url in Credentials().links(links[:12]):
-        interrupts.checkpoint()
-        if not url:
-            out.append(ext.source_brief(None, source_type="other", title="链接已隔离", url="", status="skipped",
-                                        message="链接含配置值，未读取。请补充不含凭据的链接。", parent=parent))
-            continue
-        host = urlparse(url).netloc
-        if host == zentao_host:
-            continue
-        typ = ext.classify_link(url)
-        if typ == "other":
-            out.append(ext.source_brief(None, source_type="other", title=url, url=url, status="skipped",
-                                        message="暂不支持自动读取此类链接，如需参考请下载后上传", parent=parent))
-            continue
-        key = _document_key(url)
-        if typ == "figma":
-            try:
-                key = ext.canonical_figma_url(url)
-            except ext.SourceError:
-                key = None  # fetch_link returns a sanitized failure row.
-        deduplicate = typ in ("yuque", "figma") and shared is not None and key is not None
-        if deduplicate and key in shared:
-            for row in shared[key]:
-                parents = row.setdefault("parents", [row["parent"]])
-                if parent not in parents:
-                    parents.append(parent)
-            continue
-        rows = ext.fetch_link(db, user, url, kind, parent=parent)
-        if deduplicate and rows:
-            shared[key] = rows
-        out.extend(rows)
-    return out
 
 
 @router.get("/integrations/status")
@@ -294,15 +261,24 @@ def fetch_story(url, db, who):
 
 
 @router.post("/zentao/tasks", dependencies=[Depends(yuque_agent.select_reader)])
-def read_tasks(body: TasksReq, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+def read_tasks(body: TasksReq, response: Response, db: Session = Depends(get_db), user: User = Depends(require_qa)):
     _check_base(body.base_url)
+    if not body.task_ids:
+        raise HTTPException(400, "请至少勾选一个关联任务")
+    if (body.background and not body.job_id) or (body.retry and not body.background):
+        raise HTTPException(400, "请从原需求会话读取或重试关联任务")
+    if body.job_id:
+        turn_guard.lock_writes(db)
     job = jobs.load(db, user.username, body.job_id, lock=True) if body.job_id else None
     if job:
         card = jobs.card_of(job, "zentao_story")
-        if (job.status != "tasks" or not card or card["_phase"] != "confirm"
+        if (job.status != "tasks" or not card or card["_phase"] != ("done" if body.retry else "confirm")
                 or card["base_url"] != body.base_url or card["story"]["id"] != body.story_id
                 or not set(body.task_ids).issubset(t["id"] for t in card["tasks"])):
             raise HTTPException(409, "请重新打开需求并确认其关联任务")
+        if body.background:
+            response.status_code = 202
+            return task_read.start(db, job, card, body)
     started = monotonic()
     try:
         result = fetch_tasks(body, db, user.username, job)
@@ -321,64 +297,21 @@ def read_tasks(body: TasksReq, db: Session = Depends(get_db), user: User = Depen
 
 
 def fetch_tasks(body, db, who, job):
-    card = jobs.card_of(job, "zentao_story") if job else None
-    if len(body.task_ids) > 20:
-        raise HTTPException(422, "每次最多读取 20 个任务")
-    if not body.task_ids:
-        raise HTTPException(400, "请至少勾选一个关联任务")
-    sources: list[dict] = []
-    tasks_out: list[dict] = []
-    shared = {}
-    seen_files = {f["file_id"] for s in (card["sources"] if job else []) for f in s.get("files", []) if "file_id" in f}
-    try:
-        with ZentaoClient(body.base_url) as zc:
-            for tid in dict.fromkeys(body.task_ids):
-                interrupts.checkpoint()
-                try:
-                    t = zc.get_task(tid)
-                    if job and job.state.get("delegation"):
-                        parent_id = t.get("story")
-                        if isinstance(parent_id, dict):
-                            parent_id = parent_id.get("id")
-                        if str(t.get("id")) != str(tid) or (parent_id not in (None, "")
-                                                           and str(parent_id) != str(body.story_id)):
-                            raise ZentaoError("研发任务与本次需求不匹配，未纳入分析，请核对关联关系")
-                except ZentaoError as e:
-                    sources.append(ext.source_brief(None, source_type="zentao_task", title=f"任务 #{tid}",
-                                                    url=zc.page_url("task", tid), status="failed", message=str(e)))
-                    continue
-                brief = zc._task_brief(t)
-                desc_html = t.get("desc") or ""
-                desc = ext.html_to_text(desc_html)
-                text = (f"禅道研发任务 #{tid}：{brief['name']}\n关联需求：#{body.story_id}\n"
-                        f"任务类型：{brief['type']}\n状态：{brief['status']}\n\n"
-                        f"## 任务描述\n{desc or '（空）'}")
-                ocr = zc.ocr_inline_images(desc_html, attachments=t.get("files") or [])
-                text, brief, links = redact_snapshot(text, ocr, dict(brief, files=t.get("files") or []),
-                                                     ext.extract_links(desc_html))
-                att = ext.save_source(db, who, source_type="zentao_task", kind="attachment",
-                                      title=f"禅道任务 #{tid} {brief['name']}", url=brief["url"], text=text)
-                sources.append(ext.source_brief(att, source_type="zentao_task", title=att.filename, url=brief["url"]))
-                parent = f"任务 #{tid}"
-                sources[-1]["files"] = review_files.zentao_files(brief.pop("files"), seen_files)
-                sources += _link_sources(db, who, links, urlparse(zc.base).netloc, "design", parent, shared)
-                tasks_out.append(brief)
-    except ZentaoError as e:
-        raise HTTPException(400, str(e)) from e
-    db.flush()
-    ok_ids = [x["attachment_id"] for x in sources if x["status"] == "ok" and x["attachment_id"]]
-    design_links = [x["url"] for x in sources if x["status"] == "ok" and x["source_type"] in ("yuque", "feishu", "figma")]
-    result = {"tasks": tasks_out, "sources": sources, "attachment_ids": ok_ids,
-            "meta": {"design_doc": "；".join(dict.fromkeys(design_links))}}
+    return task_read.synchronous(body, db, who, job)
 
-    if job:
-        card.update(taskSources=sources, _taskChecked=body.task_ids, _phase="done")
-        card["meta"].update(result["meta"])
-        card["attachment_ids"] = list(dict.fromkeys(card["attachment_ids"] + ok_ids))
-        job.state["attachment_ids"] = card["attachment_ids"]
-        jobs.save(job)
-    record(db, who, "关联研发任务", str(body.task_ids))
-    return result
+
+@router.get("/zentao/tasks/{job_id}")
+def task_progress(job_id: str, response: Response, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    response.headers["Cache-Control"] = "private, no-store"
+    job = jobs.load(db, user.username, job_id)
+    return task_read.response(jobs.card_of(job, "zentao_story"))
+
+
+@router.post("/zentao/tasks/{job_id}/cancel")
+def cancel_tasks(job_id: str, body: CancelRead, db: Session = Depends(get_db), user: User = Depends(require_qa)):
+    turn_guard.lock_writes(db)
+    job = jobs.load(db, user.username, job_id, lock=True, task_read=True)
+    return task_read.cancel(db, job, body.run_id)
 
 
 class ChromeDocument(BaseModel):

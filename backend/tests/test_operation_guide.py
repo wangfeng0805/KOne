@@ -945,6 +945,11 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("自己测试和委派的进度在哪里看？", "queue"),
         ("临时提问能关闭页面吗？", "tabs"),
         ("自己测试后如何确认资料？", "delegate"),
+        ("确认读取关联任务（12）一直转圈怎么办？", "task_read"),
+        ("关联研发任务读取失败了，能单独重试吗？", "task_read"),
+        ("禅道提示您访问的站点正在加载，请稍后！", "task_read"),
+        ("关联任务失败了，怎么批量重试？", "task_read"),
+        ("任务正文已保存，部分正文图片未读全，请核对原文", "task_read"),
         ("怎么自动分配空闲小卡？", "delegate"),
         ("首页在哪里看进行中和排队中的任务？", "queue"),
         ("怎么查看排队原因和等待时间？", "queue"),
@@ -1864,6 +1869,8 @@ def test_screenshot_context_with_expanded_handbook(client, monkeypatch):
     ("主机名识别错了怎么办？", "inline_images", "原图"),
     ("图片地址待核原图是什么意思？", "inline_images", "主机名"),
     ("关联研发任务超过 20 项怎么办？", "sources", "确认读取关联任务"),
+    ("确认读取关联任务卡死了", "task_read", "取消读取"),
+    ("关联任务超时怎么继续读取？", "task_read", "原对话"),
     ("为什么小卡查证了还要我确认？", "verification", "待你决策"),
     ("小卡已查证和小卡已判断有什么区别？", "verification", "查看依据"),
     ("本次未使用公司知识库是什么意思？", "verification", "公司知识库"),
@@ -1904,6 +1911,7 @@ def test_assigned_work_in_manual_and_search(question, key, label):
 
 def test_do_not_present_case_specific_judgements_as_handbook_answers():
     assert guide.direct_match("小卡编写用例时参考了哪些知识库文档和 PRD，能覆盖 #456 吗？") is None
+    assert guide.direct_match("确认读取关联任务 #456 失败了吗？") is None
     for question in ("#4482 还要排队多久？", "帮我把排队中的任务转派给小卡 03",
                      "为什么首页待办没有评审单 #2？", "帮我关闭评审单 #3",
                      "#1234 的端口应该填多少？", "帮我把需求 #4555 的草稿全部采纳", "为啥我的第 13 行显示密钥？",
@@ -1944,6 +1952,30 @@ def test_ac01_required_coverage_help(client):
     ("job_process", "怎么收起整个步骤，再回看已完成的操作？",
      ["第 4 步 · 提取测试点", "收起", "定位", "处理明细"]),
     ("job_process", "在哪打开小卡参考的知识库文档？", ["只看来源", "查看资料", "版本", "关闭"]),
+    ("task_read", "关联任务显示已完成，为什么还有失败项？", ["包含失败项", "11 项", "重试"]),
+    ("task_read", "点了确认读取关联任务一直转圈，怎么查看进度？",
+     ["第 2 步", "AI 处理过程", "任务编号", "已完成", "取消读取"]),
+    ("task_read", "一个关联任务失败了，其他任务要重新读吗？",
+     ["失败原因", "重试", "其他任务", "已成功"]),
+    ("task_read", "取消读取或超时后，怎么继续读取关联任务？",
+     ["60 秒", "180 秒", "原对话", "继续读取", "未完成"]),
+    ("task_read", "禅道提示站点正在加载，会自动重试吗？",
+     ["站点正在加载", "时限内", "最多再试 2 次", "格式错误", "登录失效", "拒绝", "不自动重试"]),
+    ("task_read", "重试失败项和继续读取有什么区别？",
+     ["至少 2 项", "重试失败项", "失败", "继续读取", "未完成", "已成功"]),
+    ("task_read", "关联任务的正文图片未读全，为什么显示成功？",
+     ["60 秒", "20 秒", "任务正文已保存", "计为成功", "任务描述与设计文档", "AI 处理过程", "补充 UI 截图"]),
+    ("inline_images", "关联任务图片下载超时怎么办？", ["已保存", "核对原文", "补充 UI 截图"]),
+    ("delegate", "委派任务显示正文图片未读全，怎么继续？",
+     ["暂停", "我的待办", "原文", "补充 UI 截图", "确认分析"]),
+    ("task_read", "关联任务读完了，为什么还有待处理附件？",
+     ["任务描述与设计文档", "附件", "分析测试范围"]),
+    ("delegate", "委派后有一项关联任务读取失败，怎么继续？",
+     ["我的待办", "重试", "确认", "审核"]),
+    ("interrupt_job", "关联任务读取中应该点中断还是取消读取？", ["取消读取", "委派", "中断"]),
+    ("tabs", "读取关联任务时可以切换助手吗？", ["切换助手", "原对话"]),
+    ("ai_activity", "AI 处理过程里能看到关联任务读取进度吗？", ["当前对话", "关联任务", "模型调用", "顶栏只供查看", "第 2 步"]),
+    ("job_process", "小卡读到哪个关联任务了？", ["第 2 步", "AI 处理过程", "重试"]),
     ("job_process", "怎么定位文档里引用的段落？", ["定位引用", "回到开头", "部分内容"]),
     ("job_process", "点了文档却提示暂时无法查看怎么办？", ["权限", "版本", "重试"]),
     ("job_process", "为什么有些来源没有原文链接？", ["权限", "版本", "摘要", "临时"]),
@@ -1982,6 +2014,12 @@ def test_task_materials_handbook(client, key, question, labels):
         response = client.post("/api/guide/ask", headers={"X-AI-Mode": mode}, data={"question": question}).json()
         assert response["route"] == "manual" and response["sources"][0]["id"] == key
         assert all(label in response["answer"] for label in labels)
+
+
+def test_task_read_help_links():
+    for key in ("sources", "delegate", "interrupt_job", "materials", "tabs", "job_process", "ai_activity"):
+        assert "task_read" in guide.BY_ID[key]["related"]
+    assert {"sources", "materials", "interrupt_job", "yuque"} <= set(guide.BY_ID["task_read"]["related"])
 
 
 def test_ac05_ac06_recovery_help(client):

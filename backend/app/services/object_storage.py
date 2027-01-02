@@ -86,6 +86,7 @@ def read(image):
 @dataclass
 class _Changes:
     created: set[str] = field(default_factory=set)
+    snapshots: set[Path] = field(default_factory=set)
     retired: set[str] = field(default_factory=set)
     committed: bool = False
 
@@ -93,6 +94,14 @@ class _Changes:
 def _changes(db):
     tx = db.get_nested_transaction() or db.get_transaction() or db.begin()
     return db.info.setdefault(_STATE, {}).setdefault(tx, _Changes())
+
+
+def write_snapshot(db, path: Path, data: bytes):
+    """Track only newly created local snapshots, including per-task savepoints."""
+    changes = _changes(db)
+    with path.open("xb") as stream:
+        changes.snapshots.add(path)
+        stream.write(data)
 
 
 def store(db, image):
@@ -196,8 +205,14 @@ def _finish(db, tx):
     if changes.committed and tx.parent is not None:
         parent = pending.setdefault(tx.parent, _Changes())
         parent.created.update(changes.created)
+        parent.snapshots.update(changes.snapshots)
         parent.retired.update(changes.retired)
     elif not changes.committed:
+        for path in changes.snapshots:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                log.warning("Local snapshot cleanup failed (%s)", type(exc).__name__)
         # Rollback has already discarded the original SQL transaction. Preserve a
         # separate cleanup receipt if the bucket happens to be offline as well.
         remaining = changes.created.difference(_remove(changes.created))

@@ -99,13 +99,15 @@ def _restore_story(job, card):
         zentao.clean_document_fields(draft)
 
 
-def load(db, owner, job_id, lock=False, *, authorize=True):
+def load(db, owner, job_id, lock=False, *, authorize=True, task_read=False):
     query = db.query(GenerationJob).filter_by(id=job_id, owner=owner)
     if lock:
         query = query.with_for_update()
     job = query.first()
     if not job:
         raise HTTPException(404, "任务不存在")
+    if lock and not task_read and job.state.get("task_read_run"):
+        raise HTTPException(409, "正在读取关联任务，请等待完成或先取消读取")
     if authorize and job.state.get("delivery_review"):
         delegated_work.check_access(db, job)
     if authorize:

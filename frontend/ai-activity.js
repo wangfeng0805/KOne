@@ -310,8 +310,8 @@ window.AiActivity = (() => {
       </details>`
   }
   const Drawer = {
-    props:['api'],
-    components:{Related},
+    props:['api','story','taskError','delegated'],
+    components:{Related,JobProcess:window.JobProcess?.Timeline},
     setup(p){
       const open=ref(false), failed=ref(false), loading=ref(false), error=ref('')
       const recent=ref([]), active=ref([]), older=ref([]), next=ref(null)
@@ -379,6 +379,10 @@ window.AiActivity = (() => {
         <span>AI 处理过程</span>
       </button>
       <el-drawer v-model="open" class="aia-drawer" size="min(480px,100vw)" title="我的 AI 调用" append-to-body destroy-on-close>
+        <div v-if="delegated?.process?.length || story?.task_read" class="aia-current-read">
+          <job-process v-if="delegated?.process?.length" :message="delegated" heading="当前委派进度"></job-process>
+          <task-read v-else :key="story.job_id" :read="story.task_read" :story-id="story.story.id" :error="taskError"></task-read>
+        </div>
         <p class="aia-intro">仅显示当前账号的调用。失败、重试和切换模型分别计次。查看记录不消耗 Token。</p>
         <div class="aia-controls">
           <button :aria-pressed="!failed" @click="failed=false">全部</button>

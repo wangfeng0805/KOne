@@ -137,6 +137,15 @@ def mark(label, detail='', *, warning=False, sources=None):
         timeline.publish(_row('step', label, detail, 'warning' if warning else 'ok'), sources)
 
 
+def task_step(run_id, task_id, status, detail, elapsed_ms):
+    """Concurrent delegated reads update their own row even when they finish out of order."""
+    timeline = _current.get()
+    if timeline:
+        timeline.warning |= status in ("warning", "error", "stopped")
+        row = _row("step", f"读取研发任务 #{task_id}", detail, status)
+        timeline.publish(dict(row, id=f"{run_id}-{task_id}", elapsed_ms=elapsed_ms))
+
+
 @contextmanager
 def operation(label, detail='', *, kind='step'):
     """One operation, in place from start until success/failure."""

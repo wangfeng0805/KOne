@@ -25,7 +25,7 @@ from .ai_platform import activity, dispatch, model_settings, tracing, gateway
 from .api.model_settings import router as model_router
 from .ai_platform.model_mode import MODES, use_mode
 from .api import reading, business_rules, insights, ai_safety, product_workspace
-from .services import object_storage, visual_review
+from .services import object_storage, visual_review, zentao_task_read
 from .config import settings, running_tests
 from .db import Base, SessionLocal, engine, ensure_schema
 from .models import Library
@@ -59,6 +59,7 @@ async def lifespan(_: FastAPI):
     db = SessionLocal()
     try:
         model_settings.load(db)
+        zentao_task_read.recover(db)
         chat.recover_interrupted(db)
         ensure_admin(db)
         lib = db.query(Library).filter_by(name="测试组标准产品测试用例库").first()
@@ -211,7 +212,7 @@ def home():
     if instance := getattr(app.state, "demo_id", None):
         html = html.replace('<!-- demo-tools -->',
                             f'<script src="/static/demo.js" data-instance="{instance}"></script>')
-    for name in ("ai-security.js", "ai-security.css", "ai-activity.js", "ai-activity.css", "job-process.js", "job-process.css", "business-rules.css", "business-rules.js", "insights.css", "insights.js", "workspace-assistant.js", "assist-memory.js", "assist-memory.css", "next-work.css", "simple-workspace.js", "simple-workspace.css",
+    for name in ("ai-security.js", "ai-security.css", "ai-activity.js", "ai-activity.css", "job-process.js", "zentao-task-read.js", "job-process.css", "business-rules.css", "business-rules.js", "insights.css", "insights.js", "workspace-assistant.js", "assist-memory.js", "assist-memory.css", "next-work.css", "simple-workspace.js", "simple-workspace.css",
                  "delivery-patrol.js", "delivery-patrol.css", "delivery-overview.js", "delivery-overview.css",
                  "context-suggestions.js", "context-suggestions.css",
                  "home-context.js", "home-context.css", "context-policy.js", "context-policy.css",

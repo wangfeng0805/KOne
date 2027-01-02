@@ -169,3 +169,21 @@
 }
 .step-status.review {background:#fff3d9; color:#8c540c}
 .case-step[data-state=done] .step-status.review:before {content:none}
+
+/* The task read is independent of model calls and may continue while the user switches chats. */
+.zt-reading {font-size:13px; line-height:1.6; color:#2457b6}
+.task-read {margin-top:12px; min-width:0; font-size:13px; line-height:1.6; color:#334d70; overflow-wrap:anywhere}
+.task-read-bar,.task-read-notice {display:flex; align-items:center; gap:6px 12px; flex-wrap:wrap; margin-bottom:8px}
+.task-read-bar>.el-button,.task-read-notice>.el-button {margin-left:auto}
+.task-read-notice {color:#934214; padding:6px 10px; border-radius:6px; background:#fff6ea}
+.task-read-notice>span {flex:1; min-width:84px}
+.task-read-issues>summary {cursor:pointer; color:#934214; background:#fff6ea; padding:8px 10px; border-radius:6px}
+.task-read-issues[open] .task-read-list {max-height:min(240px,32dvh); overflow:auto; margin-top:6px}
+.task-read-issues[open] .task-read-notice {margin:2px 0}
+.task-read .jp-running .jp-phase {margin-right:0}
+.aia-current-read {margin:12px 22px 0; max-height:45%; overflow:auto; flex-shrink:0}
+.aia-current-read .task-read {margin-top:0}
+.task-options>summary {cursor:pointer; color:#40567a}
+.task-options>summary:hover {color:#2457c2}
+.task-materials .task-row .el-checkbox {max-width:100%; height:auto; min-height:26px; white-space:normal}
+.task-materials .task-row .el-checkbox__label {overflow-wrap:anywhere}

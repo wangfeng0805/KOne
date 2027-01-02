@@ -77,7 +77,7 @@ def owned_job(db, owner, job_id, *, lock=False):
 
 
 def check_idle(job):
-    if job.status in (*jobs.RUNNING, JobStatus.QUEUED):
+    if job.status in (*jobs.RUNNING, JobStatus.QUEUED) or job.state.get("task_read_run"):
         raise HTTPException(409,"任务处理中，请等待完成后再删除")
 
 

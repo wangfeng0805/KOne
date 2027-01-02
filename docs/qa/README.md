@@ -210,6 +210,16 @@ node backend/tests/archive-knowledge.cjs
 node backend/tests/operation-guide.cjs
 ```
 
+### 禅道关联任务读取
+
+用 `KONE-REG-337` 至 `KONE-REG-340` 复现 #1225 的 12 项任务和一份待选 Word 附件。在隔离库用模拟禅道分别覆盖慢请求、HTTP 200 返回站点加载页或登录页、单项超时、取消、服务重启、旧轮次结果、跨账号拦截及委派授权。核对第 2 步和顶栏「AI 处理过程」。处理 12 项、成功 11 项时，单独重试只应再请求失败的那一项。混合失败与未完成项时，分别核对「重试失败项」和「继续读取」的请求范围。真实禅道的授权和响应时间另行只读核实。
+
+```bash
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_zentao_task_client.py tests/test_zentao_task_read.py tests/test_zentao_task_access.py tests/test_delegate.py tests/test_operation_guide.py)
+node backend/tests/zentao-task-read.cjs
+env -u DATABASE_URL KASIQA_TEST_MODE=1 KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/zentao-task-read-http.cjs
+```
+
 ## 小卡中断与继续
 
 `KONE-REG-215` 覆盖小卡中断与继续。在隔离库运行 `test_job_interrupt.py` 和浏览器脚本 `job-interrupt.cjs`，模拟排队、「自己测试」后台读取、分段分析和草稿自检。在第 2 段等待时中断，刷新原对话后继续，核对从第 2 段重做，已保存的第 1 段只处理一次。确认其他助手、其他账号和新轮次不受影响。

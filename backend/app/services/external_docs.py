@@ -272,7 +272,7 @@ def save_source(db: Session, user: str, *, source_type: str, title: str, url: st
     path = folder / f"{uuid.uuid4().hex}{suffix}"
     if settings.OBJECT_STORAGE_BACKEND == "database":
         folder.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        object_storage.write_snapshot(db, path, data)
     att = Attachment(kind=kind, filename=(filename or title)[:250], stored_path=str(path), mime=mime or "",
                      size=len(data), caption=caption, extracted_text=text, uploaded_by=user,
                      source_type=source_type, source_url=url[:1000])
@@ -295,6 +295,11 @@ def source_brief(att: Attachment | None, *, source_type: str, title: str, url: s
 
 def fetch_link(db: Session, user: str, url: str, kind: str, parent: str = "") -> list[dict]:
     """读取一个外部链接并入库，返回来源描述（成功或失败原因）。"""
+    return save_link(db, user, prepare_link(user, url, parent), kind, parent)
+
+
+def prepare_link(user: str, url: str, parent: str):
+    """Perform remote reads without holding a job transaction or writing attachments."""
     typ = classify_link(url)
     fetcher = FETCHERS.get(typ)
     if not fetcher:
@@ -316,12 +321,21 @@ def fetch_link(db: Session, user: str, url: str, kind: str, parent: str = "") ->
         if typ == "figma":
             return [source_brief(None, source_type=typ, title=url, url=url, status="failed",
                                  message="Figma 读取失败，请稍后重试", parent=parent)]
-        log.exception("fetch %s failed", url)
-        return [source_brief(None, source_type=typ, title=url, url=url, status="failed", message=str(e), parent=parent)]
+        log.warning("fetch %s failed: %s", typ, type(e).__name__)
+        return [source_brief(None, source_type=typ, title=url, url=url, status="failed", message="文档读取失败，请稍后重试", parent=parent)]
+    if res.get("image"):
+        res = dict(res, image_text=ocr_image_bytes(res["image"]))
+    return typ, url, res
+
+
+def save_link(db: Session, user: str, prepared, kind: str, parent: str) -> list[dict]:
+    if isinstance(prepared, list):  # Explicitly skipped or failed links have no attachment.
+        return [dict(row, parent=parent) for row in prepared]
+    typ, url, res = prepared
     out = []
     if typ == "figma":
         from . import design_graph
-        res["text"] = f"Figma 版本 {res['version']} · {res['fetched_at']}\n{res['text']}"
+        res = dict(res, text=f"Figma 版本 {res['version']} · {res['fetched_at']}\n{res['text']}")
     att = save_source(db, user, source_type=typ, title=res["title"], url=url,
                       kind="design" if typ == "figma" else kind, text=res["text"]) if res["text"] or not res.get("files") else None
     out.append(source_brief(att, source_type=typ, title=res["title"], url=url, parent=parent))
@@ -334,7 +348,7 @@ def fetch_link(db: Session, user: str, url: str, kind: str, parent: str = "") ->
     elif typ == "yuque":
         out[-1]["method"] = "external"
     if res.get("image"):
-        words = ocr_image_bytes(res["image"])
+        words = res["image_text"]
         img = save_source(db, user, source_type="figma", title=f"{res['title']}（画板截图）", url=url,
                           kind="image", text=words, data=res["image"],
                           filename=f"{res['title'][:60]}_画板.png", mime="image/png")

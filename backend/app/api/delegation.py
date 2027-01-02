@@ -118,7 +118,14 @@ def _intake(db, job):
             return "关联研发任务超过 20 项，请选择本次需要分析的任务。"
         request = zentao.TasksReq(base_url=card["base_url"], story_id=card["story"]["id"],
                                    task_ids=card["_taskChecked"])
-        zentao.fetch_tasks(request, db, job.owner, job)
+        with job_process.operation(f"读取 {len(request.task_ids)} 项关联研发任务") as step:
+            zentao.fetch_tasks(request, db, job.owner, job)
+            if card["task_read"]["status"] != "done":
+                step.update(status="warning", detail="部分任务未读取成功，可单独重试。")
+                return "部分关联任务未读取成功，请单独重试或核对资料范围。"
+            if any(s.get("missing_images") for s in card["taskSources"]):
+                step.update(status="warning", detail="部分正文图片未读全，请核对原文。")
+                return "任务正文已保存，部分正文图片未读全，请核对原文后再分析。"
     else:
         card.update(_taskChecked=[], _phase="done")
     if any(s.get("status") != "ok" or s.get("scan_error") for s in card["sources"] + card["taskSources"]):
@@ -209,7 +216,8 @@ def _read(ticket: dispatch.Ticket) -> None:
                 interrupts.seal()
                 db.commit()
                 return
-            reason = _intake(db, job)
+            with job_process.capture(lambda _: None, owner, job_id):
+                reason = _intake(db, job)
             tracing.read_snapshot(db, job, jobs.card_of(job, "zentao_story"), started)
             job.status = "tasks"
             if reason:

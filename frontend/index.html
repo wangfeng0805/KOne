@@ -59,7 +59,9 @@
         <span>全部功能</span><kbd>{{simple.keyLabel}}</kbd>
       </button>
       <div class="topbar-help" role="group" aria-label="帮助与反馈">
-        <ai-activity ref="activityRef" :api="api" :key="user.username"></ai-activity>
+        <ai-activity ref="activityRef" :api="api" :key="user.username"
+          :story="currentStory" :task-error="taskRead.error"
+          :delegated="activeJob?.status==='reading' ? runningProcess : null"></ai-activity>
         <button type="button" class="operation-guide-trigger" @click="guideOpen=true" aria-haspopup="dialog" aria-label="系统操作指引" title="系统操作指引">
           <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>
@@ -794,7 +796,7 @@
           <div v-for="job in filteredJobs" :key="job.id" class="job-entry">
           <button class="job-row" :class="{current:jobId===job.id}" @click="selectJob(job.id)">
             <strong>{{ job.title }}</strong>
-            <span>{{ job.delegated ? (job.worker_name || (job.status==='queued'?'待分配':'小卡'))+' · ' : '' }}{{ job.interrupting || (jobId===job.id && interruptPending) ? '中断中' : statusLabels[job.status] || job.status }}</span><time>{{ fmt(job.updated_at) }}</time>
+            <span>{{ job.delegated ? (job.worker_name || (job.status==='queued'?'待分配':'小卡'))+' · ' : '' }}{{ job.interrupting || (jobId===job.id && interruptPending) ? '中断中' : jobId===job.id && taskRead.reading ? '关联任务读取中' : statusLabels[job.status] || job.status }}</span><time>{{ fmt(job.updated_at) }}</time>
           </button>
           <el-button link type="danger" size="small" class="job-remove" :aria-label="'删除分析任务 '+job.title"
                      :disabled="removingJob || inProgress(job.status) || isJobBusy(job.id)" @click="removeJob(job)">删除</el-button>
@@ -857,11 +859,11 @@
             <div v-for="member in employees" :key="member.id" class="employee-card" :class="{selected:member.id===employeeId}">
               <button class="employee-select" :aria-pressed="member.id===employeeId" @click="switchEmployee(member.id)" :title="member.name + ' · ' + member.progress">
                 <strong>{{ member.name }}</strong>
-                <span>{{ member.state.waiting ? '◷ 排队中 · ' : memberBusy(member) ? '● 工作中 · ' : '○ ' }}{{ member.progress }}</span>
+                <span>{{ member.state.waiting ? '◷ 排队中 · ' : memberBusy(member) ? '● 工作中 · ' : '○ ' }}{{ memberReading(member) ? '关联任务读取中' : member.progress }}</span>
               </button>
               <div class="employee-actions">
                 <el-button link :aria-label="'重命名' + member.name" @click="renameEmployee(member)">重命名</el-button>
-                <el-button link type="danger" :aria-label="'删除' + member.name" :disabled="employees.length <= 1 || memberBusy(member)" :title="employees.length <= 1 ? '至少保留一个助手' : '删除助手'" @click="deleteEmployee(member)">删除</el-button>
+                <el-button link type="danger" :aria-label="'删除' + member.name" :disabled="employees.length <= 1 || memberReading(member) || memberBusy(member)" :title="employees.length <= 1 ? '至少保留一个助手' : '删除助手'" @click="deleteEmployee(member)">删除</el-button>
               </div>
             </div>
             <el-button @click="addEmployee">＋ 添加助手</el-button>
@@ -883,6 +885,9 @@
             <el-input ref="ztInput" v-model="ztUrl" clearable :disabled="busy" aria-label="禅道研发需求编号或链接"
                       placeholder="输入禅道研发需求编号或链接，也可输入「分析禅道需求：#4482，编写测试用例」" @keydown.enter="$enter($event, readZentaoStory)" />
             <el-button type="primary" :loading="ztLoading" :disabled="busy || !ztUrl.trim()" @click="readZentaoStory()">读取内容</el-button>
+          </div>
+          <div v-if="ztLoading" class="zt-reading" role="status">
+            正在读取需求 {{ztReading}}<template v-if="jobId">，当前仍显示上次对话，读取成功后将自动切换。</template>
           </div>
           <div class="zt-options">
             <div v-if="assignment" class="design-options">
@@ -1106,7 +1111,7 @@
                 <div class="dc-section">
                   <div v-if="missingYuque(card) && activeJob?.status==='tasks'" class="zt-warn">
                     语雀文档未读完整，已暂停分析。
-                    <el-button link type="primary" :loading="taskBusy" :disabled="busy" @click="syncYuque(card)">重试自动读取</el-button>
+                    <el-button link type="primary" :loading="taskBusy" :disabled="materialBusy(card)" @click="syncYuque(card)">重试自动读取</el-button>
                   </div>
                   <div class="dc-label">需求与关联文档（已读取 {{ okCount(card.sources) }} / {{ card.sources.length }}）</div>
                   <div v-for="(s, si) in card.sources" :key="'s'+si" :class="['src-row', s.status]">
@@ -1118,7 +1123,7 @@
                     <span v-if="s.parents?.length > 1" class="muted" :title="s.parents.join('、')">{{ s.parents.length }} 个任务共用</span>
                     <span v-if="s.scan && s.chars" class="muted">自动读取 · {{ s.scan.blocks }} 段{{ s.scan.images ? ' · 含 '+s.scan.images+' 张图片（仅提取文字）' : '' }}</span>
                     <el-button v-if="s.source_type==='yuque' && s.status==='failed' && activeJob?.status==='tasks'" link
-                               :disabled="busy" @click="openYuque(s,card)">手动补充</el-button>
+                               :disabled="materialBusy(card)" @click="openYuque(s,card)">手动补充</el-button>
                     <div v-if="s.scan_error || s.message" class="src-msg">{{ s.scan_error || s.message }}</div>
                   </div>
                 </div>
@@ -1258,24 +1263,33 @@
               </section>
               <div v-if="card.type==='zentao_story' && (card.tasks.length || activeJob?.status!=='tasks')" class="card task-materials">
                 <div v-if="card.tasks.length" class="dc-section">
-                  <div class="dc-label">关联研发任务（{{ card.tasks.length }}）· 勾选需要继续读取的任务</div>
-                  <el-checkbox-group v-model="card._taskChecked" :disabled="card._phase !== 'confirm'">
-                    <div v-for="t in card.tasks" :key="t.id" class="task-row">
-                      <el-checkbox :label="t.id" :value="t.id">#{{ t.id }} {{ t.name }}</el-checkbox>
-                      <span class="muted">{{ [t.type, t.status, typeof t.assignedTo === 'string' ? t.assignedTo : (t.assignedTo?.realname || t.assignedTo?.account)].filter(Boolean).join(' · ') }}</span>
-                      <a :href="t.url" target="_blank" rel="noopener">↗</a>
+                  <details class="task-options" :open="card._phase==='confirm' || (card._phase==='done' && !card.task_read)">
+                    <summary class="dc-label">
+                      关联研发任务（{{ card.tasks.length }}）· {{ card._phase==='confirm' ? '勾选需要继续读取的任务' : '已选 '+card._taskChecked.length+' 项' }}
+                    </summary>
+                    <el-checkbox-group v-model="card._taskChecked" :disabled="card._phase !== 'confirm'">
+                      <div v-for="t in card.tasks" :key="t.id" class="task-row">
+                        <el-checkbox :label="t.id" :value="t.id">#{{ t.id }} {{ t.name }}</el-checkbox>
+                        <span class="muted">{{ [t.type, t.status, typeof t.assignedTo === 'string' ? t.assignedTo : (t.assignedTo?.realname || t.assignedTo?.account)].filter(Boolean).join(' · ') }}</span>
+                        <a :href="t.url" target="_blank" rel="noopener">↗</a>
+                      </div>
+                    </el-checkbox-group>
+                  </details>
+                  <template v-if="card._phase==='confirm' && activeJob?.status==='tasks'">
+                    <div v-if="taskRead.error" class="zt-warn" role="alert">{{taskRead.error}}</div>
+                    <div class="zt-actions">
+                      <el-button size="small" :disabled="busy || missingYuque(card)" @click="skipZentaoTasks(card)">跳过，仅用需求分析</el-button>
+                      <el-button size="small" type="primary" :disabled="!card._taskChecked.length || busy || missingYuque(card)"
+                                 @click="taskRead.confirmZentaoTasks(card)">确认读取关联任务（{{ card._taskChecked.length }}）</el-button>
                     </div>
-                  </el-checkbox-group>
-                  <div v-if="card._phase === 'confirm' || card._phase === 'reading'" class="zt-actions">
-                    <el-button size="small" :disabled="busy || missingYuque(card)" @click="skipZentaoTasks(card)">跳过，仅用需求分析</el-button>
-                    <el-button size="small" type="primary" :loading="card._phase === 'reading'"
-                               :disabled="!card._taskChecked.length || busy || missingYuque(card)" @click="confirmZentaoTasks(card)">
-                      确认读取关联任务（{{ card._taskChecked.length }}）
-                    </el-button>
-                  </div>
-                  <template v-if="card.taskSources.length">
+                  </template>
+                  <task-read v-else-if="card.task_read || card._phase==='reading'" :key="card.job_id"
+                             :read="card.task_read" :editable="card===taskRead.target" :disabled="busy"
+                             :changing="taskRead.changing" :error="taskRead.error"
+                             @retry="taskRead.retry(card,$event)" @cancel="taskRead.cancel(card)" @refresh="taskRead.refresh()"></task-read>
+                  <template v-if="taskRead.visibleSources(card).length">
                     <div class="dc-label" style="margin-top:8px">任务描述与设计文档（已读取 {{ okCount(card.taskSources) }} / {{ card.taskSources.length }}）</div>
-                    <div v-for="(s, si) in card.taskSources" :key="'t'+si" :class="['src-row', s.status]">
+                    <div v-for="(s, si) in taskRead.visibleSources(card)" :key="'t'+si" :class="['src-row', s.status]">
                       <span class="src-icon">{{ srcIcon(s.source_type) }}</span>
                       <span class="src-type">{{ s.type_label }}</span>
                       <a v-if="s.url" class="src-title" :href="s.url" target="_blank" rel="noopener" :title="s.url">{{ s.title }}</a>
@@ -1283,7 +1297,7 @@
                       <span v-if="s.parents?.length > 1" class="muted" :title="s.parents.join('、')">{{ s.parents.length }} 个任务共用</span>
                     <span v-if="s.scan && s.chars" class="muted">自动读取 · {{ s.scan.blocks }} 段{{ s.scan.images ? ' · 含 '+s.scan.images+' 张图片（仅提取文字）' : '' }}</span>
                     <el-button v-if="s.source_type==='yuque' && s.status==='failed' && activeJob?.status==='tasks'" link
-                               :disabled="busy" @click="openYuque(s,card)">手动补充</el-button>
+                               :disabled="materialBusy(card)" @click="openYuque(s,card)">手动补充</el-button>
                     <div v-if="s.scan_error || s.message" class="src-msg">{{ s.scan_error || s.message }}</div>
                     </div>
                   </template>
@@ -1308,7 +1322,7 @@
                   </p>
                   <div v-for="f in src.files" :key="f.key" class="review-row">
                     <label class="review-name">
-                      <input v-if="src.source_type!=='yuque' && openFile(f)" type="checkbox" v-model="f.checked" :disabled="busy || !!f.blocked">
+                      <input v-if="src.source_type!=='yuque' && openFile(f)" type="checkbox" v-model="f.checked" :disabled="materialBusy(card) || !!f.blocked">
                       <span>{{ f.name }}</span>
                     </label>
                     <span class="review-size" :class="{large:!f.bytes || f.bytes >= 10000000}">{{ f.size || '大小未知' }}</span>
@@ -1316,7 +1330,7 @@
                     <template v-else-if="src.source_type==='yuque' && activeJob?.status==='tasks' && !f.blocked">
                       <input hidden type="file" :accept="'.'+f.name.split('.').pop()" @change="uploadYuqueFile(card,f,$event)">
                       <el-button size="small" type="primary" plain :aria-label="'上传附件 · '+f.name"
-                                 :loading="uploadingKey===f.key" :disabled="busy"
+                                 :loading="uploadingKey===f.key" :disabled="materialBusy(card)"
                                  @click="$event.currentTarget.previousElementSibling.click()">{{ uploadingKey===f.key ? '正在解析' : '上传附件' }}</el-button>
                     </template>
                     <span v-if="openFile(f) && (f.blocked || (src.source_type==='yuque' ? f.uploadError : f.message))" class="review-error" role="alert">
@@ -1326,15 +1340,16 @@
                 </div>
                 <div v-if="activeJob?.status==='tasks' && hasPending(card)" class="zt-actions">
                   <span v-if="zentaoFiles(card).length" class="review-total">禅道附件已选 {{ pickedFiles(card).length }} 份{{ selectedSize(card) }}</span>
-                  <el-button :disabled="busy || !!pickedFiles(card).length" @click="reviewFiles(card,'skip')">{{ fileGroups(card).some(s=>s.files.some(f=>f.status==='ok')) ? '跳过剩余' : '全部跳过' }}</el-button>
-                  <el-button v-if="zentaoFiles(card).length" type="primary" :loading="processingFiles" :disabled="busy || !pickedFiles(card).length" @click="reviewFiles(card)">下载并解析所选禅道附件</el-button>
+                  <el-button :disabled="materialBusy(card) || !!pickedFiles(card).length" @click="reviewFiles(card,'skip')">{{ fileGroups(card).some(s=>s.files.some(f=>f.status==='ok')) ? '跳过剩余' : '全部跳过' }}</el-button>
+                  <el-button v-if="zentaoFiles(card).length" type="primary" :loading="processingFiles" :disabled="materialBusy(card) || !pickedFiles(card).length" @click="reviewFiles(card)">下载并解析所选禅道附件</el-button>
                 </div>
               </section>
 
               <section v-if="card.type==='zentao_story' && canSupplement" class="card material-review">
                 <h3>确认本次分析资料 · Story #{{ card.story.id }}</h3>
                 <p class="muted">请核对本次分析使用的需求、关联任务和文档。</p>
-                <div v-for="source in [...(card.sources||[]),...(card.taskSources||[])]" :key="source.url||source.title" style="margin:6px 0">{{source.title||source.url}} <el-tag size="small" :type="source.status==='ok' && !source.scan_error && !source.snapshot_missing?'success':'warning'">{{source.snapshot_missing ? '缺少快照' : source.scan_error || source.status!=='ok' ? '未读完整' : source.files?.length && !source.chars ? '已获取附件清单' : '已读取'}}</el-tag></div>
+                <p v-if="taskRead.unread(card)" class="zt-warn">有 {{taskRead.unread(card)}} 项关联任务未读取，不会用于分析。可在上方「AI 处理过程」重试。</p>
+                <div v-for="source in [...(card.sources||[]),...taskRead.visibleSources(card)]" :key="source.url||source.title" style="margin:6px 0">{{source.title||source.url}} <el-tag size="small" :type="source.status==='ok' && !source.scan_error && !source.snapshot_missing?'success':'warning'">{{source.snapshot_missing ? '缺少快照' : source.scan_error || source.status!=='ok' ? '未读完整' : source.files?.length && !source.chars ? '已获取附件清单' : '已读取'}}</el-tag></div>
                 <div class="material-optional">补充资料 <span>选填</span></div>
                 <div class="ai-source-options" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">
                   <div><el-button :disabled="busy" @click="triggerChatUpload('prd')">补充需求资料</el-button><p class="muted">上传 PRD、原型或需求说明</p></div>
@@ -1429,7 +1444,7 @@
         <aside class="overview">
           <h2>本次分析</h2>
           <strong>{{ activeJob?.title }}</strong>
-          <p>{{ activeJob?.worker_name ? activeJob.worker_name+' · ' : '' }}{{ statusLabels[activeJob?.status] }}</p>
+          <p>{{ activeJob?.worker_name ? activeJob.worker_name+' · ' : '' }}{{ taskRead.reading ? '关联任务读取中' : statusLabels[activeJob?.status] }}</p>
           <div v-if="latestCoverage">
             <h2>{{ matrixFinalized ? '本轮测试点覆盖率' : '测试点正式覆盖率' }}</h2>
             <strong>{{matrixStats.formal}} / {{ matrixFinalized ? matrixStats.included : matrixStats.total }}（{{matrixStats.percent}}%）</strong>
@@ -2101,6 +2116,7 @@
 <script src="/static/feature-specs.js"></script>
 <script src="/static/business-rules.js"></script>
 <script src="/static/job-process.js"></script>
+<script src="/static/zentao-task-read.js"></script>
 <script src="/static/ai-activity.js"></script>
 <script src="/static/matrix.js"></script>
 <script src="/static/client-excel.js"></script>

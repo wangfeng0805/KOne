@@ -30,7 +30,7 @@ window.JobProcess = (() => {
     else entries[index]=event
   }
   const Timeline={
-    props:{message:{type:Object,required:true},embedded:Boolean},
+    props:{message:{type:Object,required:true},embedded:Boolean,heading:String},
     setup(props){
       const m=computed(()=>props.message)
       const live=computed(()=>!!m.value.loading)
@@ -62,7 +62,7 @@ window.JobProcess = (() => {
           || items.value.find(e=>e.kind==='model')?.label || last.value?.label || '任务进度'
       })
       const phase=computed(()=>{
-        if(live.value)return last.value?(expanded.value?'进行中':last.value.label):'正在连接'
+        if(live.value)return last.value?(expanded.value||props.heading?'进行中':last.value.label):'正在连接'
         return {ok:'✓ 本次处理完成',error:'处理失败',warning:'请核对',interrupted:'连接中断',stopped:'已中断',queued:'已排队'}[state.value]
       })
       const totalTime=computed(()=>{
@@ -100,7 +100,7 @@ window.JobProcess = (() => {
     `<section class="jp-timeline" :class="'jp-'+state">
       <button type="button" class="jp-toggle" :aria-expanded="expanded" @click="expanded=!expanded">
         <i aria-hidden="true" class="jp-chevron"></i>
-        <span class="jp-title"><i class="jp-indicator" aria-hidden="true"></i>{{embedded?'处理明细':businessTitle}}</span>
+        <span class="jp-title"><i class="jp-indicator" aria-hidden="true"></i>{{heading||(embedded?'处理明细':businessTitle)}}</span>
         <span class="jp-phase" role="status">{{phase}}</span>
         <span class="jp-metrics">
           <span v-if="items.length">{{omitted?'仅显示最近记录':items.length+' 条记录'}}</span>
@@ -180,10 +180,12 @@ window.JobProcess = (() => {
     const todo=generated.length-accepted-discarded
     const joined=(...parts)=>parts.filter(Boolean).join(' · ')
     const read=entries=>entries?.filter(s=>s.status==='ok'&&!s.snapshot_missing&&!s.scan_error).length||0
+    const readingTasks=status==='tasks' && story?._phase==='reading'
     const summary=[
       story?.story?joined('需求 #'+story.story.id,'关联任务 '+(story.tasks?.length||0)+' 项',
         story.sources?.length&&'已读取 '+read(story.sources)+'/'+story.sources.length+' 份资料'):story?.filename,
-      story&&joined(story.taskSources?.length&&'已读取 '+read(story.taskSources)+'/'+story.taskSources.length+' 份任务资料',
+      story&&joined(readingTasks && story.task_read && '已完成 '+story.task_read.completed+'/'+story.task_read.total+' 项任务',
+        story.taskSources?.length&&'已读取 '+read(story.taskSources)+'/'+story.taskSources.length+' 份任务资料',
         done>=2?'资料已确认':story._phase==='confirm'&&story.tasks?.length&&'已勾选 '+(story._taskChecked?.length||0)+' 项任务'),
       skipped?'已确认本次不测试':decision&&joined(decision.hierarchy?.product,decision.questions?.length&&'澄清问题 '+decision.questions.length+' 项',
         decision._submitted&&'已确认范围'),
@@ -197,7 +199,7 @@ window.JobProcess = (() => {
     const notice={queued:'排队中',failed:'失败，请重试',interrupted:'已中断',partial:finished?'部分草稿待审核':'部分完成，请检查剩余项',
       reviewing:'自检中',drafts:'草稿待审核',completed:'已完成',reading:'读取中',analysis:'分析中',generating:'生成中'}
     const activity={paused:'已暂停',pausing:'正在暂停',failed:'分析失败',running:'分析中'}
-    const note=skipped?'已确认不测试':live?'进行中':notice[status]||
+    const note=skipped?'已确认不测试':live?'进行中':readingTasks?'关联任务读取中':notice[status]||
       (latest?.processState==='error'?'处理失败':current===4?(activity[analysis]||'待核对资料'):'待确认')
     const steps=stages.map(([name,hint],i)=>{
       const n=i+1

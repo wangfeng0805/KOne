@@ -352,11 +352,13 @@ const workbenchApp = createApp({
         return employee.value.state[key];
       }, set: value => { employee.value.state[key] = value; }});
     }
+    const memberReading = member => member?.state?.messages?.some(m =>
+      m.cards?.some(card => card.type==='zentao_story' && card._phase==='reading'));
     const memberBusy = member => {
       const s = member?.state;
       return Boolean(s && (s.uploadingChat || s.ztLoading || s.chatting || s.taskBusy || s.processingFiles || s.accepting));
     };
-    const isJobBusy = id => employees.some(e => e.state.jobId === id && memberBusy(e));
+    const isJobBusy = id => employees.some(e => e.state.jobId === id && (memberBusy(e) || memberReading(e)));
     const employeeLocked = computed(() => false);
     function switchEmployee(id) {
       clearTimeout(pollingTimer);
@@ -383,9 +385,9 @@ const workbenchApp = createApp({
       } catch { /* cancelled */ }
     }
     async function deleteEmployee(member) {
-      if (employees.length <= 1 || memberBusy(member)) return;
+      if (employees.length <= 1 || memberReading(member) || memberBusy(member)) return;
       if (!await confirmWrite(`删除「${member.name}」？该助手的当前对话、未发送输入和附件选择将被移除。已保存的分析任务仍可从任务历史打开。`, '删除助手')) return;
-      if (employees.length <= 1 || memberBusy(member) || !employees.includes(member)) return;
+      if (employees.length <= 1 || memberReading(member) || memberBusy(member) || !employees.includes(member)) return;
       const index = employees.indexOf(member);
       if (employeeId.value === member.id) {
         const next = employees[index + 1] || employees[index - 1];
@@ -478,14 +480,14 @@ const workbenchApp = createApp({
       return enabled.includes('kasiqa') ? 'kasiqa' : '';
     }
     // 助手卡片隔离会话。实际运行名额由服务端调度，不能把待确认的会话当成空白卡片。
+    function idleAssistant(member){
+      const s=member.state;
+      return !memberBusy(member) && !s.awaitingResult &&
+        !s.jobId && !s.assignment && !s.messages?.length && !s.chatInput && !s.pendingFiles?.length &&
+        !s.ztUrl && !s.taskProject && !s.designSources?.length;
+    }
     function reserveHomeChat(){
-      const available = member => {
-        const s=member.state;
-        return !memberBusy(member) && !s.awaitingResult &&
-          !s.jobId && !s.assignment && !s.messages?.length && !s.chatInput && !s.pendingFiles?.length &&
-          !s.ztUrl && !s.taskProject && !s.designSources?.length;
-      };
-      const member = available(employee.value) ? employee.value : employees.find(available) || createEmployee();
+      const member = idleAssistant(employee.value) ? employee.value : employees.find(idleAssistant) || createEmployee();
       const s = employee.value?.state || {};
       const loadingCurrent = s.uploadingChat || s.ztLoading || s.taskBusy || s.accepting || s.processingFiles;
       if (member!==employee.value && !loadingCurrent) switchEmployee(member.id);
@@ -720,9 +722,9 @@ const workbenchApp = createApp({
       }
       if(result.story){
         // 兼容升级期间仍同步返回资料的服务端。
-        reserveHomeChat();
+        const owner=reserveHomeChat();
         enterQA('analysis');
-        displayStory(result,source,[]);
+        displayStory(result,source,[],owner);
       } else {
         try { await openReportTask(result.job_id); }
         catch { if(user.value===account)ElMessage.warning('任务已提交，请从首页重新打开。'); }
@@ -1349,7 +1351,7 @@ const workbenchApp = createApp({
     async function api(path, opts = {}) {
       const request=++issued;
       const headers = { ...(opts.headers || {}), ...authHeader.value };
-      if (path.startsWith('/api/zentao/') || path === '/api/documents/read' || path.endsWith('/read-yuque'))
+      if ((path.startsWith('/api/zentao/') && !path.startsWith('/api/zentao/tasks/')) || path === '/api/documents/read' || path.endsWith('/read-yuque'))
         Object.assign(headers, await readerHeader());
       if (opts.json !== undefined) { headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(opts.json); }
       const res = await (window.workspaceFetch || window.fetch)(path, { ...opts, headers });
@@ -1656,12 +1658,11 @@ const workbenchApp = createApp({
           switchEmployee(existing.id);
           return;
         }
-        if (!memberBusy(existing)) return resumeJob(id);
+        if (!memberBusy(existing) && !memberReading(existing)) return resumeJob(id);
         return;
       }
-      if (busy.value) {
-        const idle = employees.find(m => !memberBusy(m) && !m.state.awaitingResult &&
-          !m.state.jobId && !m.state.messages?.length && !m.state.chatInput && !m.state.pendingFiles?.length);
+      if (busy.value || memberReading(employee.value)) {
+        const idle = employees.find(idleAssistant);
         switchEmployee((idle || createEmployee()).id);
       }
       return resumeJob(id);
@@ -1721,7 +1722,7 @@ const workbenchApp = createApp({
         if (job.status === 'tasks') {
           const card = messages.value.flatMap(m=>m.cards).find(c=>c.type==='zentao_story');
           if (card?.home_note && !chatInput.value) chatInput.value=card.home_note;
-          if (card && [...card.sources,...card.taskSources].some(s=>s.source_type==='yuque' &&
+          if (card && card._phase!=='reading' && [...card.sources,...card.taskSources].some(s=>s.source_type==='yuque' &&
               (canFill(s) || (!s.scan && !s.method)))) {
             await readerHeader();
             if (reader.id || integrations.value?.yuque) await syncYuque(card);
@@ -3218,12 +3219,14 @@ const workbenchApp = createApp({
     const msgBox = ref(null); const session = employeeRef('session', '');
     const chatSession = computed(() => session.value + '-' + modelMode.value);
     const currentStory = computed(() => messages.value.flatMap(m => m.cards || []).find(c => c.type === 'zentao_story'));
+    const materialBusy = card => busy.value || card._phase === 'reading';
     const canSupplement = computed(() => activeJob.value?.status === 'tasks' && !!currentStory.value &&
       (currentStory.value._phase === 'done' || !currentStory.value.tasks?.length));
     const storyRequired = '请先在上方读取禅道研发需求，或在对话框输入「分析禅道需求：#4482，编写测试用例」。';
 
     // ---------- 禅道需求 → 关联文档 → 关联任务（确认后读取）→ 生成用例 ----------
     const ztUrl = employeeRef('ztUrl', ''); const ztLoading = employeeRef('ztLoading', false); const ztInput = ref(null);
+    const ztReading = employeeRef('ztReading', '');
     const integrations = ref(null);
     async function loadIntegrations() {
       try { integrations.value = await api('/api/integrations/status'); } catch (e) { integrations.value = null; }
@@ -3248,9 +3251,9 @@ const workbenchApp = createApp({
       const file = input.files?.[0];
       input.value = '';
       const id = card.job_id;
-      if (!file || busy.value || !id || id!==jobId.value || !openFile(row) || row.blocked) return;
+      if (!file || materialBusy(card) || !id || id!==jobId.value || !openFile(row) || row.blocked) return;
       if (!await confirmWrite('上传「'+file.name+'」并解析到当前任务的「'+row.name+'」？')) return;
-      if (busy.value || id!==jobId.value || !openFile(row)) return;
+      if (materialBusy(card) || id!==jobId.value || !openFile(row)) return;
       const selected = new Set(pickedFiles(card).map(f=>f.key));
       const body = new FormData();
       body.append('file', file);
@@ -3288,7 +3291,7 @@ const workbenchApp = createApp({
     }
     async function reviewFiles(card, mode='download') {
       const id = card.job_id || jobId.value;
-      if (busy.value || !id || id!==jobId.value || !hasPending(card)) return false;
+      if (materialBusy(card) || !id || id!==jobId.value || !hasPending(card)) return false;
       const analyze = mode === 'analyze';
       const skip = analyze || mode === 'skip';
       const selected = pickedFiles(card).map(f=>f.key);
@@ -3304,7 +3307,7 @@ const workbenchApp = createApp({
         if (!await confirmWrite(message, '跳过未处理的附件？', '跳过并分析')) return false;
         if (currentStory.value !== card || !canSupplement.value || materialBlocker(card)) return false;
       } else if (!await confirmWrite(skip ? '跳过剩余附件？' : `下载、解析并关联 ${selected.length} 个附件？`)) return false;
-      if (busy.value || id !== jobId.value) return false;
+      if (materialBusy(card) || id !== jobId.value) return false;
       const owner = employee.value;
       owner.state.taskBusy = true;
       owner.state.processingFiles = !skip;
@@ -3337,7 +3340,8 @@ const workbenchApp = createApp({
     }
     async function syncYuque(card) {
       const id = card.job_id || jobId.value;
-      if (!id || jobId.value !== id || !await confirmWrite('重新读取语雀并更新当前任务的资料？')) return;
+      if (!id || jobId.value !== id || card._phase==='reading' || !await confirmWrite('重新读取语雀并更新当前任务的资料？')) return;
+      if (jobId.value !== id || card._phase==='reading') return;
       const owner = employee.value;
       owner.state.taskBusy = true;
       try {
@@ -3367,17 +3371,16 @@ const workbenchApp = createApp({
         ElMessage.success('已关联到当前需求');
       } finally { yuque.saving = false; }
     }
-    function displayStory(r, {url,note}, design,
+    function displayStory(r, {url,note}, design, owner,
                           request={role:'user', text:note || '🔗 禅道需求：' + url, files:[], cards:[]},
                           bot=reactive({role:'bot', text:'', cards:[], steps:[]})){
-      // Only replace the current task once the new Story has actually been read.
-      resetChat();
-      designSources.value = design;
-      chatInput.value = note;
-      jobId.value = r.job_id;
-      messages.value.push(request, bot);
+      // A slow Story response belongs to the initiating assistant, even if another
+      // conversation is on screen. Keep that conversation's drafts and poller intact.
+      resetChat(false,false,owner);
+      Object.assign(owner.state,{designSources:design,chatInput:note,jobId:r.job_id,messages:[request,bot]});
+      owner.progress=statusLabels.tasks;
       // A failed sidebar refresh must not turn a successful read into a duplicate task on retry.
-      if (!activeJob.value) jobs.value.unshift({id:r.job_id, title:'#' + r.story.id + ' ' + r.story.title, status:'tasks'});
+      if (!jobs.value.some(job=>job.id===r.job_id)) jobs.value.unshift({id:r.job_id, title:'#' + r.story.id + ' ' + r.story.title, status:'tasks'});
       loadJobs().catch(() => ElMessage.warning('需求已读取，对话列表暂时无法刷新。'));
       const card = reactive({
         type: 'zentao_story', ...r, taskSources: [],
@@ -3389,7 +3392,7 @@ const workbenchApp = createApp({
         + (r.tasks.length ? `\n发现 **${r.tasks.length}** 个关联研发任务，请确认是否继续读取任务描述与设计文档。` : '\n未发现关联研发任务。');
       bot.cards.push(card);
       bot.loading = false;
-      scrollDown();
+      if(owner===employee.value)scrollDown();
     }
     async function readZentaoStory(source = parseTestSource(ztUrl.value), confirmed = false) {
       if (busy.value || !canQA.value) return;
@@ -3406,6 +3409,9 @@ const workbenchApp = createApp({
       if (!confirmed && !await confirmWrite('读取禅道研发需求 ' + url + ' 并创建分析任务？' + change)) return;
       if (busy.value || employee.value !== owner) return;
       const design = designLocked.value || assignment.value ? [] : [...designSources.value];
+      // Show the confirmed target while the old conversation is still visible.
+      const storyId = url.match(/(?:^#?|-(?:story)?view-|[?&]storyID=)([1-9]\d*)/i)?.[1];
+      owner.state.ztReading = storyId ? '#' + storyId : '…';
       owner.state.ztLoading = true;
       const request = {role:'user', text:note || '🔗 禅道需求：' + url, files:[], cards:[]};
       messages.value.push(request);
@@ -3413,34 +3419,20 @@ const workbenchApp = createApp({
       messages.value.push(bot); scrollDown();
       try {
         const r = await api('/api/zentao/story', { method: 'POST', json: { url, design_sources: design } });
-        if (employee.value !== owner) return;
-        displayStory(r,source,design,request,bot);
+        if (!employees.includes(owner) || !owner.state.messages?.includes(bot)) return;
+        displayStory(r,source,design,owner,request,bot);
       } catch (e) {
         bot.processState='error';
         bot.text = '读取失败：' + e.message;
-      } finally { bot.loading = false; owner.state.ztLoading = false; if (employee.value === owner) scrollDown(); }
+      } finally { bot.loading = false; owner.state.ztLoading = false; owner.state.ztReading = ''; if (employee.value === owner) scrollDown(); }
     }
 
-    async function confirmZentaoTasks(card) {
-      if (busy.value || missingYuque(card) || !card._taskChecked.length || card._phase !== 'confirm') return;
-      if (!await confirmWrite(`读取并关联 ${card._taskChecked.length} 个研发任务，然后确认分析资料？`)) return;
-      const owner = employee.value;
-      owner.state.taskBusy = true;
-      card._phase = 'reading';
-      try {
-        const r = await api('/api/zentao/tasks', { method: 'POST', json: {
-          job_id: card.job_id || jobId.value, base_url: card.base_url, story_id: card.story.id, task_ids: card._taskChecked } });
-        card.taskSources = r.sources;
-        card.attachment_ids = [...card.attachment_ids, ...r.attachment_ids];
-        card.meta = { ...card.meta, ...r.meta };
-        card._phase = 'done';
-        if (employee.value === owner) scrollDown();
-      } catch (e) { card._phase = 'confirm'; }
-      finally { owner.state.taskBusy = false; }
-    }
+    const taskRead = reactive(window.ZentaoTaskRead.use({
+      api,currentStory,activeJob,jobId,token,busy,missingYuque,pickedFiles,zentaoFiles,confirmWrite,msgBox,
+    }));
     async function skipZentaoTasks(card) {
-      if (busy.value || missingYuque(card) || card._phase !== 'confirm') return;
-      if (!await confirmWrite('跳过关联任务，继续确认分析资料？')) return;
+      if (!taskRead.canChoose(card)) return;
+      if (!await confirmWrite('跳过关联任务，继续确认分析资料？') || !taskRead.canChoose(card)) return;
       card._taskChecked = [];
       card._phase = 'done';
       scrollDown();
@@ -3475,25 +3467,17 @@ const workbenchApp = createApp({
         owner.state.chatInput = '';
       }
     }
-    function resetChat(keepInput = false, keepDesign = keepInput) {
-      if (!keepDesign || designLocked.value) designSources.value = [];
-      messages.value = [];
-      clearTimeout(pollingTimer);
-      if (keepInput !== true) {
-        pendingFiles.value = [];
-        chatInput.value = '';
-        ztUrl.value = '';
+    function resetChat(keepInput = false, keepDesign = keepInput, owner = employee.value) {
+      const state=owner.state;
+      if (!keepDesign || (owner===employee.value && designLocked.value)) state.designSources=[];
+      if (keepInput!==true) Object.assign(state,{pendingFiles:[],chatInput:'',ztUrl:''});
+      Object.assign(state,{messages:[],jobId:null,runningProcess:null,awaitingResult:false,personalRead:false,
+        assignment:null,canRetry:false,session:newSession(),skillIds:[]});
+      owner.progress='待命';
+      if(owner===employee.value){
+        clearTimeout(pollingTimer);
+        treeOpen.value=false;
       }
-      jobId.value = null;
-      runningProcess.value = null;
-      employee.value.state.awaitingResult = false;
-      employee.value.state.personalRead = false;
-      employee.value.progress = '待命';
-      assignment.value = null;
-      canRetry.value = false;
-      session.value = newSession();
-      employee.value.state.skillIds=[];
-      treeOpen.value = false;
     }
     const scrollDown = () => nextTick(() => {
       const box = msgBox.value;
@@ -3591,6 +3575,7 @@ const workbenchApp = createApp({
         c.sources ??= [];
         c.taskSources ??= [];
         c._taskChecked ??= (c.tasks || []).map(t => t.id);
+        if (c.task_read) c._phase = c.task_read.status === 'running' ? 'reading' : 'done';
         c._phase ??= 'confirm';
       }
       return c;
@@ -4193,7 +4178,7 @@ const workbenchApp = createApp({
       personal,contextBinding,homeContext,contextFolder,verifyReferences,applyReferences,insertReference,newContext,resumeContext,leaveContext,contextTool,updateContext,removeContext,
       inboxOpened,openInbox,executionTarget,executionVisit,governanceVisit,supportTicket,
       pw, simple, planScope, caseScope, knowledgeDirectory, showCases, viewDirectory, onArchiveScopeChange, widenKnowledge, desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
-      employees, employeeId, employee, employeeLocked, memberBusy, isJobBusy, liveTasks, openAssistant, switchEmployee, addEmployee, renameEmployee, deleteEmployee,
+      employees, employeeId, employee, employeeLocked, memberBusy, memberReading, isJobBusy, liveTasks, openAssistant, switchEmployee, addEmployee, renameEmployee, deleteEmployee,
       mainNav,canPool,clientExcel,personalItems,platformTab,rolePage,activityRef,templatesRef,homeActionsRef,enterpriseRef,prdListRef,
       matrixLoading,exampleOpen,matrixExample:window.matrixExample,matrixMode,goHome,goJob,chooseKind,area, navigate, hub, control, inHub, enterQA, canQA, workspace, switchWorkspace, currentStory, canSupplement, showFilters, treeOpen, jobs, jobId, loadJobs, selectJob, resumeJob, statusLabels, activeJob, rateJob, ratingPending, ratingComment, commentChanged, saveComment,
       ratingPhotos, ratingPicker, addPhotos, removePhoto, pastePhoto, hasReview,
@@ -4218,7 +4203,7 @@ const workbenchApp = createApp({
       importOpen, importFile, confirmWrite, openImport, closeImport, finishImport, homeDesk,
       messages, runningProcess, chatInput, chatSource, chatting, pendingFiles, uploadingChat, chatFileInput,
       storyField, continueStory, editStory,
-      ztUrl, ztLoading, ztInput, integrations, reader, yuque, openYuque, syncYuque, saveYuque, canFill, missingYuque, readZentaoStory, confirmZentaoTasks, skipZentaoTasks,
+      ztUrl, ztLoading, ztReading, ztInput, integrations, reader, yuque, openYuque, syncYuque, saveYuque, canFill, missingYuque, readZentaoStory, taskRead, materialBusy, skipZentaoTasks,
       readSupplementLink, confirmMaterials, materialBlocker, showReviewFiles, srcIcon, okCount, taskBusy, fileGroups, openFile,
       pendingDownloads, hasPending, pickedFiles, selectedSize, reviewFiles, processingFiles,
       zentaoFiles, uploadingKey, uploadYuqueFile, yuqueLink,
@@ -4261,6 +4246,7 @@ workbenchApp.config.globalProperties.$enter = (event, action) => {
 workbenchApp.config.errorHandler = error => { window.reportVueError?.(error); console.error(error); };
 workbenchApp.directive('ghost',window.AssistMemory.ghost);
 workbenchApp.component('visual-reading',window.VisualReview);
+workbenchApp.component('task-read',window.ZentaoTaskRead.Panel);
 workbenchApp.component('ai-activity',window.AiActivity.Drawer);
 workbenchApp.component('ai-related',window.AiActivity.Related);
 workbenchApp.component('ai-sources',window.AiActivity.Sources);
