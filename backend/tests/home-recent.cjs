@@ -30,6 +30,25 @@ async function main({page,origin,token,errors}) {
   const search=rail.getByLabel('搜索任务标题或版本');
   const button=name=>rail.getByRole('button',{name,exact:true});
   const rows=rail.locator('.hcx-task b');
+  const expectHeader=async (limit='最长支持一年',heading='最近')=>{
+    assert.equal(await rail.locator('footer').count(),0,'期限应移到最近标题右侧');
+    const header=rail.locator('.hcx-recent-head');
+    const hint=header.getByText(limit,{exact:true});
+    await hint.waitFor();
+    assert.equal(await button('刷新任务列表').count(),1);
+    const bounds=await Promise.all([
+      header.getByRole('heading',{name:heading,exact:true}),hint,
+      header.getByRole('button',{name:'刷新任务列表',exact:true}),
+    ].map(el=>el.boundingBox()));
+    assert.ok(bounds.every(Boolean),'最近、期限和刷新按钮都应可见');
+    const area=await scroll.boundingBox();
+    assert.ok(bounds.every(b=>b.y>=area.y-1 && b.y+b.height<=area.y+area.height+1),'滚动后仍应看到标题、期限和刷新按钮');
+    const [title,period,refresh]=bounds;
+    assert.ok(title.x+title.width<=period.x && period.x+period.width<=refresh.x,'期限在标题右侧、刷新按钮左侧');
+    const centers=bounds.map(b=>b.y+b.height/2);
+    assert.ok(Math.max(...centers)-Math.min(...centers)<4,'最近、期限和刷新按钮应在同一行');
+    assert.ok(await header.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  };
   const expectRows=async expected=>{
     await page.waitForFunction(n=>document.querySelectorAll('.hcx-rail .hcx-task').length===n,expected.length);
     assert.deepEqual(await rows.allTextContents(),expected);
@@ -75,6 +94,7 @@ async function main({page,origin,token,errors}) {
     assert.ok((await rail.locator('.hcx-row.pinned small').innerText()).includes(pinnedYear),'跨年的任务应显示年份');
   }
   assert.deepEqual(await rail.locator('h3').allTextContents(),['我的项目','最近']);
+  await expectHeader();
   await capture('desktop');
 
   // Repeated bottom events must not issue overlapping requests or lose loaded rows on failure.
@@ -95,10 +115,17 @@ async function main({page,origin,token,errors}) {
   await bottom();
   await settle();
   assert.deepEqual(calls.filter(c=>c.after).map(c=>c.after),['task:29','task:29','task:59']);
+  await expectHeader();
+  await capture('scrolled');
+  await button('刷新任务列表').click();
+  await expectRows(ordered.slice(0,30));
+  assert.ok(!calls.at(-1).after);
+  assert.equal(await scroll.evaluate(el=>el.scrollTop),0);
 
   // Switch filters while the final version match is in flight. Its late result must be discarded.
   await search.fill('v2.1');
   await expectRows(titles.slice(33,63));
+  await expectHeader('最长支持一年','搜索结果 · 31');
   assert.ok(!calls.at(-1).after);
   assert.equal(await scroll.evaluate(el=>el.scrollTop),0);
   const late=await pauseLoad();
@@ -128,6 +155,7 @@ async function main({page,origin,token,errors}) {
   assert.equal(calls.at(-1).after,'task:30');
   await button('全部任务').click();
   await expectRows(ordered.slice(0,30));
+  await expectHeader();
   await capture('mobile');
 
   // Another tab pins the last loaded item. The next batch now overlaps the first.
@@ -164,8 +192,9 @@ async function main({page,origin,token,errors}) {
   assert.ok(policy.ok());
   const before=calls.length;
   await bottom();
-  await rail.locator('footer').getByText(/90\s*天/).waitFor();
+  await expectHeader('最近 90 天');
   await expectRows(titles.slice(0,18).filter(t=>t!==removed.title));
+  await capture('mobile-short');
   assert.deepEqual(calls.slice(before).map(c=>c.after),['task:30',undefined]);
   assert.equal(await scroll.evaluate(el=>el.scrollTop),0);
   assert.ok(calls.every(c=>c.scope==='recent' && c.page_size==='30'));

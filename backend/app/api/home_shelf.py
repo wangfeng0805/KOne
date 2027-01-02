@@ -52,7 +52,7 @@ def records(db, allowed, library_id=1):
     user, kinds = allowed
     workspace = Workspace(db, user, library_id)
     cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=workspace.policy["history_days"])
-    # The old history dialog and direct URLs must enforce the same project checks as the sidebar.
+    # Legacy item requests and direct URLs must enforce the same project checks as the sidebar.
     linked = workspace.tasks.filter(HomeTask.external_key.like("item:%"))
     denied = [int(t.external_key[5:]) for t in linked if not workspace.can_read(t)]
     history = (HomeItem.kind.notin_(GLOBAL_KINDS) & (HomeItem.library_id == library_id)
@@ -78,7 +78,19 @@ def show(item, detail=True):
 
 
 @router.get("")
-def items(library_id: LibraryId = 1, allowed=Depends(access), db: Session = Depends(get_db)):
+def items(
+    library_id: LibraryId = 1,
+    shortcut: Literal["prompt", "skill"] | None = None,
+    allowed=Depends(access),
+    db: Session = Depends(get_db),
+):
+    if shortcut:
+        # Personal shortcuts are global to the account. Opening a panel needs no task history.
+        if not db.get(Library, library_id):
+            raise HTTPException(404, "所属用例库不存在")
+        user, kinds = allowed
+        rows = db.query(HomeItem).filter_by(owner=user.id, kind=shortcut).filter(HomeItem.kind.in_(kinds))
+        return [show(r) for r in rows.order_by(HomeItem.updated.desc(), HomeItem.id.desc())]
     q = records(db, allowed, library_id).order_by(HomeItem.updated.desc(), HomeItem.id.desc())
     shortcuts = q.filter(HomeItem.kind.in_(SHORTCUTS) | HomeItem.pinned).all()
     recent = q.filter(HomeItem.kind.notin_(SHORTCUTS), ~HomeItem.pinned).limit(100).all()

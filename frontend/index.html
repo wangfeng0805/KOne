@@ -117,7 +117,7 @@
     <div v-if="uiStyle==='ai' && area==='work' && inHub && !rolePage" class="home-context-shell">
       <home-context ref="homeContext" :key="user.id+'-'+libraryId" :api="api" :user="user" :library-id="libraryId"
         :desk="desk" :state="aiHome" :can-qa="canQA" :capabilities="aiCapabilities"
-        :locked="desk.busy || aiHome.optionsOpen || homeDesk?.locked || employeeLocked" :confirm-write="confirmWrite"
+        :locked="desk.busy || aiHome.optionsOpen || homeDesk?.locked || employeeLocked" :has-attachment="homeDesk?.hasAttachment" :confirm-write="confirmWrite"
         @tool="contextTool" @start="newContext" @resume="resumeContext" @updated="updateContext" @removed="removeContext"/>
     <main class="ai-native-home">
       <div class="ai-native-identity">
@@ -139,7 +139,7 @@
       </section>
       <home-desk ref="homeDesk" :context-binding="contextBinding" :library-id="libraryId" :desk="desk" :key="user.id+'-'+libraryId" :api="api" :state="aiHome" :can-qa="canQA" :capabilities="aiCapabilities"
         :submit-text="submitAiHome" :confirm-write="confirmWrite"
-        @import="openImport" @context="resumeContext" @updated="updateContext" @removed="removeContext" @cases="enterQA('cases')">
+        @import="openImport" @cases="enterQA('cases')">
         <template #suggestions>
           <context-suggestions :api="api" :library-id="libraryId" :folder-id="aiHome.folderId" :goal="aiHome.input"
             :task-key="aiHome.threadKey" :revision="aiHome.threadRevision" :exclude-key="aiHome.task?.source_key||''"
