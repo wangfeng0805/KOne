@@ -30,7 +30,7 @@ from pathlib import Path
 require_test_database(str(engine.url))
 p=Path(settings.DATA_DIR)/'workspace-installers'
 p.mkdir()
-for name in ('KasiOne-Setup.exe','KasiOne-AppleSilicon.dmg','KasiOne-Intel.dmg'):
+for name in ('KasiOne-Setup.exe','KasiOne-AppleSilicon.dmg'):
     (p/name).write_bytes(b'fixture')
 s=socket.socket()
 s.bind(('127.0.0.1',0))
@@ -55,7 +55,8 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[s])`);
    await click('创建并添加资料',dlg);
    await click('添加文件夹',dlg);
    const chooser=dlg.getByLabel('选择安装系统');
-   for(const os of ['windows','mac-intel','mac-arm64']){
+   assert.equal(await chooser.locator('option').count(),2);
+   for(const os of ['windows','mac-arm64']){
      await chooser.selectOption(os);
      const link=dlg.getByRole('link',{name:/下载本地助手/});
      await link.waitFor();
@@ -90,7 +91,18 @@ def review(scope,content):
   print('mode' if content.startswith('开启持续授权') else 'ai' if '所选资料用于分析' in content else 'read',file=log)
  return content.startswith('开启持续授权') or '所选资料用于分析' not in content
 device=lan.LanDevice(config['origin'],tmp/'cache',review,picker=lambda _:str(docs))
-lan.listen(device,config,threading.Event(),tmp/'binding')`;
+from runner.workspace_update import Updater
+updater=Updater(config['origin'],'lan',lambda *_:None)
+updater.available={'version':'0.4.0'}
+updater.state='available'
+# Keep real encrypted command handling and restart the test helper on demand.
+updater.stage=lambda data:(tmp/'restart').touch()
+if (tmp/'restart').exists():
+ import runner.workspace_update as versions
+ versions.VERSION='0.4.0'
+ updater.available=None
+ updater.state='current'
+lan.listen(device,config,threading.Event(),tmp/'binding',updater=updater)`;
    const first=await start(native,link);
    await dlg.getByText(first.line,{exact:true}).waitFor();
    if(env.KONE_UI_OUTPUT)await page.screenshot({path:path.join(env.KONE_UI_OUTPUT,'pair.png')});
@@ -134,9 +146,15 @@ lan.listen(device,config,threading.Event(),tmp/'binding')`;
    await modal.getByLabel('设备名称').fill('研发电脑');
    await click('保存名称',modal);
    await modal.getByText('研发电脑',{exact:true}).waitFor();
+   await click('一键更新',modal);
+   await modal.getByText(/正在下载并校验/).waitFor();
+   assert(fs.existsSync(path.join(tmp,'restart')));
    first.proc.kill();
    await modal.getByText('离线',{exact:true}).first().waitFor();
+   await modal.getByText(/正在重启并重新连接/).waitFor();
    await start(native);
+   await modal.getByText(/已更新至 0.4.0，已连接/).waitFor();
+   await modal.getByRole('button',{name:'改为每次确认'}).waitFor();
    await modal.getByText('在线',{exact:true}).first().waitFor();
    await click('关闭',modal);
    await box.fill('在本机查会员退款');await box.press('Enter');
@@ -149,7 +167,7 @@ lan.listen(device,config,threading.Event(),tmp/'binding')`;
    await click('关闭',modal);
    assert.equal(await page.getByText(/LAN_SAMPLE/).count(),0);
    assert.deepEqual(errors,[]);
-   console.log('PASS HTTP LAN pair, native WS, both read modes, picker resume, AI denial, recall, rename, offline, reconnect, revoke');
+   console.log('PASS HTTP LAN pair, native WS, both read modes, picker resume, AI denial, recall, rename, update, offline, reconnect, revoke');
  }catch(e){
    if(page&&env.KONE_UI_OUTPUT)await page.screenshot({path:path.join(env.KONE_UI_OUTPUT,'lan-error.png')});
    console.error(errors);throw e;

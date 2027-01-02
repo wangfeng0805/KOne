@@ -72,3 +72,8 @@
 .lan-modes small{grid-column:2;line-height:1.45}
 .lan-modes span{font-weight:600}
 .lan-list p.lan-notice{color:#88491a;font-size:12px}
+.wd-update{border-block:1px solid #dce6f5;padding:7px 0;margin:7px 0;font-size:13px;line-height:1.5;color:#294263}
+.wd-update .lan-line{margin:2px 0}
+.wd-update .lan-line button:first-of-type{margin-left:auto}
+.wd-update small{display:block;margin-top:5px;color:#526680}
+.wd-update a{color:#2055bb;text-underline-offset:3px}

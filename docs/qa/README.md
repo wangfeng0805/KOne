@@ -389,12 +389,16 @@ env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/opera
 
 ### 本地助手安装与恢复
 
-用 `KONE-REG-335` 和 `KONE-REG-336` 验证 Windows x64、Apple 芯片和 Intel Mac 安装及重新登录。运行 `test_workspace_desktop.py`、`test_workspace_index.py`、`test_workspace_device.py`、`home-local.cjs` 和 `product-workspace.cjs`。最后两项使用独立回环端口，不停止个人助手。构建与包内检索自检不能代替真实的系统登录、签名策略、原生授权和浏览器访问权限测试。
+用 `KONE-REG-335` 和 `KONE-REG-336` 验证 Windows x64 和 Apple M 系列 Mac 安装及重新登录。运行 `test_workspace_desktop.py`、`test_workspace_index.py`、`test_workspace_device.py`、`home-local.cjs` 和 `product-workspace.cjs`。最后两项使用独立回环端口，不停止个人助手。构建与包内检索自检不能代替真实的系统登录、签名策略、原生授权和浏览器访问权限测试。
 
 ### 内网设备绑定与权限
 
-`KONE-REG-341`、`KONE-REG-342` 覆盖内网安装、自动重连与在途撤权。运行 `test_workspace_lan.py`、`test_lan_binding.py` 和 `lan-workspace.cjs`。后者使用独立测试库和 HTTP 测试域名，模拟内网解析、系统选择器与电脑端确认。三平台仍需在独立系统用户中实测登录项、断网恢复、剪贴板和签名策略。
+`KONE-REG-341`、`KONE-REG-342` 覆盖内网安装、自动重连与在途撤权。运行 `test_workspace_lan.py`、`test_lan_binding.py` 和 `lan-workspace.cjs`。后者使用独立测试库和 HTTP 测试域名，模拟内网解析、系统选择器与电脑端确认。两个平台仍需在独立系统用户中实测登录项、断网恢复、剪贴板和签名策略。
 
 ### 本地助手读取方式
 
-`KONE-REG-343`、`KONE-REG-344` 覆盖内网持续授权与每次确认。使用 `test_workspace_lan.py`、`test_lan_binding.py`、`lan-workspace.cjs` 核对浏览器范围、授权切换、在途撤销和拒绝发送给模型。三种系统实际更新时记录版本、登录项、原绑定保留情况和电脑弹窗次数。另用 `KONE-REG-342` 回归每次确认。
+`KONE-REG-343`、`KONE-REG-344` 覆盖内网持续授权与每次确认。使用 `test_workspace_lan.py`、`test_lan_binding.py`、`lan-workspace.cjs` 核对浏览器范围、授权切换、在途撤销和拒绝发送给模型。两个平台实际更新时记录版本、登录项、原绑定保留情况和电脑弹窗次数。另用 `KONE-REG-342` 回归每次确认。
+
+### 本地助手一键更新
+
+`KONE-REG-345`、`KONE-REG-346` 覆盖内网和直连升级。运行 `test_workspace_update.py`、`test_workspace_release.py`、`test_lan_binding.py`、`lan-workspace.cjs` 和 `home-local.cjs`。构建任务另用 `smoke_workspace_upgrade.py` 在一次性用户目录验证实际打包程序的替换、启动和直连。发版核对两份签名清单，另用独立设备复测系统登录、真实内网断连恢复、读取权限及人工拒绝发送。

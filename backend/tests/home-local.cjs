@@ -60,13 +60,30 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
     const ready=await start(`
 from pathlib import Path
 import sys,os
-from runner.workspace_device import Device, serve
+from runner.workspace_device import Device, Handler, ThreadingHTTPServer
+from runner.workspace_update import Updater
 tmp=Path(os.environ['TMPDIR'])
 dirs=iter(['规则','设计'])
 def files(title):
     assert '会员卡相关' in title
     return [tmp/'单选甲.md',tmp/'单选乙.md']
-serve(Device(sys.argv[1],tmp/'index',picker=lambda _:tmp/next(dirs),file_picker=files),port=0)
+agent=Updater(sys.argv[1],sys.argv[1],lambda *_:None)
+agent.available={'version':'0.4.0'}
+agent.state='available'
+def stage(data):
+    import runner.workspace_update as versions
+    versions.VERSION=data['version']
+    agent.state='current'
+    agent.available=None
+agent.stage=stage
+class TestServer(ThreadingHTTPServer):
+    @property
+    def updater(self):
+        return agent if (tmp/'modern').exists() else None
+with TestServer(('127.0.0.1',0),Handler) as server:
+    server.device=Device(sys.argv[1],tmp/'index',picker=lambda _:tmp/next(dirs),file_picker=files)
+    print('127.0.0.1:'+str(server.server_port),flush=True)
+    server.serve_forever()
 `,origin);
     const helper='http://'+ready.match(/127\.0\.0\.1:\d+/g).at(-1);
     browser=await launch(true);
@@ -75,7 +92,7 @@ serve(Device(sys.argv[1],tmp/'index',picker=lambda _:tmp/next(dirs),file_picker=
     page=await context.newPage();
     let offline=true;
     await page.route(helper+'/challenge',route=>offline?route.abort():route.continue());
-    await page.route('**/api/workspace-device/installers',route=>route.fulfill({json:['windows','mac-arm64','mac-intel']}));
+    await page.route('**/api/workspace-device/installers',route=>route.fulfill({json:['windows','mac-arm64']}));
     page.setDefaultTimeout(8000);
     page.on('pageerror',e=>errors.push(e.message));
     page.on('request',r=>{
@@ -130,6 +147,12 @@ serve(Device(sys.argv[1],tmp/'index',picker=lambda _:tmp/next(dirs),file_picker=
     await capture('personal-sources');
     await dialog.getByText('安装与连接帮助',{exact:true}).click();
     await setup.getByRole('link').waitFor();
+    await setup.getByText(/旧版需手动更新一次/).waitFor();
+    write('modern','yes');
+    await click('一键更新',setup);
+    await setup.getByText(/已更新至 0.4.0，已连接/).waitFor();
+    await click('检查更新',setup);
+    await setup.getByText(/正在检查版本/).waitFor();
     await dialog.getByText('安装与连接帮助',{exact:true}).click();
     await click('保存项目');
     await side('新任务');
