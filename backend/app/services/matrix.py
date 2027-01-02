@@ -815,3 +815,114 @@ def validate_acceptance(db, job, draft, data):
         regression_suggestions.check(db, job, p.get("_regression"))
         for ref in p.get("references", []):
             check_reference(db, job, ref)
+
+
+def elaborate_point(db, job, revision, payload):
+    """Use the configured model gateway to draft structured detail fields for one test point."""
+    import json
+    from ..config import settings
+    from . import llm
+
+    card = card_of(job, "coverage")
+    if not card or card.get("_submitted"):
+        raise HTTPException(409, "当前覆盖矩阵已提交或不可编辑")
+    if revision != card.get("revision", 1):
+        raise HTTPException(409, "矩阵已更新，请重新打开任务")
+    check_source(db, job, card)
+    row = next((p for p in card.get("items", []) if p.get("id") == payload["point_id"]), None)
+    if not row and not payload["point_id"].startswith("new-"):
+        raise HTTPException(404, "找不到该测试点，请先保存矩阵")
+    point_text = validate_text(payload, "point")
+    if not point_text:
+        raise HTTPException(422, "请先填写测试点描述，再使用 AI 自动细化")
+    credential_guard.check_source(tuple(payload.get(k, "") for k in FIELDS))
+
+    client = llm.chat_client()
+    if not client:
+        raise HTTPException(503, "当前未配置可用的对话模型，暂无法使用 AI 自动细化")
+
+    confirmed = job.state.get("confirmed") or {}
+    hierarchy = confirmed.get("hierarchy") or {}
+    rule_ids = list(dict.fromkeys(
+        (row.get("evidence_ids") or []) + (row.get("suggestions") or [])
+    ))[:5] if row else []
+    rules = list(evidence(db, job, rule_ids, strict=False, points=[row]).values()) if rule_ids else []
+    allow_cloud = all(r.get("allow_cloud", True) for r in rules)
+
+    context_data = {
+        "story_title": job.title,
+        "product": hierarchy.get("product") or "",
+        "module": hierarchy.get("module_name") or "",
+        "version": hierarchy.get("version") or "",
+        "point": point_text,
+        "source": (row or {}).get("source") or "人工补录",
+        "dimension": (row or {}).get("dimension") or "",
+        "existing": {k: (payload.get(k) or "").strip() for k in FIELDS if k != "point" and (payload.get(k) or "").strip()},
+        "product_rules": [
+            {"title": r.get("title", ""), "text": (r.get("text") or "")[:800]}
+            for r in rules
+        ],
+    }
+    instruction = (
+        "你是资深测试工程师。请基于给定的需求标题、测试点描述、已有字段和关联产品规则，"
+        "生成该测试点的结构化细化内容，帮助测试人员减少手工录入。"
+        "严格输出 JSON 对象，包含字段："
+        "business_object（简洁业务对象，20字内）、"
+        "precondition（清晰可执行的前置条件，含账号权限/配置/测试数据）、"
+        "steps（2-5条数组，每条含 step 与 expected，均为具体可观察的中文描述）、"
+        "clarification（仅当原测试点存在待确认或规则依据时给出简要说明，否则输出空字符串）。"
+        "禁止编造未提及的接口密钥或凭据。"
+    )
+    request = dict(
+        model=settings.CHAT_MODEL,
+        temperature=0.2,
+        max_tokens=1600,
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": json.dumps(context_data, ensure_ascii=False)},
+        ],
+    )
+    with gateway.track(job.owner, job.id):
+        try:
+            response = gateway.complete(
+                client, "kasiqa.coverage", allow_cloud=allow_cloud, **request
+            )
+            parsed = json.loads(response.choices[0].message.content or "{}")
+            if not isinstance(parsed, dict):
+                raise ValueError("Invalid JSON object")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(503, f"AI 自动细化暂时不可用，请稍后重试（{type(exc).__name__}）") from None
+
+    raw_steps = parsed.get("steps") if isinstance(parsed.get("steps"), list) else []
+    steps = []
+    for item in raw_steps[:12]:
+        if not isinstance(item, dict):
+            continue
+        st = str(item.get("step") or "").strip()
+        ex = str(item.get("expected") or "").strip()
+        if st or ex:
+            steps.append({"step": st[:400], "expected": ex[:400]})
+    multi = len(steps) > 1
+    operation = "\n".join(
+        f"{i + 1}. {s['step']}" if multi else s["step"]
+        for i, s in enumerate(steps) if s["step"]
+    )
+    expected = "\n".join(
+        f"{i + 1}. {s['expected']}" if multi else s["expected"]
+        for i, s in enumerate(steps) if s["expected"]
+    )
+    if not operation and isinstance(parsed.get("operation"), str):
+        operation = parsed["operation"].strip()[:2000]
+    if not expected and isinstance(parsed.get("expected"), str):
+        expected = parsed["expected"].strip()[:2000]
+    return {
+        "business_object": str(parsed.get("business_object") or "").strip()[:200],
+        "precondition": str(parsed.get("precondition") or "").strip()[:1500],
+        "operation": operation[:2000],
+        "expected": expected[:2000],
+        "clarification": str(parsed.get("clarification") or "").strip()[:1000],
+        "steps": steps,
+    }

@@ -768,6 +768,48 @@ window.CoverageReview = {
       const files = e.dataTransfer?.files;
       if (files?.length) uploadStepFiles(r, files);
     }
+    const elaboratingId = ref('');
+    async function elaboratePoint(r) {
+      if (readonly.value || elaboratingId.value || !props.api || !props.card?.job_id) return;
+      if (!r?.point?.trim()) {
+        return ElementPlus.ElMessage.warning('请先填写测试点描述，再使用 AI 自动细化');
+      }
+      elaboratingId.value = r.id;
+      try {
+        const res = await props.api('/api/jobs/' + encodeURIComponent(props.card.job_id) + '/matrix/elaborate', {
+          method: 'POST',
+          json: {
+            revision: props.card.revision || 1,
+            point_id: r.id,
+            point: r.point || '',
+            business_object: r.business_object || '',
+            precondition: r.precondition || '',
+            operation: r.operation || '',
+            expected: r.expected || '',
+            clarification: r.clarification || '',
+          },
+        });
+        if (res.business_object) r.business_object = res.business_object;
+        if (res.precondition) r.precondition = res.precondition;
+        if (res.operation) r.operation = res.operation;
+        if (res.expected) r.expected = res.expected;
+        if (res.clarification && !r.clarification?.trim()) r.clarification = res.clarification;
+        const list = stepRowsOf(r);
+        const generated = Array.isArray(res.steps) && res.steps.length
+          ? res.steps.map(s => ({ step: s.step || '', expected: s.expected || '' }))
+          : (() => {
+              const ops = parseStepLines(r.operation), exps = parseStepLines(r.expected);
+              const n = Math.max(ops.length, exps.length, 1);
+              return Array.from({ length: n }, (_, i) => ({ step: ops[i] || '', expected: exps[i] || '' }));
+            })();
+        list.splice(0, list.length, ...generated);
+        expanded.value.add(r.id);
+        edit(r);
+        ElementPlus.ElMessage.success('已自动生成细化内容，请核对后保存并重新匹配');
+      } finally {
+        elaboratingId.value = '';
+      }
+    }
     function add(base,rule) {
       if (readonly.value) return;
       const row = {id:'new-'+Date.now()+'-'+rows.value.length,point:base?.point||'',dimension:'人工补录',
@@ -798,7 +840,7 @@ window.CoverageReview = {
       emit('refresh',props.card,more);
     }
     return {localChanges,regressionAvailable,regressionOpen,addRegression,helpOpen,showHelp,leaveHelp,closeHelp,active,actions,fields,rows,rules,gaps,preview,excerpt,selection,matrixPage,matrixPageRows,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
-      isManual,removeManual,editorRow,openEditor,closeEditor,uploadingStepFile,stepFileInput,triggerStepUpload,onStepFilePicked,onStepPaste,onStepDrop,removeStepAttachment,isImageFile,stepRowsOf,syncStepRows,addStepRow,removeStepRow,
+      isManual,removeManual,editorRow,openEditor,closeEditor,uploadingStepFile,stepFileInput,triggerStepUpload,onStepFilePicked,onStepPaste,onStepDrop,removeStepAttachment,isImageFile,stepRowsOf,syncStepRows,addStepRow,removeStepRow,elaboratingId,elaboratePoint,
       scenes,flows,view,showingScenes,preselection,narrow,undoNarrow,
       recovery,attention,outcomeLabel,ackOpen,basis,dirty,checked,cancelAck,recover,canPreview,
       assessment,canRefine,retained,stale,unsaved,markChanged,filters,options,systems,system,filterBy,resetFilters,editingExclusion,
@@ -1074,8 +1116,9 @@ window.CoverageReview = {
           <b>{{r.id.startsWith('new-')?'新':r.id}}</b> · {{r.dimension}} <small v-if="!locked && card.pending_ids?.includes(r.id) && !r.exclusion && !r.selected" class="decision-needed">待你核对</small> <span v-if="r.rule_id" class="cr-meta"> / {{r.rule_id}}</span></label>
         <span v-if="locked || batching">{{r.exclusion?'已排除':r.action}}<span v-if="!r.exclusion && locked && r.action!==label(r)"> · {{label(r)}}</span></span>
         <div v-else class="cr-tools">
-          <el-button v-if="isManual(r)" link type="danger" size="small" :disabled="busy" @click="removeManual(r)">删除</el-button>
-          <el-button v-if="!r._regressionPick && !r._requiredId" link type="primary" size="small" :disabled="busy" @click="openEditor(r)">弹窗写用例</el-button>
+          <el-button v-if="isManual(r)" link type="danger" size="small" :disabled="busy || !!elaboratingId" @click="removeManual(r)">删除</el-button>
+          <el-button v-if="!r._regressionPick && !r._requiredId && api && card.job_id" link type="primary" size="small" :loading="elaboratingId===r.id" :disabled="busy || (!!elaboratingId && elaboratingId!==r.id)" @click="elaboratePoint(r)">✨ AI 自动细化</el-button>
+          <el-button v-if="!r._regressionPick && !r._requiredId" link type="primary" size="small" :disabled="busy" @click="openEditor(r)">弹窗细化</el-button>
           <el-select size="small" style="width:104px" :aria-label="rowName(r)+' 处理方式'"
             :model-value="r.exclusion?'忽略':r.action" :disabled="busy" @change="v=>changeAction(r,v)">
             <el-option v-for="a in actions" :key="a" :value="a" :disabled="r._dirty || (a==='复用'&&!r.case_ids?.length)"/>
@@ -1138,9 +1181,9 @@ window.CoverageReview = {
       </details>
       <el-input v-if="r.action==='补充' && !locked" v-model="r.gap" @input="markChanged(r)" @keydown.enter="$enter($event, () => !batching && refresh(false))" :disabled="busy" size="small" placeholder="需补充的条件或断言" />
       </template>
-      <details v-if="!batching" class="cr-detail cr-case-detail" :open="r.unclear && !locked && !r.exclusion"
+      <details v-if="!batching" class="cr-detail cr-case-detail" :open="expanded.has(r.id) || (r.unclear && !locked && !r.exclusion)"
         @toggle="toggleDetail(r.id,$event.target.open)">
-        <summary>{{r.unclear ? '澄清规则 · 写用例' : locked ? '用例要点' : '写用例'}}</summary>
+        <summary>{{r.unclear ? '澄清规则 · 细化测试点' : locked ? '测试点要点' : '细化测试点'}}</summary>
         <template v-if="expanded.has(r.id)">
         <template v-if="locked || r._requiredId || r._regressionPick">
           <template v-for="(name,k) in fields" :key="k">
@@ -1167,8 +1210,11 @@ window.CoverageReview = {
           </label>
           <div class="zt-field">
             <div class="zt-field-head">
-              <span>用例步骤</span>
-              <el-button link type="primary" size="small" :disabled="busy" @click="openEditor(r)">放大弹窗编辑 ↗</el-button>
+              <span>操作步骤与预期</span>
+              <div class="cr-tools">
+                <el-button v-if="api && card.job_id" link type="primary" size="small" :loading="elaboratingId===r.id" :disabled="busy || (!!elaboratingId && elaboratingId!==r.id)" @click="elaboratePoint(r)">✨ AI 自动细化</el-button>
+                <el-button link type="primary" size="small" :disabled="busy" @click="openEditor(r)">放大弹窗编辑 ↗</el-button>
+              </div>
             </div>
             <div class="zt-steps-table">
               <div class="zt-steps-head"><span>#</span><span>步骤</span><span>预期</span><span>操作</span></div>
@@ -1203,7 +1249,7 @@ window.CoverageReview = {
             @focus="editingExclusion={row:r,excluded:!!r.exclusion}" @blur="editingExclusion=null" @input="r.selected=false;markChanged(r)"/>
           <div class="cr-bar">
             <div class="cr-tools">
-              <el-button v-if="!r._regressionPick && !r._requiredId" size="small" type="primary" plain @click="openEditor(r)" :disabled="busy">弹窗写用例</el-button>
+              <el-button v-if="!r._regressionPick && !r._requiredId" size="small" type="primary" plain @click="openEditor(r)" :disabled="busy">弹窗细化</el-button>
               <el-button v-if="isManual(r)" size="small" type="danger" plain @click="removeManual(r)" :disabled="busy">{{r.id.startsWith('new-')?'取消补录':'删除补录'}}</el-button>
               <el-button v-if="!r.id.startsWith('new-')" size="small" @click="add(r)" :disabled="busy">拆分出一项</el-button>
             </div>
@@ -1275,10 +1321,14 @@ window.CoverageReview = {
     </template>
     </case-step>
     <input ref="stepFileInput" type="file" multiple style="display:none" @change="onStepFilePicked" />
-    <el-dialog :model-value="!!editorRow" @update:model-value="v=>!v && closeEditor()" :title="editorRow ? '写用例 · '+rowName(editorRow) : ''" width="min(860px, 95vw)" class="cr-editor-dialog" append-to-body>
+    <el-dialog :model-value="!!editorRow" @update:model-value="v=>!v && closeEditor()" :title="editorRow ? '细化测试点 · '+rowName(editorRow) : ''" width="min(860px, 95vw)" class="cr-editor-dialog" append-to-body>
       <div v-if="editorRow" class="zt-case-form zt-case-modal">
+        <div class="cr-bar" v-if="api && card.job_id">
+          <small class="cr-meta">补充的细化要点将作为第 6 步生成用例草稿的直接约束。</small>
+          <el-button type="primary" plain size="small" :loading="elaboratingId===editorRow.id" :disabled="busy || (!!elaboratingId && elaboratingId!==editorRow.id)" @click="elaboratePoint(editorRow)">✨ AI 自动细化</el-button>
+        </div>
         <div class="zt-case-grid">
-          <label class="zt-field"><span class="zt-req">用例名称 / 测试点</span>
+          <label class="zt-field"><span class="zt-req">测试点描述</span>
             <el-input v-model="editorRow.point" type="textarea" :autosize="{minRows:2,maxRows:4}" :disabled="busy" placeholder="输入清晰的操作场景与验证目标" @input="edit(editorRow)" />
           </label>
           <label class="zt-field"><span>业务对象</span>
@@ -1286,11 +1336,11 @@ window.CoverageReview = {
           </label>
         </div>
         <label class="zt-field"><span>前置条件</span>
-          <el-input v-model="editorRow.precondition" type="textarea" :autosize="{minRows:2,maxRows:5}" :disabled="busy" placeholder="执行本用例前需满足的系统状态、账号权限或测试数据" @input="edit(editorRow)" />
+          <el-input v-model="editorRow.precondition" type="textarea" :autosize="{minRows:2,maxRows:5}" :disabled="busy" placeholder="执行本测试点前需满足的系统状态、账号权限或测试数据" @input="edit(editorRow)" />
         </label>
         <div class="zt-field">
           <div class="zt-field-head">
-            <span>用例步骤</span>
+            <span>操作步骤与预期</span>
             <small class="cr-meta">支持逐行增删步骤，在步骤框内可直接 Ctrl/Cmd+V 粘贴截图</small>
           </div>
           <div class="zt-steps-table">

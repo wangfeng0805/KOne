@@ -105,6 +105,21 @@ const pngBytes = Buffer.from(
       if (pathname === '/api/attachments/88/file') {
         return route.fulfill({ body: pngBytes, contentType: 'image/png' })
       }
+      if (pathname === '/api/jobs/m1/matrix/elaborate' && req.method() === 'POST') {
+        return route.fulfill({
+          json: {
+            business_object: '停车场车道配置',
+            precondition: '已开通车道管理权限',
+            operation: '1. 打开停车场管理\n2. 核对车道配置',
+            expected: '1. 页面正常展示车道配置\n2. 保存后刷新回显一致',
+            clarification: '',
+            steps: [
+              { step: '打开停车场管理', expected: '页面正常展示车道配置' },
+              { step: '核对车道配置', expected: '保存后刷新回显一致' },
+            ],
+          },
+        })
+      }
       const replies = {
         '/api/auth/me': { id: 1, username: 'qa', role: 'admin', transfer: { download: true }, agents: { kasiqa: { name: '测试助手' } } },
         '/api/libraries': [{ id: 1 }],
@@ -143,15 +158,16 @@ const pngBytes = Buffer.from(
     await row2.getByRole('button', { name: '删除', exact: true }).click()
     assert.equal(await page.locator('.cr-row[data-point="T02"]').count(), 0)
 
-    // 3. Friendly Zentao-style "写用例" modal editor supports multi-row steps + expected + attachments with copy & preview.
-    await row1.getByRole('button', { name: '弹窗写用例' }).click()
+    // 3. Friendly Zentao-style "细化测试点" modal editor supports AI auto-elaboration, multi-row steps + attachments with copy & preview.
+    await row1.getByRole('button', { name: '弹窗细化' }).click()
     const dlg = page.locator('.cr-editor-dialog:visible')
     await dlg.waitFor()
-    await dlg.locator('.zt-steps-row textarea').first().fill('打开停车场管理')
-    await dlg.locator('.zt-steps-row textarea').nth(1).fill('页面正常展示车道配置')
+    await dlg.getByRole('button', { name: /AI 自动细化/ }).click()
+    await page.waitForFunction(() => document.querySelectorAll('.cr-editor-dialog .zt-steps-row').length === 2)
+    assert.equal(await dlg.locator('.zt-steps-row textarea').first().inputValue(), '打开停车场管理')
+    assert.equal(await dlg.locator('.zt-steps-row textarea').nth(1).inputValue(), '页面正常展示车道配置')
     await dlg.locator('.zt-step-btn[aria-label="新增步骤"]').first().click()
-    assert.equal(await dlg.locator('.zt-steps-row').count(), 2)
-    await dlg.locator('.zt-steps-row').nth(1).locator('textarea').first().fill('核对车道配置')
+    assert.equal(await dlg.locator('.zt-steps-row').count(), 3)
     const [chooser] = await Promise.all([
       page.waitForEvent('filechooser'),
       dlg.locator('.zt-dropzone').click(),

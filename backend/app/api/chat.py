@@ -396,6 +396,24 @@ class RefineMatrix(BaseModel):
     undo: bool = False
 
 
+class ElaboratePointRequest(BaseModel, extra="forbid"):
+    revision: int = Field(ge=1, strict=True)
+    point_id: str = Field(min_length=1, max_length=64)
+    point: str = Field(min_length=1, max_length=600)
+    business_object: str = Field(default="", max_length=600)
+    precondition: str = Field(default="", max_length=2000)
+    operation: str = Field(default="", max_length=2000)
+    expected: str = Field(default="", max_length=2000)
+    clarification: str = Field(default="", max_length=2000)
+
+
+@router.post("/jobs/{job_id}/matrix/elaborate")
+def elaborate_matrix_point(job_id: str, body: ElaboratePointRequest, db: Session = Depends(get_db),
+                           user: User = Depends(require_qa)) -> dict:
+    job = jobs.load(db, user.username, job_id)
+    return matrix.elaborate_point(db, job, body.revision, body.model_dump())
+
+
 @router.post("/jobs/{job_id}/matrix/refine")
 def refine_matrix(job_id: str, body: RefineMatrix, user: User = Depends(require_qa)) -> dict:
     return refinement.refine(user.username, job_id, body.revision, body.items, body.undo)

@@ -71,3 +71,66 @@ def test_manual_point_can_be_deleted_and_keeps_step_attachments(client, tmp_path
             if a := db.get(Attachment, aid):
                 db.delete(a)
             db.commit()
+
+
+def test_ai_elaborate_point_returns_structured_steps_and_blocks_secrets(client, monkeypatch):
+    import json
+    from types import SimpleNamespace as NS
+    from app.ai_platform import gateway
+    from app.services import llm
+
+    with SessionLocal() as db:
+        job = jobs.create(db, "admin", "停车场对接需求", "coverage", [])
+        job.state["library_id"] = 1
+        job.state["confirmed"] = {"hierarchy": {"product": "停车系统", "module_name": "车道管理"}, "meta": {}}
+        jobs.append(job, "覆盖矩阵", [{
+            "type": "coverage", "revision": 1, "cursor": 1, "total_parts": 1,
+            "items": [{
+                "id": "T01", "rule_id": "R01", "source": "需求原文", "dimension": "功能",
+                "point": "深富士停车场车道配置保存", "action": "新增", "selected": True,
+                "candidates": [], "case_ids": [], "evidence_ids": [],
+            }],
+        }])
+        db.commit()
+        jid = job.id
+
+    def fake_complete(*args, **kwargs):
+        content = json.dumps({
+            "business_object": "停车场车道配置",
+            "precondition": "管理员已登录且已开通车道管理权限",
+            "steps": [
+                {"step": "进入停车场列表，点击车道管理", "expected": "成功进入车道配置页"},
+                {"step": "填写车道编号并保存", "expected": "提示保存成功，刷新后数据回显一致"},
+            ],
+            "clarification": "",
+        }, ensure_ascii=False)
+        return NS(choices=[NS(message=NS(content=content))])
+
+    try:
+        monkeypatch.setattr(llm, "chat_client", lambda: object())
+        monkeypatch.setattr(gateway, "complete", fake_complete)
+        res = client.post(f"/api/jobs/{jid}/matrix/elaborate", json={
+            "revision": 1, "point_id": "T01", "point": "深富士停车场车道配置保存",
+        })
+        assert res.status_code == 200
+        data = res.json()
+        assert data["business_object"] == "停车场车道配置"
+        assert len(data["steps"]) == 2
+        assert "1. 进入停车场列表" in data["operation"]
+        assert "2. 提示保存成功" in data["expected"]
+
+        # Revision conflict returns 409.
+        assert client.post(f"/api/jobs/{jid}/matrix/elaborate", json={
+            "revision": 9, "point_id": "T01", "point": "深富士停车场车道配置保存",
+        }).status_code == 409
+
+        # Unredacted secret in input is blocked before calling the model.
+        secret = "demo~" + "Abc1234" * 5
+        assert client.post(f"/api/jobs/{jid}/matrix/elaborate", json={
+            "revision": 1, "point_id": "T01", "point": f"Client Secret: {secret}",
+        }).status_code == 409
+    finally:
+        with SessionLocal() as db:
+            if j := db.get(jobs.GenerationJob, jid):
+                db.delete(j)
+                db.commit()
