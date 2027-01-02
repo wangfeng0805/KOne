@@ -160,7 +160,7 @@ def test_navigation_paths_in_manual(client):
                               "解除授权", "上次查询", "查看变化", "已查阅", "确认发送", "允许本次发送到云端模型",
                               "AI Native 首页", "选择产品", "记住来源", "常用资料", "取消记忆"),
         "navigation": ("首页", "首页概览", "返回首页", "传统风格", "AI Native 风格", "退出登录",
-                       "「继续对话」「用例库」「知识库」「更多操作」", "快捷提问", "常用页面", "悬停"),
+                       "「继续对话」「需求池」「用例库」「知识库」「更多操作」", "快捷提问", "常用页面", "悬停"),
         "desk_assistant": ("更多操作 → 快捷提问 → 查研发进度", "近一周发版风险", "新对话"),
         "demo_workspace": ("更多操作 → 快捷提问 → 查研发进度", "更多操作 → 快捷提问 → 近一周发版风险"),
         "work_skills": ("工作方法", "搜索技能", "步骤", "智能推荐", "采纳", "忽略", "手动指定", "最多 3 项",
@@ -196,7 +196,8 @@ def test_navigation_paths_in_manual(client):
                      "平台管理 → 组织与权限", "平台管理 → AI 安全治理", "平台管理 → Agent 管理", "平台管理 → AI 使用分析", "AI 使用分析 →"):
         assert obsolete not in manual
     assert {"admin", "simple_workspace", "feedback", "product", "desk_assistant", "home_files"} <= set(guide.BY_ID["navigation"]["related"])
-    for retired in ("更多提问", "在常用操作下方点「查研发进度」", "打开需求池、研发决策驾驶舱、用例库或知识库"):
+    for retired in ("更多提问", "在常用操作下方点「查研发进度」", "打开需求池、研发决策驾驶舱、用例库或知识库",
+                    "更多操作 → 常用页面 → 需求池", "常用页面」按权限提供需求池"):
         assert retired not in manual
     assert "pool" in guide.BY_ID["navigation"]["related"]
     assert {"simple_workspace", "home_files", "home_shortcuts", "roles"} <= set(guide.BY_ID["routing"]["related"])
@@ -233,7 +234,8 @@ def test_chapter_questions(client):
         ("navigation", "首页有哪些快捷操作？", "产品知识问答"),
         ("navigation", "首页按钮的功能说明在哪里？", "悬停"),
         ("navigation", "点快捷提问会发出我的草稿吗？", "草稿保留"),
-        ("navigation", "首页的更多操作里有什么？", "常用页面"),
+        ("navigation", "首页的更多操作里有什么？", "「常用页面」只提供「研发决策驾驶舱」"),
+        ("navigation", "手机上需求池放在哪里？", "「需求池」「用例库」"),
         ("navigation", "继续对话和左侧最近有什么区别？", "小卡测试助手"),
         ("navigation", "首页的用例库和知识库去哪了？", "直接点"),
         ("navigation", "手机上怎么打开用例库和知识库？", "同一行"),
@@ -325,7 +327,9 @@ def test_chapter_questions(client):
         ("demo_workspace", "怎么一键删除演示数据？", "确认删除"),
         ("demo_workspace", "独立演示站的账号和口令在哪里？", "主持人"),
         ("demo_workspace", "如何用演示数据展示研发进度和发版风险？", "新对话"),
-        ("pool", "如何查看需求详情？", "更多操作 → 常用页面"),
+        ("pool", "如何查看需求详情？", "首页直接点「需求池」"),
+        ("pool", "首页怎么打开需求池？", "首页直接点「需求池」"),
+        ("pool", "为什么我的首页看不到需求池？", "没有需求池权限"),
         ("pool", "从首页怎么查历史用例和业务规则？", "首页直接点"),
         ("rd_cockpit", "研发决策驾驶舱在哪里？", "更多操作 → 常用页面"),
         ("rd_cockpit", "为什么打开需求中心直接进入驾驶舱？", "需求池权限"),
@@ -923,6 +927,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("首页怎么同时提交多个任务？", "tabs"),
         ("首页工作侧栏如何展开？", "work_sidebar"),
         ("首页更多操作在哪里？", "navigation"),
+        ("首页怎么打开需求池？", "pool"),
         ("首页查研发进度在哪里？", "desk_assistant"),
         ("首页工作侧栏怎么查看更早的任务？", "work_sidebar"),
         ("怎么查看首页历史对话？", "work_sidebar"),
