@@ -99,9 +99,158 @@ window.RequirementPool = {
         ['其他链接', links.other||[]],
       ].filter(([,arr])=>arr.length);
     }
+    const detailRef=ref(null);
+    const canDownload=Vue.computed(()=>Boolean(props.user?.role==='admin' || props.user?.transfer?.download));
+    function extractZentaoFileId(src){
+      const s=String(src||'').trim();
+      const m=s.match(/[?&]fileID=(\d+)/i) || s.match(/file-(?:read|download)-(\d+)/i);
+      return m ? Number(m[1]) : 0;
+    }
+    function resolveImageHref(src, storyUrl){
+      const s=String(src||'').trim();
+      if(/^https?:\/\//i.test(s)) return s;
+      if(storyUrl){
+        try{ return new URL(s, storyUrl).href; }catch(_){}
+      }
+      return '';
+    }
+    function renderRich(raw, emptyText='禅道暂无描述'){
+      if(!raw || !String(raw).trim()) return `<p class="rp-muted">${emptyText}</p>`;
+      const esc=s=>String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+      const storyUrl=detail.value?.story_url||'';
+      const allowImg=canDownload.value;
+      const codeBlocks=[];
+      const stripped=String(raw).replace(/\r\n?/g,'\n').replace(/```[^\n]*\n([\s\S]*?)```/g,(_,c)=>{
+        const i=codeBlocks.length;
+        codeBlocks.push(`<pre class="rp-code">${esc(c)}</pre>`);
+        return `\n@@CODE_${i}@@\n`;
+      });
+      function renderImageTag(alt, rawSrc){
+        const src=String(rawSrc||'').replace(/&amp;/g,'&').trim();
+        const fid=extractZentaoFileId(src);
+        const href=resolveImageHref(src, storyUrl);
+        const linkHtml=href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">打开禅道原图 ↗</a>` : '';
+        if(fid){
+          if(allowImg){
+            const openHref=href ? ` href="${esc(href)}"` : '';
+            return `<figure class="rp-img-fig"><a class="rp-img-link"${openHref} target="_blank" rel="noopener noreferrer"><img data-zt-file-id="${fid}" alt="${esc(alt||'需求图片 #'+fid)}"/></a><figcaption class="rp-img-cap"><span>图片 #${fid}</span>${linkHtml}</figcaption></figure>`;
+          }
+          return `<div class="rp-img-fallback">图片 #${fid}（内嵌预览需「下载原件」权限）${linkHtml ? ' · '+linkHtml : ''}</div>`;
+        }
+        if(/^https?:\/\//i.test(src)){
+          return `<figure class="rp-img-fig"><a class="rp-img-link" href="${esc(src)}" target="_blank" rel="noopener noreferrer"><img src="${esc(src)}" alt="${esc(alt||'需求图片')}" loading="lazy" referrerpolicy="no-referrer"/></a></figure>`;
+        }
+        return `<div class="rp-img-fallback">${esc(alt||'图片')}${linkHtml ? ' · '+linkHtml : ''}</div>`;
+      }
+      function inline(s){
+        const tokens=[];
+        const hold=h=>{const i=tokens.length; tokens.push(h); return `@@TOK_${i}@@`;};
+        let t=String(s||'');
+        t=t.replace(/\[图片:([^\]\s]+)\]/g,(_,src)=>hold(renderImageTag('',src)));
+        t=t.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g,(_,alt,src)=>hold(renderImageTag(alt,src)));
+        t=t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,(_,lbl,u)=>hold(`<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(lbl)} ↗</a>`));
+        let out=esc(t);
+        out=out.replace(/`([^`]+)`/g,'<code>$1</code>');
+        out=out.replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>');
+        out=out.replace(/(https?:\/\/[^\s<>"'，。；、）)\]]+)/g,u=>`<a href="${u}" target="_blank" rel="noopener noreferrer">${u} ↗</a>`);
+        return out.replace(/@@TOK_(\d+)@@/g,(_,i)=>tokens[Number(i)]);
+      }
+      const isSep=r=>/^\|?[\s:|-]+\|?$/.test(r.trim()) && r.includes('-');
+      const isTableRow=r=>{const tr=r.trim(); return tr.includes('|') && tr.split('|').length>=3;};
+      const lines=stripped.split('\n');
+      const html=[];
+      let inList='', tableRows=[];
+      function flushList(){if(inList){html.push(`</${inList}>`); inList='';}}
+      function flushTable(){
+        if(!tableRows.length)return;
+        const rows=tableRows.filter(r=>!isSep(r));
+        if(rows.length){
+          html.push('<div class="rp-table-wrap"><table class="rp-table">');
+          rows.forEach((row,ri)=>{
+            const cells=row.trim().replace(/^\||\|$/g,'').split('|');
+            const tag=ri===0?'th':'td';
+            if(ri===0) html.push('<thead>');
+            else if(ri===1) html.push('<tbody>');
+            html.push('<tr>'+cells.map(c=>`<${tag}>${inline(c.trim())}</${tag}>`).join('')+'</tr>');
+            if(ri===0) html.push('</thead>');
+          });
+          if(rows.length>1) html.push('</tbody>');
+          html.push('</table></div>');
+        }
+        tableRows=[];
+      }
+      for(const rawLine of lines){
+        const line=rawLine.trim();
+        if(/^@@CODE_(\d+)@@$/.test(line)){
+          flushList(); flushTable();
+          html.push(codeBlocks[Number(line.match(/\d+/)[0])]);
+          continue;
+        }
+        if(isTableRow(line)){
+          flushList();
+          if(isSep(line) && tableRows.length>=2){
+            const nextHeader=tableRows.pop();
+            flushTable();
+            tableRows.push(nextHeader, rawLine);
+          } else {
+            tableRows.push(rawLine);
+          }
+          continue;
+        }
+        flushTable();
+        if(!line){flushList(); continue;}
+        const h=line.match(/^(#{1,4})\s+(.+)$/);
+        if(h){flushList(); html.push(`<h${Math.min(h[1].length+3,6)}>${inline(h[2])}</h${Math.min(h[1].length+3,6)}>`); continue;}
+        const ul=line.match(/^[-*•]\s+(.+)$/);
+        if(ul){if(inList!=='ul'){flushList(); html.push('<ul>'); inList='ul';} html.push(`<li>${inline(ul[1])}</li>`); continue;}
+        const ol=line.match(/^\d+[.)、]\s+(.+)$/);
+        if(ol){if(inList!=='ol'){flushList(); html.push('<ol>'); inList='ol';} html.push(`<li>${inline(ol[1])}</li>`); continue;}
+        flushList();
+        html.push(`<p>${inline(line)}</p>`);
+      }
+      flushList(); flushTable();
+      return html.join('');
+    }
+    watch([opened, detail], ([isOpen, d], _, cleanup)=>{
+      if(!isOpen || !d || !canDownload.value)return;
+      const controller=new AbortController(), urls=[];
+      const token=localStorage.getItem('tc_token')||'';
+      Vue.nextTick(()=>{
+        const root=detailRef.value;
+        if(!root)return;
+        root.querySelectorAll('img[data-zt-file-id]').forEach(async img=>{
+          const fid=img.getAttribute('data-zt-file-id');
+          if(!fid || img.dataset.loaded)return;
+          img.dataset.loaded='1';
+          try{
+            const resp=await fetch(base+'/image?file_id='+encodeURIComponent(fid),{
+              headers:token?{Authorization:'Bearer '+token}:{},
+              signal:controller.signal
+            });
+            if(!resp.ok) throw Error('status '+resp.status);
+            const blob=await resp.blob();
+            if(controller.signal.aborted)return;
+            const u=URL.createObjectURL(blob);
+            urls.push(u);
+            img.src=u;
+            const link=img.closest('a.rp-img-link');
+            if(link && !link.getAttribute('href')) link.href=u;
+          }catch(_){
+            if(controller.signal.aborted)return;
+            img.style.display='none';
+            const fig=img.closest('.rp-img-fig');
+            if(fig) fig.classList.add('is-broken');
+          }
+        });
+      });
+      cleanup(()=>{
+        controller.abort();
+        urls.forEach(u=>URL.revokeObjectURL(u));
+      });
+    },{flush:'post'});
     return {types,kind,kindOf,demoMode,demoRows,childrenOf,parentOf,picked,chooseKind,switchSource,
-            columns, drag, saveColumns, moveColumn, columnStyle, gridStyle, sortedItems, sortColumn, sort, list,filters,error,loading,page,size,clear,load,show,opened,detail,detailError,
-            code,progress,label,time,states,closedReasons,analyses,files,jump,externalLinkGroups};
+            columns, drag, saveColumns, moveColumn, columnStyle, gridStyle, sortedItems, sortColumn, sort, list,filters,error,loading,page,size,clear,load,show,opened,detail,detailError,detailRef,
+            code,progress,label,time,states,closedReasons,analyses,files,jump,externalLinkGroups,renderRich};
   },
   template:`
   <div class="rp">
@@ -230,12 +379,12 @@ window.RequirementPool = {
             </div>
           </div>
         </section>
-        <section v-if="detail.imported_at">
+        <section v-if="detail.imported_at" ref="detailRef">
           <h3>{{kindOf(detail)==='UR'?'用户需求描述':'需求描述'}}</h3>
-          <div style="white-space:pre-wrap">{{detail.description || '禅道暂无描述'}}</div>
+          <div class="rp-md" v-html="renderRich(detail.description)"></div>
           <p v-if="detail.requested_date">客户期望上线日期　{{detail.requested_date}}</p>
           <h3>验收标准</h3>
-          <div style="white-space:pre-wrap">{{detail.acceptance || '禅道暂无描述'}}</div>
+          <div class="rp-md" v-html="renderRich(detail.acceptance)"></div>
           <small>禅道快照 · {{time(detail.imported_at)}} 导入</small>
         </section>
         <section v-if="detail.job_count">

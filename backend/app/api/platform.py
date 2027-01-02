@@ -8,7 +8,7 @@ from ..ai_platform import activity, interactive, pool, product, registry, schedu
 from ..ai_platform.records import Profile, Space, Run, RequirementLink, Feedback
 from ..db import get_db
 from ..models import TransferGrant, User
-from ..services.auth import current_user, require_admin, require_qa, transfer_flags
+from ..services.auth import check_transfer, current_user, require_admin, require_qa, transfer_flags
 from ..services.audit import record
 from ..services.enterprise import Source
 from ..services import knowledge_acl as acl
@@ -361,6 +361,47 @@ def requirement_detail(key: str = Query(min_length=1, max_length=600), library_i
     if not row:
         raise HTTPException(404, "找不到该需求或无权查看")
     return row
+
+
+def _sniff_image_mime(data: bytes) -> str:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith(b"BM"):
+        return "image/bmp"
+    return ""
+
+
+@router.get("/requirement-pool/image")
+def requirement_image(file_id: int = Query(..., ge=1), user: User = Depends(require_qa),
+                      db: Session = Depends(get_db)):
+    check_transfer(db, user, "download")
+    from ..config import settings
+    from ..services.zentao import ZentaoClient, ZentaoError
+    base_url = (settings.ZENTAO_BASE_URL or "").strip()
+    if not base_url:
+        raise HTTPException(404, "未配置禅道地址")
+    limit = 10 * 1024 * 1024
+    try:
+        with ZentaoClient(base_url) as client:
+            data = client.download_file(file_id, max_bytes=limit)
+            if not data:
+                data = client._download("pi.php", {"m": "file", "f": "read", "fileID": str(file_id),
+                                                   **client.session_param}, max_bytes=limit)
+    except ZentaoError as exc:
+        raise HTTPException(502, str(exc))
+    if not data:
+        raise HTTPException(404, "未找到禅道图片")
+    mime = _sniff_image_mime(data)
+    if not mime:
+        raise HTTPException(415, "非图片文件")
+    return Response(content=data, media_type=mime,
+                    headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/requirements")
