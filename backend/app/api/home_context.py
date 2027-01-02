@@ -25,6 +25,7 @@ from ..ai_platform.model_mode import current_mode
 router = APIRouter(prefix="/api/home/contexts", tags=["home"])
 NOT_FOUND = "任务或项目不存在，或当前账号已无权访问"
 STALE = "记录已更新，请刷新后重试"
+RECENT_DAYS = 365
 
 
 def now():
@@ -261,8 +262,16 @@ class Workspace:
             and self.projects.keys() >= set(row.project_ids)
         )
 
-    def entries(self, key=""):
+    def entries(self, key="", *, recent: bool | None = None):
+        """The recent list and its expired complement share the same visibility checks."""
+        as_of = now()
         tasks = self.tasks
+        if recent:
+            # Never skip an external wrapper. It can restrict a newer source's visibility.
+            cutoff = as_of - timedelta(days=RECENT_DAYS)
+            tasks = tasks.filter(
+                HomeTask.external_key.is_not(None) | (~HomeTask.pruned & (HomeTask.updated >= cutoff))
+            )
         if key:
             if re.fullmatch(r"(task|item):[1-9]\d{0,17}", key):
                 tasks = (
@@ -288,12 +297,16 @@ class Workspace:
                 kind, title, stamp, pinned, ref = "chat", row.title, row.updated, row.pinned, None
             else:
                 continue
-            stage = context_policy.stage(stamp, self.policy)
+            stage = context_policy.stage(stamp, self.policy, now=as_of)
             if k.startswith("item:") and ref is None:
                 stage = "archived"
                 ref = int(k[5:])
             if row and row.pruned and not row.external_key:
                 stage = "archived"
+            if recent is not None:
+                in_window = stage != "archived" and context_policy.within_days(stamp, RECENT_DAYS, now=as_of)
+                if in_window != recent:
+                    continue
             info = dict(
                 key=k,
                 kind=kind,
@@ -461,6 +474,7 @@ def catalog(
     scope: Literal["active", "history", "all", "pinned", "recent"] = "active",
     page: int = Query(1, ge=1),
     page_size: int = Query(30, ge=1, le=100),
+    after: str = Query("", max_length=64),
     w: Workspace = Depends(workspace),
 ):
     w.folder(folder_id)
@@ -471,18 +485,26 @@ def catalog(
             return False
         if query not in (info["title"] + " " + info["version"]).casefold():
             return False
-        if scope == "recent":  # The former history dialog only offers resumable tasks.
-            return not info["archived"]
         if scope == "pinned":
             return info["pinned"]
         if scope == "history":
             return info["stage"] != "active"
-        return scope == "all" or info["stage"] == "active"
+        return scope in ("all", "recent") or info["stage"] == "active"
 
-    items = [info for info, _, _ in w.entries() if matches(info)]
-    items.sort(key=lambda i: (i["pinned"], i["updated"], i["key"]), reverse=True)
+    if after and scope != "recent":
+        raise HTTPException(422, "仅最近列表支持续载")
+    entries = w.entries(recent=True) if scope == "recent" else w.entries()
+    items = [info for info, _, _ in entries if matches(info)]
+    # The Z suffix would put exact seconds ahead of later fractions in descending order.
+    items.sort(key=lambda i: (i["pinned"], i["updated"].removesuffix("Z"), i["key"]), reverse=True)
+    start = (page - 1) * page_size
+    if after:
+        start = next((n for n, item in enumerate(items, 1) if item["key"] == after), None)
+        if start is None:
+            raise HTTPException(409, STALE)
     return dict(
-        items=items[(page - 1) * page_size : page * page_size],
+        items=items[start : start + page_size],
+        has_more=start + page_size < len(items),
         total=len(items),
         policy=w.policy,
         folders=[w.show_folder(f) for f in w.folders.values()],
@@ -516,13 +538,23 @@ def update_folder(fid: int, body: FolderUpdate, w: Workspace = Depends(workspace
 
 
 @router.delete("/folders/{fid}")
-def delete_folder(fid: int, revision: int = Query(ge=0), w: Workspace = Depends(workspace)):
+def delete_folder(
+    fid: int, revision: int = Query(ge=0), detach_expired: bool = False, w: Workspace = Depends(workspace)
+):
     folder = w.folder(fid)
     if not folder:
         raise HTTPException(404, NOT_FOUND)
     check_revision(folder, revision)
-    if w.tasks.filter_by(folder_id=fid).first():
-        raise HTTPException(409, "请先将任务移出该项目")
+    members = {tid for (tid,) in w.db.query(HomeTask.id).filter_by(folder_id=fid).with_for_update()}
+    if members:
+        expired = {}
+        if detach_expired:
+            expired = {row.id: row for _, row, _ in w.entries(recent=False) if row and row.folder_id == fid}
+        # Missing sources, revoked access or recent members all block the entire operation.
+        if members != expired.keys():
+            raise HTTPException(409, "请先将任务移出该项目")
+        for row in expired.values():
+            row.folder_id = None
     w.db.delete(folder)
     save(w.db)
     return {"deleted": True}

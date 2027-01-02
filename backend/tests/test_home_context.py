@@ -295,3 +295,121 @@ def test_cross_library_query_and_revoked_delivery_role(client):
         == 404
     )
     assert not client.get(BASE + LIB, headers=member).json()["items"]
+
+
+def _add_tasks(fid, *rows):
+    from app.api.home_context import HomeFolder, HomeTask
+
+    with SessionLocal() as db:
+        folder = db.get(HomeFolder, fid)
+        tasks = [
+            HomeTask(owner_id=folder.owner_id, library_id=folder.library_id, folder_id=fid, **row)
+            for row in rows
+        ]
+        db.add_all(tasks)
+        db.commit()
+        return [f"task:{task.id}" for task in tasks]
+
+
+def test_recent_is_one_rolling_year_or_shorter_full_history(client, monkeypatch):
+    from app.api import home_context
+
+    clock = datetime(2027, 1, 2, 12)
+    monkeypatch.setattr(home_context, "now", lambda: clock)
+    policy = dict(active_days=180, history_days=730, knowledge_days=0, experience_days=0)
+    monkeypatch.setattr(home_context.context_policy, "get_policy", lambda db: policy)
+    fid = post(client, "/folders", name="近一年分组")["id"]
+    boundary = clock - timedelta(days=365)
+    _add_tasks(
+        fid,
+        dict(title="年内最新", updated=clock, turns=[{"text": "私有正文"}]),
+        dict(title="年内较早", updated=clock - timedelta(days=181)),
+        dict(title="刚好一年", updated=boundary, pinned=True, version="V731"),
+        dict(title="超过一年", updated=boundary - timedelta(microseconds=1), pinned=True, version="V731"),
+        dict(title="已清理", updated=clock, pruned=True),
+        dict(title="已失权", updated=clock, project_ids=[99999999]),
+    )
+    url = BASE + LIB + f"&folder_id={fid}"
+    recent = client.get(url + "&scope=recent")
+    assert [i["title"] for i in recent.json()["items"]] == ["刚好一年", "年内最新", "年内较早"]
+    assert "私有正文" not in recent.text and "turns" not in recent.text
+    assert client.get(BASE + LIB + "&scope=recent&q=v731").json()["total"] == 1
+    assert client.get(url + "&scope=recent&q=v731").json()["total"] == 1
+    assert client.get(url + "&scope=all").json()["total"] == 5
+    policy["history_days"] = 181
+    assert client.get(url + "&scope=recent").json()["total"] == 2
+    policy["history_days"] = 180
+    assert client.get(url + "&scope=recent").json()["total"] == 1
+
+
+def test_recent_cursor_follows_visible_key_with_newer_insert_and_rejects_stale_anchor(client):
+    from app.api.home_context import HomeTask, now
+
+    fid = post(client, "/folders", name="下拉加载")["id"]
+    stamp = now().replace(microsecond=0) - timedelta(days=1)
+    keys = _add_tasks(fid, *(dict(title="批次", updated=stamp) for _ in range(4)))
+    expected = sorted(keys, reverse=True)
+    url = BASE + LIB + f"&scope=recent&folder_id={fid}&page_size=2"
+    first = client.get(url).json()
+    assert first["has_more"] and [i["key"] for i in first["items"]] == expected[:2]
+    assert [i["key"] for i in client.get(url + "&page=2").json()["items"]] == expected[2:]
+    _add_tasks(fid, dict(title="插入新任务", updated=stamp + timedelta(microseconds=1)))
+    next_url = url + "&after=" + expected[1]
+    second = client.get(next_url).json()
+    assert not second["has_more"] and [i["key"] for i in second["items"]] == expected[2:]
+    assert second["total"] == 5
+    assert client.get(next_url + "&q=插入").status_code == 409
+    assert client.get(url + "&after=task:99999999").status_code == 409
+    with SessionLocal() as db:
+        db.get(HomeTask, int(expected[1].split(":")[1])).project_ids = [99999999]
+        db.commit()
+    assert client.get(next_url).status_code == 409
+
+
+def test_delete_folder_detaches_only_authorized_expired_members_after_confirmation(client, monkeypatch):
+    from app.api import home_context
+
+    policy = dict(active_days=180, history_days=730, knowledge_days=0, experience_days=0)
+    monkeypatch.setattr(home_context.context_policy, "get_policy", lambda db: policy)
+    fid = post(client, "/folders", name="仅剩过期任务")["id"]
+    url = BASE + f"/folders/{fid}" + LIB + "&revision=1"
+    expired = home_context.now() - timedelta(days=366)
+    old, pruned, guard = _add_tasks(
+        fid,
+        dict(title="过期任务", updated=expired, draft="仍可保留"),
+        dict(title="已清理任务", pruned=True),
+        dict(title="近期任务"),
+    )
+    confirmed = url + "&detach_expired=true"
+    assert client.delete(confirmed).status_code == 409
+    with SessionLocal() as db:
+        row = db.get(home_context.HomeTask, int(guard.split(":")[1]))
+        row.updated, row.project_ids = expired, [99999999]
+        db.commit()
+        assert client.delete(confirmed).status_code == 409
+        row.project_ids, row.external_key = [], "job:missing-source"
+        db.commit()
+        assert client.delete(confirmed).status_code == 409
+        db.delete(row)
+        db.add(
+            GenerationJob(
+                id="folderBusiness", owner="admin", title="关联任务", status="done", state={"library_id": 1}
+            )
+        )
+        db.commit()
+    _add_tasks(fid, dict(external_key="job:folderBusiness", updated=expired))
+    items = client.get(BASE + LIB + f"&scope=recent&folder_id={fid}").json()["items"]
+    assert [item["key"] for item in items] == ["job:folderBusiness"]
+    assert client.delete(confirmed).status_code == 409
+    with SessionLocal() as db:
+        db.get(GenerationJob, "folderBusiness").updated_at = expired
+        db.commit()
+    assert client.delete(url).status_code == 409
+    assert client.get(BASE + "/" + old + LIB).json()["folder_id"] == fid
+    assert client.delete(confirmed).is_success
+    detail = client.get(BASE + "/" + old + LIB).json()
+    assert detail["folder_id"] == 0 and detail["draft"] == "仍可保留"
+    assert client.get(BASE + "/" + pruned + LIB).json()["folder_id"] == 0
+    assert client.get(BASE + "/job:folderBusiness" + LIB).json()["folder_id"] == 0
+    with SessionLocal() as db:
+        assert db.get(GenerationJob, "folderBusiness").state == {"library_id": 1}

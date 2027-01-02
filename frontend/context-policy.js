@@ -62,6 +62,7 @@
       <form class="k-context-policy" novalidate :aria-busy="busy" @submit.prevent="request(true)">
         <h3>上下文保留策略</h3>
         <p>适用于所有用户。活跃期和完整历史均从任务最后活动时间算起，完整历史包含活跃期。</p>
+        <p>首页「最近」最长支持一年（365 天）。完整历史期限较短时，按完整历史期限展示。</p>
         <template v-if="current">
           <div class="k-context-policy-fields">
             <label v-for="field in fields" :key="field.key">
@@ -76,7 +77,7 @@
           </div>
           <p>项目知识和已审核经验填 0 表示长期保留。这两项的天数只限制任务中的推荐和引用，原始业务记录仍保留。</p>
           <p v-if="!invalid && form.history_days < current.history_days" role="alert">
-            缩短完整历史后，超期任务将只显示索引。清理后的任务上下文无法恢复。
+            缩短完整历史后，超期任务将从「最近」移除。清理后的任务上下文无法恢复。
           </p>
         </template>
         <div class="k-context-policy-actions">

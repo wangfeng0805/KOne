@@ -18,7 +18,7 @@
 | `R-WS-09` 文档澄清 | `test_home_documents.py` | `home-files.cjs` | `KONE-REG-105` | 核对真实模板的标题和章节识别 |
 | `R-WS-10` 文档模型分析 | `test_home_documents.py`、`test_work_skills_handoff.py`、`test_activity_sources.py` | `home-skills.cjs` | `KONE-REG-106`、`KONE-REG-301`、`KONE-REG-325` | 模型调用只登记类型和行范围，另验真实模型费用与引用质量 |
 | `R-WS-11` 常用提问与个人技能 | `test_home_shelf.py`、`test_home_documents.py` | `home-files.cjs` | `KONE-REG-108` | 切换浏览器后核对同一账号的收藏与技能 |
-| `R-WS-12` 历史与权限 | `test_home_shelf.py`、`test_workbench_roles.py` | `home-files.cjs` | `KONE-REG-109` | 实际岗位变更后复核测试任务和知识权限 |
+| `R-WS-12` 历史与权限 | `test_home_shelf.py`、`test_home_context.py`、`test_workbench_roles.py`、`test_operation_guide.py` | `home-files.cjs`、`home-context.cjs` | `KONE-REG-109` | 核对输入区「历史对话」一年内最多 100 条、置顶与换号撤权。 |
 | `R-WS-13` 首页分流、消歧和模型建议 | `test_workspace_assistant.py` | `workspace-assistant.cjs` | `KONE-REG-116`、`KONE-REG-117` | 真实模型建议的准确性及费用需按当前模式另测 |
 | `R-WS-14` 进度、发版、缺陷和待办 | `test_desk_delivery.py`、`test_workspace_assistant.py` | `desk-delivery.cjs`、`workspace-assistant.cjs` | `KONE-REG-118`、`KONE-REG-119`、`KONE-REG-120`、`KONE-REG-121`、`KONE-REG-122` | 对照同一批隔离数据核实日期边界和跳转对象 |
 | `R-WS-15` 新建 PRD 与组织用例评审 | `test_workspace_assistant.py` | `workspace-assistant.cjs` | `KONE-REG-123` | 分别用产品和测试账号核对目标表单和取消行为 |
@@ -42,7 +42,7 @@
 | `R-WS-33` 岗位及文件授权 | `test_transfer_permissions.py`, `test_platform.py`, `test_operation_guide.py`, `test_execution_reports.py`, `test_report_archive.py` | `transfer-permissions.cjs`, `step-files.cjs`, `archive-knowledge.cjs`, `client-excel.cjs` | `KONE-REG-221`, `KONE-REG-222`, `KONE-REG-223`, `KONE-REG-234`, `KONE-REG-236`, `KONE-REG-262`, `KONE-REG-263` | 报告下载、归档须同时具备下载原件与导出用例权限。升级前清点无岗位账号及旧的下载链接。移除测试岗位后重新分配，核对下载和导出权限均未恢复 |
 | `R-WS-34` 跨来源需求全景 | `test_panorama.py`, `test_panorama_external.py`, `test_operation_guide.py` | `unified-panorama.cjs`, `story-desk.cjs` | `KONE-REG-237`, `KONE-REG-238` | 核对分页、账号和库隔离、关联资料及本地发版与禅道快照。 |
 | `R-WS-35` 本地与禅道需求关联 | `test_panorama.py`, `test_panorama_external.py`, `test_operation_guide.py` | `unified-panorama.cjs`, `story-desk.cjs` | `KONE-REG-239`, `KONE-REG-240` | 验证人工确认、取消、同类型与同库约束、冲突和权限回收。 |
-| `R-WS-36` 个人工作侧栏 | `test_home_context.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-269`、`KONE-REG-270`、`KONE-REG-290` | 核对收起、查找、对话右键菜单、置顶和删除边界、个人分组与研发项目权限。 |
+| `R-WS-36` 个人工作侧栏 | `test_home_context.py`、`test_operation_guide.py` | `home-context.cjs`、`home-recent.cjs` | `KONE-REG-269`、`KONE-REG-270`、`KONE-REG-290` | 核对「最近」按 30 条滚动追加、失败重试、标题版本搜索与项目筛选、置顶和右键菜单，验证删除分组时保留旧任务并拦截越权。 |
 | `R-WS-37` 继续原任务 | `test_home_context.py`、`test_home_shelf.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-271`、`KONE-REG-272`、`KONE-REG-304` | 按来源核对工作方法恢复、续接、重查、摘要与撤权后的隔离。 |
 | `R-WS-38` 以此新建 | `test_home_context.py`、`test_operation_guide.py` | `home-context.cjs` | `KONE-REG-273` | 核对新目标与复用方法，旧证据、结论、对话及授权均不带入。 |
 | `R-WS-39` 个人项目本地授权 | `test_home_local.py`、`test_workspace_device.py`、`test_workspace_index.py`、`test_operation_guide.py` | `home-local.cjs` | `KONE-REG-285`、`KONE-REG-286`、`KONE-REG-287` | 实机复核多选与取消、受限文件、切换账号及资料库、换设备、撤权与旧凭证。 |
@@ -201,7 +201,7 @@
 | `R-GOV-17` 模型传输和脱敏 | `test_gateway_safety.py`, `test_operation_guide.py`, `test_execution_trace.py` | `operation-guide.cjs`, `p0-workbench.cjs` | `KONE-REG-227`, `KONE-REG-228` | 模拟模型及切换授权，部署前另用虚构资料核对实际出口 |
 | `R-GOV-18` 安全事件 | `test_ai_safety.py`, `test_transfer_permissions.py`, `test_knowledge_acl.py` | `ai-security.cjs` | `KONE-REG-229`, `KONE-REG-234` | 事件含固定原因，不含对话原文。核对筛选、分页及配置入口 |
 | `R-GOV-19` 独立演示站和整场清理 | `test_demo_server.py`, `test_demo_delivery.py`, `test_demo_product.py`, `test_demo_testing.py` | `demo-workspace.cjs` | `KONE-REG-241` | 核对五种账号、首页查询与驾驶舱，验证普通成员、未确认或过期批次无法清理，确认后只清除本场 |
-| `R-GOV-20` 上下文保留策略 | `test_context_policy.py`、`test_home_context.py`、`test_context_suggestions.py`、`test_operation_guide.py` | `context-policy.cjs`、`home-context.cjs`、`context-suggestions.cjs` | `KONE-REG-274` 至 `KONE-REG-276`、`KONE-REG-293`、`KONE-REG-296` | 核对活跃与历史期限、管理员校验及冲突处理、知识和经验推荐范围与原记录。 |
+| `R-GOV-20` 上下文保留策略 | `test_context_policy.py`、`test_home_context.py`、`test_context_suggestions.py`、`test_operation_guide.py` | `context-policy.cjs`、`home-context.cjs`、`home-recent.cjs`、`context-suggestions.cjs` | `KONE-REG-274` 至 `KONE-REG-276`、`KONE-REG-293`、`KONE-REG-296` | 核对跨活跃期仍可见、365 天边界和较短完整历史期限、仅摘要排除、置顶不续期、管理冲突及原记录和推荐期限。 |
 | `R-GOV-21` 完整请求容量 | `test_request_budget.py`, `test_task_materials.py`, `test_source_windows.py`, `test_generation_evidence.py`, `test_gateway_safety.py`, `test_operation_guide.py` | — | `KONE-REG-315` | AC04 本机 32K 模拟输入、缩批及路由拦截。真实模型词表、图像用量和模板开销需按部署核实 |
 | `R-GOV-22` 任务计量与分组 | `test_request_budget.py`, `test_task_materials.py`, `test_interactive.py`, `test_operation_guide.py`, `test_insights.py`, `test_ai_activity.py` | `task-materials.cjs` | `KONE-REG-319` | AC10 比较分词估算、输出预留、已知与未知、回执去重及首页已有额度。服务商账单与真实观察期另验 |
 | `R-GOV-23` 离线对照与业务核验 | `test_reliability.py` | — | `KONE-REG-320` | AC11 合成回放验证对照条件、覆盖、执行及成本判定。独立人工标注、真实执行回读与审核证据另验 |

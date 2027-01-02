@@ -191,9 +191,10 @@ serve(Device(sys.argv[1],tmp/'index',picker=lambda _:tmp/next(dirs),file_picker=
     await page.keyboard.press('Escape');
     await menu.waitFor({state:'hidden'});
     await act('置顶');
-    await rail.getByRole('heading',{name:'置顶'}).waitFor();
+    const pinned=rail.locator('.hcx-row.pinned').filter({hasText:'次卡转赠怎么处理'});
+    await pinned.waitFor();
     await act('取消置顶');
-    await rail.getByRole('heading',{name:'置顶'}).waitFor({state:'hidden'});
+    await pinned.waitFor({state:'hidden'});
     await act('重命名');
     await dialog.getByLabel('任务标题').fill('会员卡核销边界');
     await click('保存修改');

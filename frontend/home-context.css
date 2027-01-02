@@ -17,7 +17,7 @@
 .hcx-rail button:disabled{opacity:.58;cursor:default}
 .hcx-rail svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
 .hcx-rail .hcx-icon{justify-content:center;color:var(--hx-quiet);flex:none;min-height:28px;padding:5px}
-.hcx-actions,#hcx-index,.hcx-search,.hcx-heading,.hcx-folder,.hcx-switch,.hcx-turn,.hcx-rail footer,.hcx-foot{display:flex;align-items:center}
+.hcx-actions,#hcx-index,.hcx-search,.hcx-heading,.hcx-folder,.hcx-rail footer,.hcx-foot{display:flex;align-items:center}
 .hcx-actions{gap:6px}
 .hcx-actions .hcx-icon,.hcx-rail.compact .hcx-actions button{padding:9px}
 .hcx-actions svg{width:18px;height:18px}
@@ -44,9 +44,11 @@
 .hcx-folder{border-radius:8px}
 .hcx-folder button:first-child{flex:1;min-width:0}
 .hcx-folder span,.hcx-task b,.hcx-task small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.hcx-switch{border-top:1px solid var(--hx-line);margin:14px 0 6px;padding-top:12px;gap:4px}
-.hcx-switch button{flex:1;justify-content:center;font-size:13px;min-height:30px;color:var(--hx-quiet)}
-.hcx-switch button[aria-pressed=true],.hcx-folder.chosen,.hcx-task[aria-current=true]{background:var(--hx-wash);color:var(--hx-blue);font-weight:600}
+.hcx-rows{border-top:1px solid var(--hx-line);margin-top:14px;padding-top:10px}
+.hcx-rail .hcx-more{width:100%;justify-content:center;font-size:13px;color:var(--hx-blue)}
+.hcx-rail .hcx-error button{display:inline-flex;color:var(--hx-blue);padding-block:0;min-height:28px}
+.hcx-folder.chosen,.hcx-task[aria-current=true]{background:var(--hx-wash);color:var(--hx-blue);font-weight:600}
+.hcx-row.pinned .hcx-task svg{color:var(--hx-blue)}
 .hcx-row{position:relative}
 .hcx-rail .hcx-task{width:100%;padding:8px 32px 8px 9px;align-items:flex-start}
 .hcx-row.chosen .hcx-task,.hcx-row:hover .hcx-task{background:var(--hx-wash)}
@@ -66,8 +68,7 @@
 .hcx-task span{min-width:0}
 .hcx-task b{font-weight:500}
 .hcx-task small{color:var(--hx-quiet);font-size:12px;padding-top:2px;font-weight:400}
-.hcx-rows h3:not(:first-child){margin-top:8px}
-.hcx-turn,.hcx-rail footer{justify-content:space-between;font-size:12px;color:var(--hx-quiet)}
+.hcx-rail footer{justify-content:space-between;font-size:12px;color:var(--hx-quiet)}
 .hcx-rail footer{border-top:1px solid var(--hx-line);padding:8px 0 8px 7px}
 .hcx-dialog.el-dialog{display:flex;flex-direction:column;max-height:88vh;max-height:88dvh;margin-bottom:0}
 .hcx-dialog .el-dialog__body{overflow:auto;overscroll-behavior:contain;color:var(--hx-ink);line-height:1.65;overflow-wrap:anywhere;padding:2px 5px}

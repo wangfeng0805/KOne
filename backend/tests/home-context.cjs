@@ -4,11 +4,12 @@ const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
 const {once} = require('node:events');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const {createInterface} = require('node:readline');
 const {launch} = require('../runner/transfer.cjs');
 
-const boot = `
+const boot = seed => `
 from datetime import timedelta
 import socket, uvicorn
 from app.main import app
@@ -27,18 +28,8 @@ with SessionLocal() as db:
     ensure_admin(db)
     owner = db.query(User).filter_by(username='qa_lead').one().id
     db.add(Library(id=1, name='测试组标准产品测试用例库'))
-    db.add(Project(id=11, product='会员卡', title='次卡转赠', settings=dict(
-        roles={str(owner):['产品','测试']}, pm=owner, modules=['次卡'], project_status='进行中', shared=0)))
     db.flush()
-    folder=HomeFolder(owner_id=owner, library_id=1, name='待清理项目')
-    db.add(folder)
-    db.flush()
-    db.add(Entry(id=123, project_id=11, kind='stories', fields=dict(title='次卡跨端转赠', status='开发中',
-           priority=2, module='次卡', creator=owner, assignee=owner)))
-    for days in (181, 366):
-        db.add(HomeTask(owner_id=owner, library_id=1, title=f'旧任务{days}', updated=now()-timedelta(days=days),
-                        folder_id=folder.id if days==366 else None, pinned=days==366,
-                        turns=[dict(role='user', text='旧任务的范围')]))
+${seed}
     db.commit()
 
 sock = socket.socket()
@@ -47,13 +38,13 @@ print(sock.getsockname()[1], flush=True)
 uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
 `;
 
-async function main() {
+async function runHomeTest(seed, run) {
   const cwd = path.resolve(__dirname, '..');
-  const tmp = fs.mkdtempSync(path.join(cwd, '.home-context-test-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'home-context-test-'));
   const env = {...process.env, TMPDIR:tmp, KASIQA_TEST_MODE:'1',
     KASIQA_TEST_USER:'qa_lead', KASIQA_TEST_PASSWORD:'qa_fixture_123'};
   delete env.DATABASE_URL;
-  const proc = spawn(env.KASI_PYTHON || 'python3', ['-B','-c',boot], {cwd, env, stdio:['ignore','pipe','inherit']});
+  const proc = spawn(env.KASI_PYTHON || 'python3', ['-B','-c',boot(seed)], {cwd, env, stdio:['ignore','pipe','inherit']});
   let browser;
   try {
     const lines=createInterface({input:proc.stdout});
@@ -72,6 +63,33 @@ async function main() {
     assert.ok(login.ok());
     const {token}=await login.json();
     await page.addInitScript(t=>{localStorage.setItem('tc_token',t);localStorage.setItem('kasi.uiStyle','ai')},token);
+    await run({page,origin,token,errors,questions});
+  } finally {
+    await browser?.close();
+    if (proc.exitCode===null && proc.signalCode===null && proc.pid){
+      proc.kill();
+      await once(proc,'exit');
+    }
+    fs.rmSync(tmp,{recursive:true,force:true});
+  }
+}
+
+const homeSeed = `
+    db.add(Project(id=11, product='会员卡', title='次卡转赠', settings=dict(
+        roles={str(owner):['产品','测试']}, pm=owner, modules=['次卡'], project_status='进行中', shared=0)))
+    db.flush()
+    folder=HomeFolder(owner_id=owner, library_id=1, name='待清理项目')
+    db.add(folder)
+    db.flush()
+    db.add(Entry(id=123, project_id=11, kind='stories', fields=dict(title='次卡跨端转赠', status='开发中',
+           priority=2, module='次卡', creator=owner, assignee=owner)))
+    for days in (181, 366):
+        db.add(HomeTask(id=days, owner_id=owner, library_id=1, title=f'旧任务{days}', updated=now()-timedelta(days=days),
+                        folder_id=folder.id if days==366 else None, pinned=days==366,
+                        turns=[dict(role='user', text='旧任务的范围')]))
+`;
+
+async function main({page,origin,token,errors,questions}) {
     const detail=async key=>{
       const res=await page.request.get(origin+'/api/home/contexts/'+key+'?library_id=1',{
         headers:{Authorization:'Bearer '+token}});
@@ -79,7 +97,7 @@ async function main() {
       return res.json();
     };
     const capture=async name=>{
-      if(env.KONE_UI_OUTPUT)await page.screenshot({animations:'disabled',path:path.join(env.KONE_UI_OUTPUT,'home-context-'+name+'.png')});
+      if(process.env.KONE_UI_OUTPUT)await page.screenshot({animations:'disabled',path:path.join(process.env.KONE_UI_OUTPUT,'home-context-'+name+'.png')});
     };
     const rail=page.locator('.hcx-rail');
     const home=page.locator('.ai-native-home');
@@ -107,30 +125,33 @@ async function main() {
     await page.reload();
     await side('展开侧栏');
     await side('常用工具');
+    assert.equal(await button('打开历史对话',rail).count(),0);
     await side('打开常用提问');
     await page.locator('.hc-panel:visible').waitFor();
     await page.keyboard.press('Escape');
     await page.locator('.hc-panel:visible').waitFor({state:'hidden'});
     await side('常用工具');
-    await side('历史');
+    const search=rail.getByLabel('搜索任务标题或版本');
+    await rail.getByRole('heading',{name:'最近',exact:true}).waitFor();
+    for(const label of ['历史','最近','上一页','下一页']) assert.equal(await button(label,rail).count(),0);
+    await rail.locator('footer').getByText(/最长支持一年/).waitFor();
     await preview('旧任务181');
-    await button('继续原任务',dialog).waitFor();
-    await close();
-    await rightClick('旧任务366');
-    assert.ok(await action('重命名').isDisabled());
-    await action('取消置顶').waitFor();
+    await click('继续原任务');
+    await home.locator('.hc-turn.user').getByText('旧任务的范围',{exact:true}).waitFor();
+    assert.equal(questions.length,0);
+    await side('新任务');
+    await home.locator('.hc-turn.user').waitFor({state:'hidden'});
+    await rightClick('旧任务181');
     await page.keyboard.press('Escape');
     await menu.waitFor({state:'hidden'});
-    assert.ok(await row('旧任务366').evaluate(el=>document.activeElement===el));
-    await preview('旧任务366');
-    assert.equal(await button('继续原任务',dialog).count(),0);
-    assert.doesNotMatch(await dialog.innerText(),/旧任务的范围/);
-    await button('以此新建',dialog).waitFor();
-    await click('取消置顶');
-    await button('取消置顶',dialog).waitFor({state:'hidden'});
-    await click('移出项目');
-    await button('移出项目',dialog).waitFor({state:'hidden'});
-    await close();
+    assert.ok(await row('旧任务181').evaluate(el=>document.activeElement===el));
+    const expired=await detail('task:366');
+    assert.ok(expired.archived && expired.pinned && expired.folder_id && !expired.turns.length);
+    assert.equal(await row('旧任务366').count(),0);
+    await search.fill('旧任务366');
+    await rail.getByText(/没有找到匹配/).waitFor();
+    await search.clear();
+    await row('旧任务181').waitFor();
 
     // Select a personal project first. Its membership does not grant new access to the linked project.
     await side('新建项目');
@@ -161,9 +182,9 @@ async function main() {
     await close();
     await page.reload();
     await row('次卡转赠回归').waitFor();
-    await rail.getByRole('heading',{name:'置顶'}).waitFor();
+    const pin=rail.locator('.hcx-row.pinned').filter({hasText:'次卡转赠回归'});
+    await pin.waitFor();
     await capture('desktop');
-    const search=rail.getByLabel('搜索任务标题或版本');
     await search.fill('不存在的任务');
     await rail.getByText(/没有找到匹配/).waitFor();
     await search.fill('v2.6');
@@ -218,11 +239,11 @@ async function main() {
     await rightClick('次卡转赠回归');
     await capture('menu');
     await action('取消置顶').click();
-    await rail.getByRole('heading',{name:'置顶'}).waitFor({state:'hidden'});
+    await pin.waitFor({state:'hidden'});
     assert.equal((await detail(thread.key)).pinned,false);
     await rightClick('次卡转赠回归');
     await action('置顶').click();
-    await rail.getByRole('heading',{name:'置顶'}).waitFor();
+    await pin.waitFor();
     assert.equal((await detail(thread.key)).pinned,true);
     await rightClick('新版转赠复核');
     await input.click();
@@ -274,18 +295,46 @@ async function main() {
     await side('收起侧栏');
     await page.setViewportSize({width:1440,height:960});
 
-    // Removing an empty project must preserve the user's input and unbind the composer.
+    // A hidden record must survive removal of its folder. Unsaved input must survive too.
     await side('待清理项目');
     await side('新任务');
     await input.fill('查研发进度');
     await side('编辑项目 待清理项目');
     await click('删除项目');
-    await button('确认删除',page.locator('.write-confirm:visible')).click();
+    const confirmation=page.locator('.write-confirm:visible');
+    await confirmation.getByText(/请先移出近期任务。超出「最近」展示范围的任务会自动移出项目，原任务和业务记录保留。/).waitFor();
+    await button('取消',confirmation).hover();
+    await capture('delete-folder');
+    await button('取消',confirmation).click();
+    assert.equal((await detail(expired.key)).folder_id,expired.folder_id);
+    await click('删除项目');
+    await button('确认删除',confirmation).click();
     await button('待清理项目',rail).waitFor({state:'hidden'});
+    const detached=await detail(expired.key);
+    assert.ok(detached.archived && detached.pinned && !detached.folder_id && !detached.turns.length);
+    assert.equal(detached.title,expired.title);
     assert.equal(await input.inputValue(),'查研发进度');
     const fresh=page.waitForResponse(r=>r.url()===origin+'/api/home/assistant');
     await input.press('Enter');
     assert.equal((await (await fresh).json()).thread.folder_id,0);
+
+    // A second tab removes an empty folder. Drop its stale ID without discarding the draft.
+    const headers={Authorization:'Bearer '+token};
+    const folders=origin+'/api/home/contexts/folders';
+    const transient=await (await page.request.post(folders+'?library_id=1',{
+      headers,data:{name:'临时分组'}})).json();
+    await side('刷新任务列表');
+    await side('临时分组');
+    await rail.getByText(/此项目暂无近期任务/).waitFor();
+    assert.ok((await page.request.delete(folders+'/'+transient.id+'?library_id=1&revision='+transient.revision,{headers})).ok());
+    await input.fill('查研发进度');
+    await side('刷新任务列表');
+    await button('临时分组',rail).waitFor({state:'hidden'});
+    assert.equal(await input.inputValue(),'查研发进度');
+    const recovered=page.waitForResponse(origin+'/api/home/assistant');
+    await input.press('Enter');
+    assert.equal((await (await recovered).json()).thread.folder_id,0);
+    assert.deepEqual(errors.splice(0),['404 /api/home/contexts']);
 
     // Validate wiring of the actual admin dialog as well as the resulting home visibility.
     await button('平台管理').click();
@@ -307,7 +356,7 @@ async function main() {
     await page.keyboard.press('Escape');
     await settings.waitFor({state:'hidden'});
     await button('首页',page.locator('.workspace-nav')).click();
-    await rail.getByText(/活跃 200 天/).waitFor();
+    await rail.locator('footer').getByText(/最长支持一年/).waitFor();
     await row('旧任务181').waitFor();
 
     // A local PRD creates one pending QA job. Reopening it via its personal project
@@ -350,13 +399,7 @@ async function main() {
     assert.deepEqual(qaCalls,['/api/home/documents/test-job']);
     assert.deepEqual(errors,[]);
     console.log('PASS home context, project, restore, safe fork, expiry, narrow layout, admin policy, PRD job resume');
-  } finally {
-    await browser?.close();
-    if (proc.exitCode===null && proc.signalCode===null && proc.pid){
-      proc.kill();
-      await once(proc,'exit');
-    }
-    fs.rmSync(tmp,{recursive:true,force:true});
-  }
 }
-main().catch(e=>{ console.error(e); process.exitCode=1 });
+
+module.exports = {runHomeTest};
+if (require.main===module) runHomeTest(homeSeed, main).catch(e=>{ console.error(e); process.exitCode=1 });

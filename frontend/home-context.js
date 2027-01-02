@@ -3,7 +3,7 @@
 window.HomeContext = (() => {
   const {ref, computed, watch, onBeforeUnmount, nextTick, h} = Vue;
   const labels = {chat:'首页对话',job:'测试任务',product:'产品问题',document:'文档分析',import:'导入记录'};
-  const tools = {prompt:'常用提问',skill:'技能',recent:'历史对话',all:'全部功能',memory:'我的记忆'};
+  const tools = {prompt:'常用提问',skill:'技能',all:'全部功能',memory:'我的记忆'};
   const icons = {
     pane:'M3 3h18v18H3zM9 3v18', add:'M5 12h14M12 5v14',
     write:'M20 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h7M8 16l1-4 10-10 3 3-10 10z',
@@ -19,7 +19,13 @@ window.HomeContext = (() => {
   };
   const HcxIcon = ({name}) => h('svg',{viewBox:'0 0 24 24','aria-hidden':true},
     h('path',{d:icons[name]||icons.chat,'stroke-width':name==='more'?3.5:1.75}));
-  const stamp = value => value ? new Date(value).toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'}) : '';
+  const shortDate = new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric'});
+  const fullDate = new Intl.DateTimeFormat('zh-CN');
+  function stamp(value){
+    if(!value)return '';
+    const date=new Date(value);
+    return (date.getFullYear()===new Date().getFullYear()?shortDate:fullDate).format(date);
+  }
   const days = n => n ? n+' 天' : '长期';
   const blank = () => ({items:[],total:0,folders:[],projects:[],policy:null});
   const pageSize=30;
@@ -51,17 +57,11 @@ window.HomeContext = (() => {
       }
 
       const visibleTools=computed(()=>p.capabilities.length?tools:{skill:tools.skill,all:tools.all,memory:tools.memory});
-      const data=ref(blank()), query=ref(''), scope=ref('active'), folderId=ref(0), page=ref(1);
+      const data=ref(blank()), query=ref(''), folderId=ref(0);
+      const appending=ref(false), sentinel=ref(null);
       const loading=ref(false), problem=ref(''), more=ref(false), searchBox=ref(null), scroll=ref(null);
       const folder=id=>data.value.folders.find(f=>f.id===id);
       const visibleFolders=computed(()=>data.value.folders.filter((f,i)=>i<4 || f.id===folderId.value || more.value));
-      const pages=computed(()=>Math.ceil(data.value.total/pageSize));
-      const groups=computed(()=>{
-        const rows=data.value.items;
-        if(query.value.trim()) return [{name:'搜索结果',rows}];
-        if(scope.value==='history') return [{name:'历史',rows}];
-        return [{name:'置顶',rows:rows.filter(r=>r.pinned)},{name:'最近',rows:rows.filter(r=>!r.pinned)}];
-      });
       const mode=ref(''), detail=ref(null), form=ref({}), saving=ref(false), error=ref('');
       const currentFolder=computed(()=>folder(detail.value?.folder_id));
       const dialogTitle=computed(()=>({
@@ -127,35 +127,72 @@ window.HomeContext = (() => {
         mode.value='rename'; error.value='';
       }
 
-      async function refresh(){
+      function refresh(){
         clearTimeout(timer);
-        const request=++fetchId, q=query.value.trim();
-        loading.value=true; problem.value='';
+        if(scroll.value)scroll.value.scrollTop=0;
+        return fetchList(false);
+      }
+      function loadMore(){
+        if(!loading.value&&!appending.value&&data.value.has_more)return fetchList(true);
+      }
+      // Observe only the end of this rail, including when the mobile drawer reopens.
+      // Keep a keyboard-accessible button as a fallback on browsers without an observer.
+      watch(sentinel,(el,_,cleanup)=>{
+        if(!el||!window.IntersectionObserver)return;
+        const observer=new IntersectionObserver(([entry])=>{
+          if(entry.isIntersecting&&el===sentinel.value&&open.value)loadMore();
+        },{root:scroll.value,rootMargin:'0px 0px 150px'});
+        observer.observe(el);
+        cleanup(()=>observer.disconnect());
+      },{flush:'post'});
+      async function fetchList(append){
+        const request=++fetchId;
+        const params={scope:'recent',q:query.value.trim(),folder_id:folderId.value,page_size:pageSize};
+        if(append)params.after=data.value.items.at(-1).key;
+        loading.value=!append; appending.value=append; problem.value='';
         try{
-          const list=await read(url('',{q,folder_id:folderId.value,scope:q?'all':scope.value,page:page.value,page_size:pageSize}));
+          const list=await read(url('',params));
           if(request!==fetchId)return;
+          if(append){
+            const seen=new Set(data.value.items.map(r=>r.key));
+            // Another window may have moved the anchor or removed a task from this list.
+            // Restart instead of rendering stale rows or requesting the same batch again.
+            if(list.policy.history_days!==data.value.policy.history_days||list.total<data.value.total||
+              list.items.some(r=>seen.has(r.key))){
+              clearRows();
+              return refresh();
+            }
+            list.items=data.value.items.concat(list.items);
+          }
           data.value=list;
           if(folderId.value&&!folder(folderId.value))return selectFolder(0);
-          if(page.value>1&&page.value>pages.value)return turnPage(pages.value||1);
         }catch(e){
-          if(request===fetchId){
-            if(folderId.value && e.status===404)return selectFolder(0);
-            problem.value=e.message; data.value=blank();
+          if(request!==fetchId)return;
+          if(folderId.value&&e.status===404){
+            if(p.state.folderId===folderId.value&&!p.state.threadKey)p.state.folderId=0;
+            return selectFolder(0);
           }
-        }finally{if(request===fetchId)loading.value=false}
+          // The anchor may have expired, moved or become inaccessible since the last batch.
+          if(append&&e.status===409){
+            clearRows();
+            return refresh();
+          }
+          if(!append||e.status===401||e.status===403)data.value=blank();
+          problem.value=data.value.items.length?'加载更多任务失败。':e.message||'加载任务失败。';
+        }finally{
+          if(request===fetchId)loading.value=appending.value=false;
+        }
       }
       expose({refresh,folder,editFolder});
-      function turnPage(n){
-        page.value=n;
-        if(scroll.value)scroll.value.scrollTop=0;
-        refresh();
-      }
-      function selectScope(s){
-        scope.value=s; query.value=''; turnPage(1);
+      function clearRows(){
+        data.value={...data.value,items:[],has_more:false,total:0};
+        loading.value=true; appending.value=false; problem.value='';
       }
       function selectFolder(id){
         folderId.value=id;
-        selectScope('active');
+        query.value='';
+        clearRows();
+        refresh();
       }
       // A task can also be resumed from history, without clicking its project.
       watch(()=>p.state.folderId,id=>{
@@ -172,7 +209,7 @@ window.HomeContext = (() => {
       }
       function search(){
         ++fetchId; clearTimeout(timer);
-        loading.value=true; timer=setTimeout(()=>turnPage(1),220);
+        clearRows(); timer=setTimeout(refresh,220);
       }
       function focusSearch(){
         if(!open.value)toggle();
@@ -301,11 +338,11 @@ window.HomeContext = (() => {
       }
       function remove(project,row=project?form.value:detail.value){
         mutate(async valid=>{
-          const msg=project?'仅可删除空项目，项目知识也会一并删除。若已授权，请先在各设备的「本地资料」移除来源以清理索引。':
+          const msg=project?'项目知识将一并删除。请先移出近期任务。超出「最近」展示范围的任务会自动移出项目，原任务和业务记录保留。若已授权，请先在各设备的「本地资料」移除来源以清理索引。':
             '个人历史删除后无法恢复。已有业务记录将保留。';
           if(!await p.confirmWrite('确定删除「'+(project?row.name:row.title)+'」？'+msg,
             project?'删除项目':'删除个人历史','确认删除')||!valid())return;
-          await write(url(project?'/folders/'+row.id:taskPath(row),{revision:row.revision}),'DELETE');
+          await write(url(project?'/folders/'+row.id:taskPath(row),{revision:row.revision,...(project?{detach_expired:true}:{})}),'DELETE');
           if(!valid())return;
           close();
           // A blank task can still be pointing at the just-deleted empty folder.
@@ -321,8 +358,8 @@ window.HomeContext = (() => {
         close(); runTool('assets');
       }
       return {labels,stamp,days,visibleTools,narrow,open,drawer,toolOpen,toggle,runTool,focusSearch,searchBox,scroll,
-        data,query,scope,folderId,folder,currentFolder,visibleFolders,more,groups,page,pages,loading,problem,search,refresh,
-        turnPage,selectFolder,enterFolder,selectScope,mode,dialogTitle,form,detail,saving,error,preview,editFolder,editTask,close,
+        data,query,folderId,folder,currentFolder,visibleFolders,more,loading,appending,sentinel,problem,search,refresh,
+        loadMore,enterFolder,mode,dialogTitle,form,detail,saving,error,preview,editFolder,editTask,close,
         menu,menuBox,showMenu,dismissMenu,menuAction,stepMenu,renameInput,editor,granting,
         start,resume,saveTask,saveFolder,remove,assets};
     },
@@ -340,7 +377,7 @@ window.HomeContext = (() => {
           <label class="hcx-search">
             <hcx-icon name="search"/>
             <input type="search" v-model="query" ref="searchBox" aria-label="搜索任务标题或版本" placeholder="搜索任务标题或版本"
-              maxlength="100" @input="search" @keydown.enter.prevent="turnPage(1)">
+              maxlength="100" @input="search" @keydown.enter.prevent="refresh">
           </label>
           <div ref="scroll" class="hcx-scroll" @scroll="dismissMenu()">
             <button class="hcx-tools" :aria-expanded="toolOpen" @click="toolOpen=!toolOpen">
@@ -363,44 +400,36 @@ window.HomeContext = (() => {
             </div>
             <button v-if="data.folders.length>4" class="hcx-fold" @click="more=!more">{{more?'收起项目':'查看全部 '+data.folders.length+' 个项目'}}</button>
             <p class="hcx-note" v-if="!loading&&!problem&&!data.folders.length">用项目归类任务，添加本地文件和文件夹。</p>
-            <div class="hcx-switch" role="group" aria-label="任务范围">
-              <button :aria-pressed="scope==='active'&&!query.trim()" @click="selectScope('active')">最近</button>
-              <button :aria-pressed="scope==='history'&&!query.trim()" @click="selectScope('history')">历史</button>
-            </div>
-            <div v-if="problem" class="hcx-error" role="alert">{{problem}}<button @click="refresh">重试</button></div>
-            <div v-else :aria-busy="loading" class="hcx-rows">
-              <template v-for="group in groups" :key="group.name">
-                <h3 v-if="group.rows.length&&((groups.length>1&&groups[0].rows.length)||query.trim())">
-                  {{group.name}}<span v-if="query.trim()"> · {{data.total}}</span>
-                </h3>
-                <div v-for="r in group.rows" :key="r.key" class="hcx-row" :class="{chosen:menu?.row.key===r.key}">
-                  <button class="hcx-task" :aria-current="state.threadKey===r.key?'true':null"
-                    :title="r.title" :disabled="loading||saving" @click="preview(r)"
-                    @contextmenu.prevent="showMenu(r,$event)" @keydown.shift.f10.prevent="showMenu(r,$event)"
-                    @keydown.context-menu.prevent="showMenu(r,$event)">
-                    <hcx-icon :name="r.pinned?'pin':r.kind==='import'?'document':r.kind"/>
-                    <span><b>{{r.title}}</b>
-                      <small>{{r.archived?'仅摘要':labels[r.kind]}}{{r.version?' · '+r.version:''}} · {{stamp(r.updated)}}</small>
-                    </span>
-                  </button>
-                  <button class="hcx-icon" :aria-label="'对话操作 '+r.title" title="对话操作" aria-haspopup="menu"
-                    :aria-expanded="menu?.row.key===r.key" :disabled="loading||saving"
-                    @click="showMenu(r,$event)" @contextmenu.prevent="showMenu(r,$event)"><hcx-icon name="more"/></button>
-                </div>
-              </template>
-              <p class="hcx-note" v-if="loading&&!data.items.length" role="status">正在加载任务…</p>
-              <p class="hcx-note" v-else-if="!data.items.length">
-                {{query.trim()?'没有找到匹配的任务，试试其他标题或版本。':scope==='history'?'暂无历史任务。':folderId?'此项目暂无活跃任务，点「新任务」开始。':'开始对话后，可以在这里继续任务。'}}
-              </p>
-              <div v-if="pages>1" class="hcx-turn">
-                <button :disabled="page===1||loading" @click="turnPage(page-1)">上一页</button>{{page}} / {{pages}}
-                <button :disabled="page===pages||loading" @click="turnPage(page+1)">下一页</button>
+            <div class="hcx-rows" :aria-busy="loading||appending">
+              <h3 v-if="query.trim()">搜索结果<span v-if="!loading&&!problem"> · {{data.total}}</span></h3>
+              <h3 v-else>最近</h3>
+              <div v-for="r in data.items" :key="r.key" class="hcx-row" :class="{chosen:menu?.row.key===r.key,pinned:r.pinned}">
+                <button class="hcx-task" :aria-current="state.threadKey===r.key?'true':null"
+                  :title="r.title" :disabled="loading||saving" @click="preview(r)"
+                  @contextmenu.prevent="showMenu(r,$event)" @keydown.shift.f10.prevent="showMenu(r,$event)"
+                  @keydown.context-menu.prevent="showMenu(r,$event)">
+                  <hcx-icon :name="r.pinned?'pin':r.kind==='import'?'document':r.kind"/>
+                  <span><b>{{r.title}}</b>
+                    <small>{{labels[r.kind]}}{{r.version?' · '+r.version:''}} · {{stamp(r.updated)}}</small>
+                  </span>
+                </button>
+                <button class="hcx-icon" :aria-label="'对话操作 '+r.title" title="对话操作" aria-haspopup="menu"
+                  :aria-expanded="menu?.row.key===r.key" :disabled="loading||saving"
+                  @click="showMenu(r,$event)" @contextmenu.prevent="showMenu(r,$event)"><hcx-icon name="more"/></button>
               </div>
+              <div v-if="problem" class="hcx-error" role="alert">
+                {{problem}}<button @click="data.items.length?loadMore():refresh()">重试</button>
+              </div>
+              <p class="hcx-note" v-else-if="appending||loading" role="status">{{appending?'正在加载更多任务…':'正在加载任务…'}}</p>
+              <p class="hcx-note" v-else-if="!data.items.length">
+                {{query.trim()?'没有找到匹配的任务，试试其他标题或版本。':folderId?'此项目暂无近期任务，点「新任务」开始。':'开始对话后，可以在这里继续任务。'}}
+              </p>
+              <button v-else-if="data.has_more" class="hcx-more" ref="sentinel" @click="loadMore">加载更多</button>
             </div>
           </div>
           <footer>
-            <span v-if="data.policy" :title="'项目知识 '+days(data.policy.knowledge_days)+' · 已审核经验 '+days(data.policy.experience_days)">
-              活跃 {{days(data.policy.active_days)}} · 历史 {{days(data.policy.history_days)}}
+            <span v-if="data.policy" :title="'按最后活动时间计算，最长支持一年（365 天） · 项目知识 '+days(data.policy.knowledge_days)+' · 已审核经验 '+days(data.policy.experience_days)">
+              {{data.policy.history_days<365?'最近 '+days(data.policy.history_days):'最长支持一年'}}
             </span>
             <button @click="refresh" :disabled="loading" title="刷新任务列表" aria-label="刷新任务列表" class="hcx-icon"><hcx-icon name="refresh"/></button>
           </footer>

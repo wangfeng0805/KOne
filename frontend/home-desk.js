@@ -511,7 +511,7 @@ window.HomeDesk = (() => {
             </template>
             <p v-if="loading">正在读取…</p>
             <p v-else-if="!visible.length && (panel!=='skill'||(!search&&capabilities.length))">{{search?'没有匹配的记录':'暂无个人记录'}}</p>
-            <small v-if="panel==='recent'">可查看最近 100 条首页记录{{canQa?'和测试任务':''}}。产品问题需重新提问以核对最新授权。</small>
+            <small v-if="panel==='recent'">这里最多显示 100 条，最长支持一年。更多记录请在侧栏「最近」向下滚动。产品问题需重新提问以核对最新授权。</small>
           </div>
         </template>
         <template #footer v-if="panel==='skill'&&!editing">

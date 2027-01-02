@@ -117,7 +117,7 @@ node backend/tests/operation-guide.cjs
 
 ## 首页工作侧栏、上下文保留与推荐参考
 
-`KONE-REG-269` 至 `KONE-REG-276` 覆盖个人项目、续接、复用和管理员策略。用独立测试库准备两个成员、两个管理员、可撤权的研发项目、不同活动时间的任务及已审核与待审核的测试资产。仅使用虚构材料，不调真实模型。分别检查原业务记录、历史索引和可续接内容，变更保留天数后复查推荐与原始资料。
+`KONE-REG-109`、`KONE-REG-269` 至 `KONE-REG-276`、`KONE-REG-290` 覆盖「最近」、历史对话弹窗、个人项目、续接、复用和管理员策略。侧栏最长支持一年。固定时间核对 365 天边界和较短的完整历史期限，准备跨三批的记录验证滚动追加、失败重试和筛选。用独立测试库准备两个成员、两个管理员、可撤权的研发项目、不同活动时间的任务及已审核与待审核的测试资产。仅使用虚构材料，不调真实模型。分别检查原业务记录、历史索引和可续接内容，变更保留天数后复查推荐与原始资料。
 
 新增的 `KONE-REG-291` 至 `KONE-REG-296` 核对新任务推荐与确认复用。准备同名跨项目任务、不同版本的测试经验和 30 天前的项目知识，检查初次预览、确认后重开、失效重选和手动插入。用模拟请求核对发送内容，分开记录任务数量、草稿编号、引用及原记录。
 
@@ -127,7 +127,7 @@ node backend/tests/operation-guide.cjs
 (
   set -e
   (cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_home_context.py tests/test_context_policy.py tests/test_context_suggestions.py tests/test_operation_guide.py)
-  for scenario in home-context context-policy context-suggestions operation-guide
+  for scenario in home-context home-recent context-policy context-suggestions operation-guide
   do
     env -u DATABASE_URL KASIQA_TEST_MODE=1 KASI_PYTHON="$PWD/.venv/bin/python" node "backend/tests/$scenario.cjs"
   done
