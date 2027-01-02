@@ -244,10 +244,31 @@ const RegressionSuggestions = {
     </section>`
 };
 
+const RuleExcerpt = {
+  components: { ProductDocument: window.ProductDocument || { props: ['text'], template: '<div style="white-space:pre-wrap">{{text}}</div>' } },
+  props: ['source', 'api'],
+  setup(props) {
+    const { ref, watch, onBeforeUnmount } = Vue;
+    const media = ref(null);
+    function rebuild() {
+      media.value?.dispose?.();
+      media.value = null;
+      if (props.api && window.ProductMedia && props.source?.local_url && props.source?.images?.length) {
+        media.value = window.ProductMedia.open(props.api, props.source.local_url, props.source.images);
+      }
+    }
+    watch(() => [props.source?.local_url, props.source?.images], rebuild, { immediate: true });
+    onBeforeUnmount(() => media.value?.dispose?.());
+    return { media };
+  },
+  template: `<div class="cr-excerpt cr-rich"><product-document :text="source?.text || ''" :media="media" /></div>`
+};
+
 // A row stays local until its server-owned sources and candidates have been rechecked.
 window.CoverageReview = {
-  components:{ScenarioReview,RegressionSuggestions,CaseStep:window.JobProcess?.Step||{template:'<slot/>'},JobProcess:window.JobProcess?.Timeline,SharedDecisions:window.SharedDecisions},
-  props: ['card', 'busy', 'label', 'historical', 'delegated', 'openDeferred', 'reviewMatrix','api','flow'],
+  components:{ScenarioReview,RegressionSuggestions,RuleExcerpt,CaseFileImage:window.CaseFileImage||{template:'<span></span>'},CaseStep:window.JobProcess?.Step||{template:'<slot/>'},JobProcess:window.JobProcess?.Timeline,SharedDecisions:window.SharedDecisions},
+  props: ['card', 'busy', 'label', 'historical', 'delegated', 'openDeferred', 'reviewMatrix','api','flow','token'],
+  inject: { viewAttachment: { default: () => () => {} } },
   emits: ['decide', 'refresh', 'recover', 'refine', 'scenarios', 'flows', 'risk', 'impact', 'pause', 'submit', 'open'],
   setup(props, {emit}) {
     const {computed, ref, watch, nextTick} = Vue;
@@ -620,10 +641,87 @@ window.CoverageReview = {
       rows.value.unshift(...added);
       locate({row:added[0]});
     }
+    const isManual = r => Boolean(r && (r.id.startsWith('new-') || r.manual ||
+      (r.source === '人工补录' && r.dimension === '人工补录' && !r._requiredId && !r.required_id)));
+    function removeManual(r) {
+      if (readonly.value || !isManual(r)) return;
+      const idx = rows.value.indexOf(r);
+      if (idx < 0) return;
+      if (!r.id.startsWith('new-') && rows.value.length <= 1) {
+        return ElementPlus.ElMessage.warning('至少保留一个测试点');
+      }
+      rows.value.splice(idx, 1);
+      if (editorRow.value === r) editorRow.value = null;
+      if (!r.id.startsWith('new-')) localChanges.value = true;
+    }
+    const editorRow = ref(null);
+    function openEditor(r) {
+      if (!r) return;
+      editorRow.value = r;
+    }
+    function closeEditor() {
+      editorRow.value = null;
+    }
+    const uploadingStepFile = ref(false);
+    const stepFileInput = ref(null);
+    let stepUploadRow = null;
+    const isImageFile = f => Boolean(f && ((f.mime || f.mime_type || '').startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.filename || '')));
+    function triggerStepUpload(r) {
+      if (readonly.value || uploadingStepFile.value || !props.api) return;
+      stepUploadRow = r;
+      if (stepFileInput.value) { stepFileInput.value.value = ''; stepFileInput.value.click(); }
+    }
+    async function uploadStepFiles(r, fileList) {
+      const files = Array.from(fileList || []);
+      if (!r || !files.length || readonly.value || uploadingStepFile.value || !props.api) return;
+      if ((r.attachment_ids?.length || 0) + files.length > 20) {
+        return ElementPlus.ElMessage.warning('单个测试点最多关联 20 个步骤附件');
+      }
+      uploadingStepFile.value = true;
+      try {
+        for (const f of files) {
+          const isImg = (f.type || '').startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name || '');
+          const fd = new FormData();
+          fd.append('file', f);
+          fd.append('kind', isImg ? 'image' : 'other');
+          const att = await props.api('/api/attachments', { method: 'POST', body: fd });
+          if (!r.attachment_ids) r.attachment_ids = [];
+          if (!r.attachments) r.attachments = [];
+          if (!r.attachment_ids.includes(att.id)) {
+            r.attachment_ids.push(att.id);
+            r.attachments.push({ id: att.id, filename: att.filename, mime: att.mime || att.mime_type || f.type || '', size: att.size || att.size_bytes || f.size || 0 });
+          }
+        }
+        edit(r);
+        ElementPlus.ElMessage.success(`已添加 ${files.length} 个步骤附件`);
+      } finally {
+        uploadingStepFile.value = false;
+      }
+    }
+    function onStepFilePicked(e) {
+      const target = stepUploadRow;
+      stepUploadRow = null;
+      if (target) uploadStepFiles(target, e.target.files);
+    }
+    function onStepPaste(r, e) {
+      if (readonly.value || !props.api) return;
+      const items = Array.from(e.clipboardData?.items || []);
+      const files = items.filter(it => it.kind === 'file').map(it => it.getAsFile()).filter(Boolean);
+      if (!files.length) return;
+      e.preventDefault();
+      const normalized = files.map(f => f.name ? f : new File([f], `步骤截图_${Date.now()}.png`, { type: f.type || 'image/png' }));
+      uploadStepFiles(r, normalized);
+    }
+    function removeStepAttachment(r, aid) {
+      if (readonly.value || !r) return;
+      r.attachment_ids = (r.attachment_ids || []).filter(id => id !== aid);
+      r.attachments = (r.attachments || []).filter(a => a.id !== aid);
+      edit(r);
+    }
     function add(base,rule) {
       if (readonly.value) return;
       const row = {id:'new-'+Date.now()+'-'+rows.value.length,point:base?.point||'',dimension:'人工补录',
-        source:base?.source || '人工补录',split_from:base?.id,rule_id:base?.rule_id,_dirty:true,selected:false,action:'新增',candidates:[],case_ids:[],evidence_ids:[]};
+        source:base?.source || '人工补录',split_from:base?.id,rule_id:base?.rule_id,manual:!rule,_dirty:true,selected:false,action:'新增',candidates:[],case_ids:[],evidence_ids:[],attachment_ids:[],attachments:[]};
       if (rule) {
         const existing=rows.value.find(item=>item._requiredId===rule.id);
         if (existing) return locate({row:existing});
@@ -650,6 +748,7 @@ window.CoverageReview = {
       emit('refresh',props.card,more);
     }
     return {localChanges,regressionAvailable,regressionOpen,addRegression,helpOpen,showHelp,leaveHelp,closeHelp,active,actions,fields,rows,rules,gaps,preview,excerpt,selection,matrixPage,matrixPageRows,tabs,visible,readonly,pending,canSelect,edit,add,merge,refresh,
+      isManual,removeManual,editorRow,openEditor,closeEditor,uploadingStepFile,stepFileInput,triggerStepUpload,onStepFilePicked,onStepPaste,removeStepAttachment,isImageFile,
       scenes,flows,view,showingScenes,preselection,narrow,undoNarrow,
       recovery,attention,outcomeLabel,ackOpen,basis,dirty,checked,cancelAck,recover,canPreview,
       assessment,canRefine,retained,stale,unsaved,markChanged,filters,options,systems,system,filterBy,resetFilters,editingExclusion,
@@ -693,6 +792,7 @@ window.CoverageReview = {
       <div v-if="analysis?.partial_history || (!analysis && card.cursor)" class="cr-meta">部分历史批次缺少记录，请对照原文核对测试点。</div>
       <div v-if="running" class="cr-meta">{{card.queued?'当前批次正在排队，接单后自动继续。':'每批完成后自动保存。暂停将在当前批次结束后生效。'}}</div>
       <div v-else-if="pending && !locked" class="cr-meta">启动后会逐批分析剩余 {{pending}} 段，会消耗任务用量。完成后由你确认生成范围。</div>
+      <div v-else-if="!pending && rows.length" class="cr-meta">本步已从 {{card.total_parts || 0}} 段资料提取出 {{rows.length}} 个测试点，请在下方「第 5 步 · 审核范围」核对、编辑或补录。</div>
       <div v-if="!locked && (status==='failed' || (status==='paused' && analysis.error))"
         class="cr-warning" role="alert">{{analysis.error || '分析未完成，请重试。'}}</div>
     </section>
@@ -923,11 +1023,15 @@ window.CoverageReview = {
           <input v-else type="checkbox" v-model="r.selected" :disabled="readonly || (!r.selected && !canSelect(r))" :aria-label="r.point" @change="markChanged(r)">
           <b>{{r.id.startsWith('new-')?'新':r.id}}</b> · {{r.dimension}} <small v-if="!locked && card.pending_ids?.includes(r.id) && !r.exclusion && !r.selected" class="decision-needed">待你核对</small> <span v-if="r.rule_id" class="cr-meta"> / {{r.rule_id}}</span></label>
         <span v-if="locked || batching">{{r.exclusion?'已排除':r.action}}<span v-if="!r.exclusion && locked && r.action!==label(r)"> · {{label(r)}}</span></span>
-        <el-select v-else size="small" style="width:104px" :aria-label="rowName(r)+' 处理方式'"
-          :model-value="r.exclusion?'忽略':r.action" :disabled="busy" @change="v=>changeAction(r,v)">
-          <el-option v-for="a in actions" :key="a" :value="a" :disabled="r._dirty || (a==='复用'&&!r.case_ids?.length)"/>
-          <el-option value="忽略"/>
-        </el-select>
+        <div v-else class="cr-tools">
+          <el-button v-if="isManual(r)" link type="danger" size="small" :disabled="busy" @click="removeManual(r)">删除</el-button>
+          <el-button v-if="!r._regressionPick && !r._requiredId" link type="primary" size="small" :disabled="busy" @click="openEditor(r)">弹窗编辑</el-button>
+          <el-select size="small" style="width:104px" :aria-label="rowName(r)+' 处理方式'"
+            :model-value="r.exclusion?'忽略':r.action" :disabled="busy" @change="v=>changeAction(r,v)">
+            <el-option v-for="a in actions" :key="a" :value="a" :disabled="r._dirty || (a==='复用'&&!r.case_ids?.length)"/>
+            <el-option value="忽略"/>
+          </el-select>
+        </div>
       </div>
       <strong v-if="locked || batching || r._regressionPick || r._requiredId">{{r.point}}</strong>
       <el-input v-else v-model="r.point" type="textarea" autosize :disabled="busy" @input="edit(r)" placeholder="输入操作、条件和可观察的结果" />
@@ -978,7 +1082,7 @@ window.CoverageReview = {
         <div class="cr-option" v-for="s in r.sources" :key="s.id">
           <label><input type="checkbox" v-model="r.evidence_ids" :value="s.id" :disabled="readonly || r._dirty" @change="markChanged(r)">{{s.title}}</label>
           <div class="cr-meta">{{s.project || '通用'}} · {{s.version || '不限版本'}} · {{s.location}} <template v-if="s.url">· R{{s.revision}} <a :href="s.url" target="_blank" rel="noopener noreferrer">原文 ↗</a></template></div>
-          <div class="cr-excerpt">{{s.text}}</div>
+          <rule-excerpt :source="s" :api="api" />
           <div class="cr-warning" v-if="r.conflicts?.includes(s.id) && !r.clarification">与本次需求或其他推荐规则可能冲突，请核对适用条件，在下方填写澄清结果。</div>
         </div>
       </details>
@@ -990,14 +1094,29 @@ window.CoverageReview = {
         <template v-if="expanded.has(r.id)">
         <template v-for="(name,k) in fields" :key="k">
           <p v-if="(locked || r._requiredId) && r[k]">{{name}} · {{r[k]}}</p>
-          <el-input v-if="!locked && !r._regressionPick && !r._requiredId" v-model="r[k]" @keydown.enter="$enter($event, () => !batching && refresh(false))" :disabled="busy" size="small" :placeholder="name" @input="edit(r)" />
+          <el-input v-if="!locked && !r._regressionPick && !r._requiredId && k==='business_object'" v-model="r[k]" @keydown.enter="$enter($event, () => !batching && refresh(false))" :disabled="busy" size="small" :placeholder="name" @input="edit(r)" />
+          <el-input v-else-if="!locked && !r._regressionPick && !r._requiredId" v-model="r[k]" type="textarea" :autosize="{minRows:2,maxRows:6}" :disabled="busy" size="small" :placeholder="k==='operation'?name+'（支持多行输入，Ctrl/Cmd+V 粘贴截图）':name" @input="edit(r)" @paste="k==='operation' && onStepPaste(r,$event)" />
+          <div v-if="k==='operation' && (r.attachments?.length || (!locked && !r._regressionPick && !r._requiredId && api))" class="cr-step-files">
+            <div v-if="!locked && !r._regressionPick && !r._requiredId && api" class="cr-bar">
+              <el-button link type="primary" size="small" :disabled="busy || uploadingStepFile" @click="triggerStepUpload(r)">＋ 插入步骤截图 / 附件</el-button>
+              <small class="cr-meta">支持粘贴截图、预览与复制</small>
+            </div>
+            <div v-for="f in (r.attachments || [])" :key="f.id" class="cr-step-file">
+              <case-file-image v-if="isImageFile(f)" :file="f" :token="token" :show-copy="true" />
+              <button type="button" class="cr-link" :title="'预览 '+f.filename" @click="viewAttachment(f.id)">{{f.filename}}</button>
+              <el-button v-if="!locked && !r._regressionPick && !r._requiredId" link type="danger" size="small" :disabled="busy" @click="removeStepAttachment(r,f.id)">移除</el-button>
+            </div>
+          </div>
         </template>
         <div v-if="!locked">
           <el-input v-model.trim="r.exclusion" @keydown.enter="$enter($event, () => !batching && refresh(false))" clearable :disabled="busy" size="small" placeholder="排除本项时填写理由"
             @focus="editingExclusion={row:r,excluded:!!r.exclusion}" @blur="editingExclusion=null" @input="r.selected=false;markChanged(r)"/>
           <div class="cr-bar">
-            <el-button v-if="r.id.startsWith('new-')" size="small" @click="rows.splice(rows.indexOf(r),1)" :disabled="busy">取消补录</el-button>
-            <el-button v-else size="small" @click="add(r)" :disabled="busy">拆分出一项</el-button>
+            <div class="cr-tools">
+              <el-button v-if="!r._regressionPick && !r._requiredId" size="small" type="primary" plain @click="openEditor(r)" :disabled="busy">弹窗编辑</el-button>
+              <el-button v-if="isManual(r)" size="small" type="danger" plain @click="removeManual(r)" :disabled="busy">{{r.id.startsWith('new-')?'取消补录':'删除补录'}}</el-button>
+              <el-button v-if="!r.id.startsWith('new-')" size="small" @click="add(r)" :disabled="busy">拆分出一项</el-button>
+            </div>
             <el-select-v2 v-if="!r.regression && !r._regressionPick && !r._requiredId" placeholder="合并至其他测试点" aria-label="合并至其他测试点" filterable :model-value="null"
               :disabled="busy" size="small" style="width:180px" :options="mergeOptions.filter(t=>t.value!==r.id)"
               @change="v=>merge(r,v)"/>
@@ -1065,6 +1184,52 @@ window.CoverageReview = {
     </div>
     </template>
     </case-step>
+    <input ref="stepFileInput" type="file" multiple style="display:none" @change="onStepFilePicked" />
+    <el-dialog :model-value="!!editorRow" @update:model-value="v=>!v && closeEditor()" :title="editorRow ? '编辑测试点 · '+rowName(editorRow) : ''" width="min(760px, 94vw)" class="cr-editor-dialog" append-to-body>
+      <div v-if="editorRow" class="cr-editor-form">
+        <label><span>测试点描述</span>
+          <el-input v-model="editorRow.point" type="textarea" :autosize="{minRows:2,maxRows:5}" :disabled="busy" placeholder="输入操作、条件和可观察的结果" @input="edit(editorRow)" />
+        </label>
+        <label><span>业务对象</span>
+          <el-input v-model="editorRow.business_object" :disabled="busy" placeholder="业务对象" @input="edit(editorRow)" />
+        </label>
+        <label><span>前置条件</span>
+          <el-input v-model="editorRow.precondition" type="textarea" :autosize="{minRows:2,maxRows:6}" :disabled="busy" placeholder="前置条件" @input="edit(editorRow)" />
+        </label>
+        <label><span>操作步骤 <small class="cr-meta">（支持多行，可直接 Ctrl/Cmd+V 粘贴截图）</small></span>
+          <el-input v-model="editorRow.operation" type="textarea" :autosize="{minRows:4,maxRows:10}" :disabled="busy" placeholder="1. ...\n2. ..." @input="edit(editorRow)" @paste="onStepPaste(editorRow,$event)" />
+        </label>
+        <div v-if="api" class="cr-step-files">
+          <div class="cr-bar">
+            <el-button size="small" type="primary" plain :loading="uploadingStepFile" :disabled="busy" @click="triggerStepUpload(editorRow)">＋ 插入截图 / 附件</el-button>
+            <small class="cr-meta">已关联 {{(editorRow.attachments||[]).length}} 个附件 · 图片支持直接预览和复制</small>
+          </div>
+          <div v-for="f in (editorRow.attachments || [])" :key="f.id" class="cr-step-file">
+            <case-file-image v-if="isImageFile(f)" :file="f" :token="token" :show-copy="true" />
+            <button type="button" class="cr-link" :title="'预览 '+f.filename" @click="viewAttachment(f.id)">{{f.filename}}</button>
+            <el-button link type="danger" size="small" :disabled="busy" @click="removeStepAttachment(editorRow,f.id)">移除</el-button>
+          </div>
+        </div>
+        <label><span>可观察预期</span>
+          <el-input v-model="editorRow.expected" type="textarea" :autosize="{minRows:3,maxRows:8}" :disabled="busy" placeholder="可观察预期" @input="edit(editorRow)" />
+        </label>
+        <label><span>澄清结果及依据</span>
+          <el-input v-model="editorRow.clarification" type="textarea" :autosize="{minRows:2,maxRows:6}" :disabled="busy" placeholder="澄清结果及依据" @input="edit(editorRow)" />
+        </label>
+        <label><span>排除理由（选填）</span>
+          <el-input v-model.trim="editorRow.exclusion" clearable :disabled="busy" placeholder="排除本项时填写理由" @input="editorRow.selected=false;markChanged(editorRow)" />
+        </label>
+      </div>
+      <template #footer>
+        <div class="cr-bar">
+          <div class="cr-tools">
+            <el-button v-if="editorRow && isManual(editorRow)" type="danger" plain size="small" :disabled="busy" @click="removeManual(editorRow)">{{editorRow.id.startsWith('new-')?'取消补录':'删除补录'}}</el-button>
+            <el-button v-if="editorRow && !editorRow.id.startsWith('new-')" size="small" :disabled="busy" @click="add(editorRow);closeEditor()">拆分出一项</el-button>
+          </div>
+          <el-button type="primary" size="small" @click="closeEditor">完成</el-button>
+        </div>
+      </template>
+    </el-dialog>
   </section>`
 };
 

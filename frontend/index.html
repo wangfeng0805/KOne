@@ -1172,7 +1172,7 @@
                 </div>
               </div>
 
-              <coverage-review :api="api" :flow="caseFlow" v-if="card.type==='coverage'" :review-matrix="assignment?.delivery && card===latestCoverage ? matrixRows : null"
+              <coverage-review :api="api" :token="token" :flow="caseFlow" v-if="card.type==='coverage'" :review-matrix="assignment?.delivery && card===latestCoverage ? matrixRows : null"
                 :open-deferred="openGuideDeferred && card===latestCoverage" :card="card" :busy="busy" :label="coverageLabel" :historical="card!==latestCoverage" :delegated="!!assignment"
                 @decide="decideTogether" @refresh="refreshMatrix" @recover="recoverMatrix" @refine="refineMatrix" @scenarios="(target,undo)=>refineMatrix(target,undo,'scenarios')"
                 @flows="(target,undo)=>refineMatrix(target,undo,'flows')" @risk="(target,undo)=>refineMatrix(target,undo,'risk')"
@@ -2155,9 +2155,9 @@
 <script src="/static/job-process.js"></script>
 <script src="/static/zentao-task-read.js"></script>
 <script src="/static/ai-activity.js"></script>
+<script src="/static/step-files.js"></script>
 <script src="/static/matrix.js"></script>
 <script src="/static/client-excel.js"></script>
-<script src="/static/step-files.js"></script>
 <link rel="stylesheet" href="/static/case-expectations.css">
 <script src="/static/case-expectations.js"></script>
 <script src="/static/test-plans.js"></script>

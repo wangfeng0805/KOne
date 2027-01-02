@@ -17,8 +17,8 @@ from ..domain.text_rules import (
     find_rule_conflicts,
     split_lines,
 )
-from . import credential_guard, job_process, matrix_recovery as recovery, process_sources, required_coverage, source_windows
-from ..models import GenerationJob, Library, Profile, TestCase, User
+from . import credential_guard, job_process, matrix_recovery as recovery, process_sources, product_citations, required_coverage, source_windows
+from ..models import Attachment, GenerationJob, Library, Profile, TestCase, User
 from . import advice, business_rules, coverage, decision_scope, design_assist, enterprise, regression_suggestions
 from .auth import require_qa
 from .point_evaluation import _vendors
@@ -173,6 +173,25 @@ def _retired(row):
                 case_ids=[], evidence_ids=[], sources=[], conflicts=[])
 
 
+def _is_manual(row):
+    return bool(row.get("manual") or (
+        row.get("source") == "人工补录" and row.get("dimension") == "人工补录" and not row.get("required_id")
+    ))
+
+
+def _validate_attachments(db, owner, raw_ids):
+    if not raw_ids:
+        return []
+    if not isinstance(raw_ids, list) or len(raw_ids) > 20 or not all(isinstance(i, int) and not isinstance(i, bool) and i > 0 for i in raw_ids):
+        raise HTTPException(422, "步骤附件格式不正确，单项最多关联 20 个附件")
+    ids = list(dict.fromkeys(raw_ids))
+    files = db.query(Attachment).filter(Attachment.id.in_(ids), Attachment.uploaded_by == owner).all()
+    if len(files) != len(ids):
+        raise HTTPException(404, "部分步骤附件不存在或无权访问")
+    credential_guard.check_files(files)
+    return ids
+
+
 def display(db, job, card):
     """Hydrate text only after checking access. Never keep passage bodies in job snapshots."""
     view = deepcopy(card)
@@ -183,6 +202,18 @@ def display(db, job, card):
     if "parts" in view:
         recovery.present(view, stale_source(db, job, card))
     visible = suggested_sources(db, job, view["items"])
+    for key, src in list(visible.items()):
+        if media := product_citations.excerpt_media(db, key, src.get("text", "")):
+            visible[key] = {**src, **media}
+    att_ids = list(dict.fromkeys(
+        aid for p in view["items"] for aid in (p.get("attachment_ids") or [])
+        if isinstance(aid, int)
+    ))
+    att_map = {
+        a.id: dict(id=a.id, filename=a.filename, mime=a.mime or "", size=a.size or 0)
+        for a in (db.query(Attachment).filter(Attachment.id.in_(att_ids), Attachment.uploaded_by == job.owner).all() if att_ids else ())
+        if not credential_guard.has_credentials((a.filename, a.caption, a.extracted_text))
+    }
     for p in view["items"]:
         p.pop("_before_refine", None)
         if proof := p.pop("_regression", None):
@@ -200,6 +231,8 @@ def display(db, job, card):
         p["sources"] = [visible[key] for key in p.get("suggestions", []) if key in visible]
         p["conflicts"] = point_conflicts(p, visible)
         p["stale_evidence"] = any(key not in visible for key in p.get("evidence_ids", []))
+        p["attachments"] = [att_map[aid] for aid in (p.get("attachment_ids") or []) if aid in att_map]
+        p["attachment_ids"] = [a["id"] for a in p["attachments"]]
         p["stale_case"] = False
         if "revision" not in card and not card.get("_submitted"):
             p.update(stale_case=True, selected=False)
@@ -578,7 +611,7 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
         available = {r.id: r for r in missing if r.id not in inactive and r.part_index < card["cursor"]}
     picks = regression_suggestions.resolve(db, job, card, rows) if refresh else {}
     result = []
-    seq = len(saved)
+    seq = max((int(k[1:]) for k in saved if k.startswith("T") and k[1:].isdigit()), default=len(saved))
     for raw in rows:
         if not isinstance(raw, dict) or not isinstance(raw.get("id"), str):
             raise HTTPException(422, "测试点格式不正确")
@@ -596,7 +629,8 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
                 raise HTTPException(409, "请重新加载当前任务的覆盖矩阵")
             seq += 1
             old = dict(
-                id=f"T{seq:02}", rule_id=f"R{seq:02}", source="人工补录", dimension="人工补录", point=""
+                id=f"T{seq:02}", rule_id=f"R{seq:02}", source="人工补录", dimension="人工补录", point="",
+                manual=not raw.get("required_id") and raw["id"] not in picks,
             )
             if "required_id" in raw:
                 if raw.get("split_from") or raw["id"] in picks:
@@ -716,6 +750,7 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
                 raise HTTPException(
                     422, f"{row['id']} 引用规则与需求或其他依据可能冲突，请填写澄清结果并重新匹配"
                 )
+        att_ids = _validate_attachments(db, job.owner, raw.get("attachment_ids")) if "attachment_ids" in raw else list(old.get("attachment_ids") or [])
         row.update(
             action=action,
             selected=selected,
@@ -724,9 +759,10 @@ def review(db, job, card, rows, revision=None, *, refresh=False, changed_only=Fa
             case_id=refs[0]["id"] if refs else None,
             case_title=refs[0]["title"] if refs else "",
             evidence_ids=list(dict.fromkeys(keys)),
+            attachment_ids=att_ids,
         )
         result.append(row)
-    if saved:
+    if any(decisions_only or not _is_manual(p) for p in saved.values()):
         raise HTTPException(422, "请保留全部原测试点，排除时请说明理由")
     if submitting and not any(p["selected"] for p in result):
         raise HTTPException(422, "请先选择要生成或复用的测试点")

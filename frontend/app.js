@@ -3083,9 +3083,9 @@ const workbenchApp = createApp({
     function matrixPayload(card) {
       return card.items.map((row)=>{
         const {id,split_from,point,business_object,precondition,operation,expected,clarification,exclusion,gap,selected,
-                              case_ids,evidence_ids,action}=row;
+                              case_ids,evidence_ids,action,attachment_ids}=row;
         return {required_id:row._requiredId,regression_pick:row._regressionPick,confirm_new:!!needsNewConfirmation(row),id,split_from,point,business_object,precondition,operation,expected,
-                                clarification,exclusion,gap,selected:!!selected && !exclusion,case_ids,evidence_ids,action};
+                                clarification,exclusion,gap,selected:!!selected && !exclusion,case_ids,evidence_ids,action,attachment_ids:attachment_ids||[]};
       });
     }
     const matrixUrl = card => '/api/jobs/' + encodeURIComponent(card.job_id) + '/matrix';

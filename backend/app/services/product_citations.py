@@ -143,3 +143,24 @@ def image(db, user, pid, learn, key):
     # OSS 读取、解码期间权限或图片可能已变化。交付前复核同一引用、文件和账号。
     _picture(db, _reload_actor(db, uid), pid, learn, key)
     return data
+
+
+def excerpt_media(db, pid, text):
+    """Hydrate inline image refs for an already-authorized enterprise passage excerpt."""
+    if not pid or not pid.startswith("ek:") or not text or ("![" not in text and "<img" not in text.lower()):
+        return None
+    parts = pid.split(":")
+    if len(parts) != 4 or not parts[1].isdigit() or not parts[2].isdigit():
+        return None
+    source = db.get(EnterpriseSource, int(parts[1]))
+    if not source or source.revision != int(parts[2]):
+        return None
+    doc, _ = _archive(db, source)
+    body, pictures = citation_media.collect(db, source, pid, False, doc, text)
+    if not pictures:
+        return None
+    return dict(
+        text=body,
+        local_url=f"/api/enterprise/product-citations/{pid}",
+        images=[picture.public(pid, False, key) for key, picture in pictures.items()],
+    )

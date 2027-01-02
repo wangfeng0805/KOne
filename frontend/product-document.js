@@ -104,7 +104,7 @@
   const {h,computed}=Vue
   function formatted(text){
     // 富文本仅支持安全的文本格式。外部跳转由问答的已校验来源链接统一提供。
-    return text.replace(/<br\s*\/?>/gi,'\n').split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/).map((s,i)=>
+    return text.replace(/<br\s*\/?>/gi,'\n').replace(/<\/?font\b[^>]*>/gi,'').split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/).map((s,i)=>
       i%2===0?s:s[0]==='*'?h('strong',s.slice(2,-2)):h('code',s.slice(1,-1)))
   }
 

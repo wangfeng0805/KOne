@@ -248,6 +248,19 @@
 
 .cr-regression { padding:12px 14px; margin:10px 0; border:1px solid #cbdcf3; border-radius:9px; background:#f6f9ff; overflow-wrap:anywhere; }
 .cr-regression p { margin:4px 0 8px; }
+.cr-rich { white-space:normal; line-height:1.65; }
+.cr-rich h1,.cr-rich h2,.cr-rich h3,.cr-rich h4,.cr-rich h5,.cr-rich h6 { margin:6px 0 4px; font-size:13px; font-weight:650; color:#1d3557; }
+.cr-rich p { margin:4px 0; }
+.cr-rich table { width:100%; border-collapse:collapse; margin:6px 0; font-size:12px; background:white; }
+.cr-rich th,.cr-rich td { border:1px solid #d8e2f0; padding:5px 8px; text-align:left; vertical-align:top; }
+.cr-rich th { background:#f3f7fd; font-weight:600; color:#2b4568; }
+.cr-rich figure { margin:6px 0; }
+.cr-rich img { max-width:100%; max-height:260px; border-radius:6px; border:1px solid #d8e2f0; cursor:zoom-in; }
+.cr-step-files { display:flex; flex-direction:column; gap:6px; padding:6px 8px; border-radius:6px; background:#f8fafd; border:1px dashed #cdd9ec; }
+.cr-step-file { display:flex; align-items:center; flex-wrap:wrap; gap:8px; font-size:12px; }
+.cr-editor-form { display:flex; flex-direction:column; gap:12px; }
+.cr-editor-form > label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:#223a5e; }
+.cr-editor-form > label > span { font-weight:600; }
 .cr-regression summary { cursor:pointer; }
 .cr-reg-search { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
 .cr-reg-search select,.cr-reg-search input { color:inherit; font:inherit; background:white; min-width:0; flex:1 1 180px; border:1px solid #c8d5eb; border-radius:5px; padding:4px 6px; }
