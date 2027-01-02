@@ -83,6 +83,10 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
    await page.goto(host)
    await page.getByRole('button',{name:'打开小卡助手',exact:true}).click()
    await page.locator('.job-row').first().click()
+   await page.locator('[data-case-step]').first().waitFor()
+   for (const step of await page.locator('details.case-step').all()){
+     if(!(await step.evaluate(el=>el.open)))await step.locator(':scope > summary').click()
+   }
    const timelines=page.locator('.ai-msgs .jp-timeline')
    await timelines.last().waitFor()
    for (const t of await timelines.all()){

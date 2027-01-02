@@ -38,7 +38,7 @@ function documentList(value, base) {
   });
   const text = [...docs].join('；');
   if ([...text].length > 1024) error ||= '合计不能超过 1024 个字符，请缩短名称或链接';
-  return { text, count: docs.size, duplicates, error };
+  return { text, items: [...docs], count: docs.size, duplicates, error };
 }
 
 function editorStep(step = {}) {
@@ -203,6 +203,57 @@ const workbenchApp = createApp({
                     :autosize="{ minRows: 2, maxRows: 6 }" resize="vertical" :disabled="disabled"
                     :aria-label="label" placeholder="每行一个文档名称或链接，可粘贴多行" />
           <div v-if="list.error" class="doc-error" role="alert">{{ list.error }}</div>
+        </div>`,
+    },
+    DecisionDocuments: {
+      props: ['modelValue', 'label', 'kind', 'uploaded', 'disabled', 'busy', 'base'],
+      emits: ['upload', 'remove'],
+      computed: {
+        uploadedList() { return this.uploaded || []; },
+        existing() {
+          const uploadedNames = new Set(this.uploadedList.map(f => f.filename));
+          return documentList(this.modelValue, this.base).items.filter(name => !uploadedNames.has(name));
+        },
+        total() { return this.existing.length + this.uploadedList.length; },
+      },
+      methods: {
+        isUrl(text) { return /^https?:\/\//i.test(text); },
+        openPicker() {
+          if (this.disabled || this.busy || !this.$refs.picker) return;
+          this.$refs.picker.value = '';
+          this.$refs.picker.click();
+        },
+        onPick(e) {
+          const files = Array.from(e.target.files || []);
+          if (files.length) this.$emit('upload', files);
+          e.target.value = '';
+        },
+      },
+      template: `
+        <div class="doc-upload-box" :aria-label="label">
+          <div class="doc-heading">
+            {{ label }} <span v-if="total">{{ total }} 份</span>
+          </div>
+          <div class="dc-doc-list">
+            <div v-for="name in existing" :key="'ref-'+name" class="dc-doc-item">
+              <span class="dc-doc-name" :title="name">
+                <a v-if="isUrl(name)" :href="name" target="_blank" rel="noopener noreferrer">{{ name }}</a>
+                <template v-else>{{ name }}</template>
+              </span>
+              <span class="dc-doc-tag">已关联</span>
+            </div>
+            <div v-for="item in uploadedList" :key="'up-'+item.id" class="dc-doc-item uploaded">
+              <span class="dc-doc-name" :title="item.filename">{{ item.filename }}</span>
+              <span class="dc-doc-tag">已上传</span>
+              <button v-if="!disabled" type="button" class="dc-doc-rm" :disabled="busy" @click="$emit('remove', item)">移除</button>
+            </div>
+            <div v-if="!total" class="dc-doc-empty">{{ disabled ? '未附文档' : '暂未上传文档' }}</div>
+          </div>
+          <div v-if="!disabled" class="dc-doc-actions">
+            <input ref="picker" type="file" multiple hidden
+                   accept=".docx,.pdf,.md,.txt,.xlsx,.csv,.png,.jpg,.jpeg,.webp" @change="onPick" />
+            <button type="button" class="dc-doc-upload" :disabled="busy" @click="openPicker">＋ 上传{{ label }}</button>
+          </div>
         </div>`,
     },
     AutoDecisions: {
@@ -3404,19 +3455,35 @@ const workbenchApp = createApp({
         bugIntake.value.open(url);
         return;
       }
-      const owner = employee.value;
-      const change = jobId.value || messages.value.length ? '读取成功后将切换到新对话，未提交的编辑不会保留。' : '';
+      const origin = employee.value;
+      const hasExistingTask = Boolean(origin.state.jobId ||
+        origin.state.messages?.some(m => m.cards?.length || (m.role === 'bot' && m.processState !== 'error')));
+      const change = hasExistingTask ? '将在新助手页签中创建独立任务，当前任务不受影响。' : '';
       if (!confirmed && !await confirmWrite('读取禅道研发需求 ' + url + ' 并创建分析任务？' + change)) return;
-      if (busy.value || employee.value !== owner) return;
-      const design = designLocked.value || assignment.value ? [] : [...designSources.value];
-      // Show the confirmed target while the old conversation is still visible.
+      if (busy.value || employee.value !== origin) return;
+      const design = hasExistingTask || designLocked.value || assignment.value ? [] : [...designSources.value];
+      const typedUrl = (origin.state.ztUrl || '').trim();
+      let owner = origin;
+      if (hasExistingTask) {
+        origin.state.ztUrl = '';
+        const idle = employees.find(m => m !== origin && !memberBusy(m) && !memberReading(m) && !m.state.awaitingResult &&
+          !m.state.jobId && !m.state.messages?.length && !m.state.chatInput && !m.state.pendingFiles?.length);
+        owner = idle || createEmployee();
+        switchEmployee(owner.id);
+        owner.state.ztUrl = typedUrl;
+      } else {
+        resetChat(false, false, owner);
+        owner.state.ztUrl = typedUrl;
+      }
       const storyId = url.match(/(?:^#?|-(?:story)?view-|[?&]storyID=)([1-9]\d*)/i)?.[1];
       owner.state.ztReading = storyId ? '#' + storyId : '…';
       owner.state.ztLoading = true;
+      owner.progress = statusLabels.reading;
       const request = {role:'user', text:note || '🔗 禅道需求：' + url, files:[], cards:[]};
-      messages.value.push(request);
-      const bot = reactive({ role: 'bot', case_step:jobId.value?0:1, text: '', cards: [], steps: ['正在读取禅道需求及需求中的语雀 / 飞书 / Figma 文档'], loading: true });
-      messages.value.push(bot); scrollDown();
+      owner.state.messages.push(request);
+      const bot = reactive({ role: 'bot', case_step:1, text: '', cards: [], steps: ['正在读取禅道需求及需求中的语雀 / 飞书 / Figma 文档'], loading: true });
+      owner.state.messages.push(bot);
+      if (employee.value === owner) scrollDown();
       try {
         const r = await api('/api/zentao/story', { method: 'POST', json: { url, design_sources: design } });
         if (!employees.includes(owner) || !owner.state.messages?.includes(bot)) return;
@@ -3424,6 +3491,7 @@ const workbenchApp = createApp({
       } catch (e) {
         bot.processState='error';
         bot.text = '读取失败：' + e.message;
+        owner.progress = statusLabels.failed;
       } finally { bot.loading = false; owner.state.ztLoading = false; owner.state.ztReading = ''; if (employee.value === owner) scrollDown(); }
     }
 
@@ -3549,6 +3617,7 @@ const workbenchApp = createApp({
         }
         c._ignoredScopes ??= [];
         c._ignoredQuestionIds ??= [];
+        c._uploadedDocs ??= { prd: [], design: [] };
         c._requiredAnswerIds = c._submitted ? (c._requiredAnswerIds || []) : [];
         c._restoreScopes ??= [];
         c._selectedScopes ??= [...(c.scope_options || [])];
@@ -3770,6 +3839,38 @@ const workbenchApp = createApp({
     const inputsBlocked=card=>Boolean(card.materials?.blocked || card.materials?.stale);
     function needsDecision(card) {
       return !allScopesIgnored(card) && card.questions?.some(q=>unresolvedQuestion(card, q.id));
+    }
+    async function uploadDecisionDocs(card, kind, files) {
+      if (busy.value || card._submitted || !files?.length) return;
+      const owner = employee.value;
+      owner.state.uploadingChat = true;
+      try {
+        card._uploadedDocs ??= { prd: [], design: [] };
+        card.attachment_ids = Array.isArray(card.attachment_ids) ? [...card.attachment_ids] : [];
+        const field = kind === 'prd' ? 'prd_doc' : 'design_doc';
+        for (const f of files) {
+          const att = await uploadOneFile(f, kind, null);
+          card._uploadedDocs[kind].push({ id: att.id, filename: att.filename });
+          if (!card.attachment_ids.includes(att.id)) card.attachment_ids.push(att.id);
+          const merged = [card.meta[field], att.filename].filter(Boolean).join('\n');
+          card.meta[field] = documentList(merged, integrations.value?.zentao_base_url).text;
+        }
+      } finally { owner.state.uploadingChat = false; }
+    }
+    function removeDecisionDoc(card, kind, item) {
+      if (busy.value || card._submitted || !item) return;
+      const list = card._uploadedDocs?.[kind];
+      if (!list) return;
+      const idx = list.findIndex(x => x.id === item.id);
+      if (idx === -1) return;
+      list.splice(idx, 1);
+      card.attachment_ids = (card.attachment_ids || []).filter(id => id !== item.id);
+      if (!list.some(x => x.filename === item.filename)) {
+        const field = kind === 'prd' ? 'prd_doc' : 'design_doc';
+        const remaining = documentList(card.meta[field], integrations.value?.zentao_base_url).items
+          .filter(name => name !== item.filename);
+        card.meta[field] = remaining.join('；');
+      }
     }
     async function submitDecisionCard(card) {
       if (busy.value || card._submitted) return;
@@ -4207,7 +4308,7 @@ const workbenchApp = createApp({
       readSupplementLink, confirmMaterials, materialBlocker, showReviewFiles, srcIcon, okCount, taskBusy, fileGroups, openFile,
       pendingDownloads, hasPending, pickedFiles, selectedSize, reviewFiles, processingFiles,
       zentaoFiles, uploadingKey, uploadYuqueFile, yuqueLink,
-      triggerChatUpload, onChatFilesSelected, onAiPaste, kindIcon, kindText,
+      triggerChatUpload, onChatFilesSelected, onAiPaste, kindIcon, kindText, uploadDecisionDocs, removeDecisionDoc,
       toggleDecisionIgnore, allScopesIgnored, unresolvedQuestion, matchingQuestions, copyDecision, inputsBlocked, needsDecision,
       draftCard, reviewRequired, acknowledgeReview,
       msgBox, resetChat, sendChat, submitDecisionCard, acceptDrafts, editDraft,

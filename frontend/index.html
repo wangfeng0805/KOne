@@ -887,7 +887,7 @@
             <el-button type="primary" :loading="ztLoading" :disabled="busy || !ztUrl.trim()" @click="readZentaoStory()">读取内容</el-button>
           </div>
           <div v-if="ztLoading" class="zt-reading" role="status">
-            正在读取需求 {{ztReading}}<template v-if="jobId">，当前仍显示上次对话，读取成功后将自动切换。</template>
+            正在读取需求 {{ztReading}}…
           </div>
           <div class="zt-options">
             <div v-if="assignment" class="design-options">
@@ -1008,31 +1008,41 @@
                   </el-row>
 
                   <div class="dc-label" style="margin-top:10px">2. 版本、需求与属性</div>
-                  <el-row :gutter="8">
+                  <el-row :gutter="8" class="dc-meta-grid">
                     <el-col :span="12">
+                      <label class="dc-field-label">禅道研发需求 ID</label>
                       <el-input v-model="card.meta.requirement_ids" @keydown.enter="$enter($event, () => submitDecisionCard(card))" size="small" :disabled="card._submitted || !!currentStory" placeholder="禅道研发需求 ID" />
                     </el-col>
                     <el-col :span="12">
+                      <label class="dc-field-label">版本号</label>
                       <el-input v-model="card.meta.version" @keydown.enter="$enter($event, () => submitDecisionCard(card))" size="small" :disabled="card._submitted" placeholder="版本（如 v2.4）" />
                     </el-col>
                     <el-col :span="12" style="margin-top:6px">
+                      <label class="dc-field-label">用例类型</label>
                       <el-select v-model="card.meta.case_type" size="small" :disabled="card._submitted" style="width:100%">
                         <el-option v-for="t in meta.case_types" :key="t" :label="t" :value="t" />
                       </el-select>
                     </el-col>
                     <el-col :span="12" style="margin-top:6px">
+                      <label class="dc-field-label">适用阶段</label>
                       <el-select v-model="card.meta.stage" size="small" :disabled="card._submitted" style="width:100%">
                         <el-option v-for="s in meta.stages" :key="s" :label="s" :value="s" />
                       </el-select>
                     </el-col>
                   </el-row>
                   <div class="dc-documents">
-                    <document-references v-model="card.meta.prd_doc" label="PRD 文档" :heading="true"
-                                         :base="integrations?.zentao_base_url" :disabled="card._submitted"></document-references>
-                    <document-references v-model="card.meta.design_doc" label="研发设计文档" :heading="true"
-                                         :base="integrations?.zentao_base_url" :disabled="card._submitted"></document-references>
+                    <decision-documents :model-value="card.meta.prd_doc" label="PRD 文档" kind="prd"
+                                        :uploaded="card._uploadedDocs?.prd" :base="integrations?.zentao_base_url"
+                                        :disabled="card._submitted" :busy="busy"
+                                        @upload="files => uploadDecisionDocs(card, 'prd', files)"
+                                        @remove="item => removeDecisionDoc(card, 'prd', item)"></decision-documents>
+                    <decision-documents :model-value="card.meta.design_doc" label="研发设计文档" kind="design"
+                                        :uploaded="card._uploadedDocs?.design" :base="integrations?.zentao_base_url"
+                                        :disabled="card._submitted" :busy="busy"
+                                        @upload="files => uploadDecisionDocs(card, 'design', files)"
+                                        @remove="item => removeDecisionDoc(card, 'design', item)"></decision-documents>
                   </div>
-                  <div v-if="!card._submitted" class="dc-doc-hint">每行一份，重复项自动合并。手填引用不会读取正文，禅道需求和任务请单独关联。</div>
+                  <div v-if="!card._submitted" class="dc-doc-hint">支持上传 docx、pdf、md、txt、xlsx、csv 或图片，确认后将一并读取正文用于分析测试点。</div>
                 </div>
 
                 <!-- 生成功能范围勾选 -->
@@ -1394,47 +1404,55 @@
           <case-step v-if="!chatting && runningProcess?.process.length && inProgress(activeJob?.status)" :step="caseFlow?.active">
             <job-process :message="runningProcess" embedded></job-process>
           </case-step>
-          <div v-if="activeJob && !chatting && !ztLoading && !inProgress(activeJob.status)" :key="activeJob.id" class="job-rating" @paste.stop="pastePhoto"
+          <details v-if="activeJob && !chatting && !ztLoading && !inProgress(activeJob.status)" :key="activeJob.id" class="job-rating" @paste.stop="pastePhoto"
                @dragover.stop.prevent @drop.stop.prevent="addPhotos($event.dataTransfer.files)" role="group" aria-label="对话结果评分">
-            <strong>结果评分</strong>
-            <div class="rating-stars">
-              <button v-for="n in 5" :key="n" type="button" :aria-label="n+' 分'" :title="n+' 分'"
-                      :aria-pressed="activeJob.rating===n" :class="{filled:n<=activeJob.rating}"
-                      :disabled="ratingPending.has(activeJob.id)" @click="rateJob(activeJob,n)">★</button>
-            </div>
-            <span role="status">{{ratingPending.has(activeJob.id)?'保存中…':activeJob.rating?activeJob.rating+' 分':'未评分'}}</span>
-            <button class="rating-clear" type="button" aria-label="清空评分" @click="rateJob(activeJob,0)"
-                    :disabled="!activeJob.rating || ratingPending.has(activeJob.id)">清空评分</button>
-            <div class="rating-comment">
-              <label for="rating-comment">评价内容（选填）</label>
-              <textarea id="rating-comment" aria-label="评价内容" v-model="ratingComment" rows="2" maxlength="1000"
-                        :readonly="ratingPending.has(activeJob.id)"
-                        :placeholder="activeJob.rating>0 && activeJob.rating<=2
-                          ? '哪里不满意？请写下具体步骤、实际结果和期望结果，例如漏掉了退款失败后的重试场景。'
-                          : '哪些地方有帮助，哪些地方需要改进？'"></textarea>
-              <rating-gallery v-if="ratingPhotos.length" :api="api" :job-id="activeJob.id" :images="ratingPhotos"
-                              editable :busy="ratingPending.has(activeJob.id)" @remove="removePhoto"></rating-gallery>
-              <div class="comment-actions">
-                <input ref="ratingPicker" type="file" hidden multiple accept="image/png,image/jpeg,image/webp"
-                       @change="addPhotos($event.target.files); $event.target.value=''">
-                <button type="button" class="rating-upload" :disabled="ratingPending.has(activeJob.id) || ratingPhotos.length>=5"
-                        @click="ratingPicker.click()">＋ 上传图片（{{ratingPhotos.length}}/5）</button>
-                <span>可拖入或粘贴 · PNG、JPG、WebP · 每张最多 5 MB</span>
-                <span role="status">{{commentChanged?'评价未保存':hasReview?'评价已保存':''}}</span>
-                <span>{{ratingComment.length}} / 1000</span>
-                <button type="button" :disabled="!commentChanged || ratingPending.has(activeJob.id)"
-                        @click="saveComment(activeJob)">{{hasReview && !ratingPhotos.length && !ratingComment.trim()?'清空评价':'保存评价'}}</button>
+            <summary class="job-rating-summary">
+              <strong>结果评分</strong>
+              <span role="status">{{ratingPending.has(activeJob.id)?'保存中…':activeJob.rating?activeJob.rating+' 分':'未评分'}}</span>
+              <span v-if="hasReview" class="job-rating-pill">已写评价</span>
+              <span class="job-rating-toggle" aria-hidden="true"></span>
+            </summary>
+            <div class="job-rating-body">
+              <div class="job-rating-row">
+                <div class="rating-stars">
+                  <button v-for="n in 5" :key="n" type="button" :aria-label="n+' 分'" :title="n+' 分'"
+                          :aria-pressed="activeJob.rating===n" :class="{filled:n<=activeJob.rating}"
+                          :disabled="ratingPending.has(activeJob.id)" @click="rateJob(activeJob,n)">★</button>
+                </div>
+                <button class="rating-clear" type="button" aria-label="清空评分" @click="rateJob(activeJob,0)"
+                        :disabled="!activeJob.rating || ratingPending.has(activeJob.id)">清空评分</button>
+              </div>
+              <div class="rating-comment">
+                <label for="rating-comment">评价内容（选填）</label>
+                <textarea id="rating-comment" aria-label="评价内容" v-model="ratingComment" rows="2" maxlength="1000"
+                          :readonly="ratingPending.has(activeJob.id)"
+                          :placeholder="activeJob.rating>0 && activeJob.rating<=2
+                            ? '哪里不满意？请写下具体步骤、实际结果和期望结果，例如漏掉了退款失败后的重试场景。'
+                            : '哪些地方有帮助，哪些地方需要改进？'"></textarea>
+                <rating-gallery v-if="ratingPhotos.length" :api="api" :job-id="activeJob.id" :images="ratingPhotos"
+                                editable :busy="ratingPending.has(activeJob.id)" @remove="removePhoto"></rating-gallery>
+                <div class="comment-actions">
+                  <input ref="ratingPicker" type="file" hidden multiple accept="image/png,image/jpeg,image/webp"
+                         @change="addPhotos($event.target.files); $event.target.value=''">
+                  <button type="button" class="rating-upload" :disabled="ratingPending.has(activeJob.id) || ratingPhotos.length>=5"
+                          @click="ratingPicker.click()">＋ 上传图片（{{ratingPhotos.length}}/5）</button>
+                  <span>可拖入或粘贴 · PNG、JPG、WebP · 每张最多 5 MB</span>
+                  <span role="status">{{commentChanged?'评价未保存':hasReview?'评价已保存':''}}</span>
+                  <span>{{ratingComment.length}} / 1000</span>
+                  <button type="button" :disabled="!commentChanged || ratingPending.has(activeJob.id)"
+                          @click="saveComment(activeJob)">{{hasReview && !ratingPhotos.length && !ratingComment.trim()?'清空评价':'保存评价'}}</button>
+                </div>
               </div>
             </div>
-          </div>
+          </details>
         </div>
 
         <input ref="chatFileInput" type="file" multiple hidden
                accept=".docx,.pdf,.md,.txt,.xlsx,.csv,.png,.jpg,.jpeg,.webp" @change="onChatFilesSelected" />
         <div class="ai-footer" v-if="activeJob?.status!=='tasks'">
           <div class="ai-input">
-            <el-input v-model="chatInput" v-ghost="{channel:'qa',context:jobId,hint:simple.qaHint,disabled:!!pendingFiles.length||!!chatSource}" :disabled="ztLoading" type="textarea" :autosize="{minRows:2,maxRows:6}"
-                      :placeholder="jobId ? '针对当前任务提问，或输入新的禅道需求链接或指令' : '输入禅道需求链接、测试指令，或提问和查询已有用例'"
+            <el-input v-model="chatInput" v-ghost="{channel:'qa',context:jobId,hint:simple.qaHint,disabled:!!pendingFiles.length||!!chatSource}" :disabled="ztLoading" type="textarea" :autosize="{minRows:3,maxRows:8}"
+                      :placeholder="jobId ? '针对当前任务答疑提问（不直接修改生成配置），或输入新的禅道需求链接' : '输入禅道需求链接、测试指令，或提问和查询已有用例'"
                       enterkeyhint="send" @keydown.enter="$enter($event, sendChat)" />
             <el-button type="primary" :disabled="busy || !!ztUrl.trim() || !chatInput.trim()" :loading="chatting" @click="sendChat">{{ chatSource?.kind==='story' ? '读取需求' : chatSource?.kind==='bug' ? '核对缺陷' : '提问' }}</el-button>
           </div>

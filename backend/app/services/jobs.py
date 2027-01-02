@@ -291,8 +291,23 @@ def prepare(db, owner, body, *, automatic=False):
             state["skill_ids"] = body.skill_ids
     elif kind == "confirm_generation":
         action = dict(action, project=state.get("project",""))
+        requested_ids = body.attachment_ids or action.get("attachment_ids") or []
+        extras = [aid for aid in requested_ids if aid not in state["attachment_ids"]]
+        if extras:
+            if state.get("delivery_review"):
+                raise HTTPException(409, "评审锁定资料不支持临时增补文档")
+            uploaded = verify_files(db, owner, extras)
+            if any(a.source_type not in ("", "upload") for a in uploaded):
+                raise HTTPException(409, "不能混入其他需求的资料")
+            state["attachment_ids"] = list(dict.fromkeys(state["attachment_ids"] + extras))
+            docs = task_materials.read(db, task_materials.files_for(db, owner, state["attachment_ids"]))
+            state["input_version"] = task_materials.revision(docs)
+            action["meta"] = {**(action.get("meta") or {}),
+                              **zentao.attachment_documents(uploaded, action.get("meta") or {})}
         cases.prepare_documents(action.get("meta") or {})
         decision = card_of(job, "decision_card")
+        if extras and decision is not None:
+            decision["attachment_ids"] = list(state["attachment_ids"])
         story = card_of(job, "zentao_story")
         if story:
             action["meta"] = {**(action.get("meta") or decision["meta"]),

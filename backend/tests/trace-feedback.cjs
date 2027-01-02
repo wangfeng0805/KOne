@@ -75,13 +75,19 @@ const jobs = [1,2,3].map(i=>({
     await page.locator('.job-row').filter({hasText:'12:01'}).click();
     await page.locator('.job-row.current').waitFor();
     const rating=page.getByRole('group',{name:'对话结果评分'});
+    const openRating=async()=>{
+      await rating.waitFor();
+      if(!(await rating.evaluate(el=>el.open)))await rating.locator(':scope > summary').click();
+    };
     const score=n=>rating.getByRole('button',{name:n+' 分',exact:true});
     const clear=rating.getByRole('button',{name:'清空评分'});
     const check=async n=>{
       await rating.getByText(n?n+' 分':'未评分',{exact:true}).waitFor();
+      await openRating();
       assert.equal(await rating.locator('.filled').count(),n);
       assert.equal(await clear.isDisabled(),!n);
     };
+    assert.equal(await rating.evaluate(el=>el.open),false);
     await check(0);
     await score(5).click();
     await check(5);
@@ -128,6 +134,8 @@ const jobs = [1,2,3].map(i=>({
     await check(0);
     assert.equal(await rating.locator('.rating-gallery img').count(),0);
     await page.locator('.job-row').filter({hasText:'12:01'}).click();
+    await page.locator('.job-row.current').filter({hasText:'12:01'}).waitFor();
+    await openRating();
     await photo.waitFor();
     for (const event of ['paste','drop']) {
       await comment.evaluate((el,{event,bytes})=>{

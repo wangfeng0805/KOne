@@ -50,14 +50,19 @@ const messages=[{role:'user',text:'为禅道需求 #3021 编写测试用例'},
     assert.equal(await nav.locator('.case-track button').count(),6)
     assert.match(await nav.innerText(),/已完成 4 \/ 6 步/)
     assert.match(await nav.locator('.case-track [aria-current]').innerText(),/审核范围/)
+    // Completed steps (1-4) auto-collapse; current step (5) auto-expands.
+    for(const n of [1,2,3,4])assert.equal(await section(n).evaluate(el=>el.open),false)
+    assert.equal(await section(5).evaluate(el=>el.open),true)
     for(const [i,name] of ['读取需求','确认资料','分析与确认','提取测试点','审核范围'].entries()){
       const summary=section(i+1).locator(':scope > summary')
       assert.ok((await summary.innerText()).includes('第 '+(i+1)+' 步 · '+name))
-      await summary.click()
-      assert.equal(await section(i+1).evaluate(el=>el.open),false)
       await jump(i+1).click()
       assert.ok(await section(i+1).evaluate(el=>el.open && el.contains(document.activeElement)))
+      await summary.click()
+      assert.equal(await section(i+1).evaluate(el=>el.open),false)
     }
+    await jump(1).click()
+    await jump(2).click()
     await section(1).locator(':scope > summary').click()
     assert.equal(await page.locator('.zt-card').isVisible(),false)
     assert.equal(await section(2).locator('.task-row').isVisible(),true)

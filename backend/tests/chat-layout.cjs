@@ -43,7 +43,7 @@ const job={id:'demo',title:'#2048 退款通知',status:'tasks',
   const button=name=>panel.getByRole('button',{name})
   await page.getByRole('button',{name:'打开小卡助手',exact:true}).click()
   await page.locator('.job-row').first().click()
-  await panel.locator('.zt-card').waitFor()
+  await panel.locator('[data-case-step="1"]').waitFor()
   const measure=async (label)=>{
     await panel.locator('.ai-msgs').evaluate(e=>{e.scrollTop=0})
     if(process.env.KASI_SHOTS)await page.screenshot({path:path.join(process.env.KASI_SHOTS,label+'.png'),animations:'disabled'})

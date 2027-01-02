@@ -84,3 +84,22 @@ def test_edit_multiple_documents_and_upload_without_truncation(client):
     edited = client.get(path).json()
     assert edited["prd_doc"] == "丙；丁" and edited["design_doc"] == "接口设计；数据库设计"
     assert edited["requirement_ids"] == "#4482"
+
+
+def test_confirm_generation_accepts_uploaded_prd_and_design_docs(client):
+    jid, cards = story_turn(client)
+    decision = cards[0]
+    prd_id = client.post("/api/attachments", data={"kind": "prd"},
+                         files={"file": ("补充PRD.txt", "支持扫码核销与超时自动取消")}).json()["id"]
+    design_id = client.post("/api/attachments", data={"kind": "design"},
+                            files={"file": ("接口设计.txt", "POST /api/parking/sync 返回 code=0")}).json()["id"]
+    meta = dict(decision["meta"], prd_doc="补充PRD.txt", design_doc="接口设计.txt")
+    att_ids = list(decision["attachment_ids"]) + [prd_id, design_id]
+    _, next_cards = turn(client, job_id=jid, attachment_ids=att_ids,
+                         card_action={"type": "confirm_generation", "meta": meta, "attachment_ids": att_ids})
+    assert next_cards and next_cards[0]["type"] == "coverage"
+    saved = client.get(f"/api/jobs/{jid}").json()
+    saved_decision = next(c for m in saved["messages"] for c in m.get("cards", []) if c["type"] == "decision_card")
+    assert prd_id in saved_decision["attachment_ids"] and design_id in saved_decision["attachment_ids"]
+    assert "补充PRD.txt" in saved_decision["meta"]["prd_doc"]
+    assert "接口设计.txt" in saved_decision["meta"]["design_doc"]

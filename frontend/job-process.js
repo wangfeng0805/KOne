@@ -224,9 +224,20 @@ window.JobProcess = (() => {
     }
     return {current,done,steps,active:steps[current-1],forMessage}
   }
+  const shouldOpenStep=step=>!step||step.state!=='done'||!!step.review
   const Step={
     props:['step'],
-    template:`<details v-if="step" open class="case-step" :data-case-step="step.n" :data-state="step.state">
+    setup(props){
+      const open=ref(shouldOpenStep(props.step))
+      watch(()=>props.step&&[props.step.n,props.step.state,!!props.step.review],(next,prev)=>{
+        if(!next)return
+        if(!prev||next[0]!==prev[0]||next[1]!==prev[1]||next[2]!==prev[2])
+          open.value=next[1]!=='done'||next[2]
+      })
+      const onToggle=event=>{open.value=event.target.open}
+      return {open,onToggle}
+    },
+    template:`<details v-if="step" :open="open" @toggle="onToggle" class="case-step" :data-case-step="step.n" :data-state="step.state">
       <summary>
         <strong>第 {{step.n}} 步 · {{step.name}}</strong>
         <span class="step-status" :class="{review:step.review}">{{step.caption}}</span>
