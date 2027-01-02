@@ -69,3 +69,45 @@ def test_lan_login_item_has_no_credentials_and_direct_binding_stays_strict(tmp_p
         site("http://10.1.1.1")
     with pytest.raises(ValueError):
         desk.windows_command(target, "http://10.1.1.1")
+
+
+def test_continuous_only_skips_read_prompts_for_approved_scope(tmp_path):
+    from runner.workspace_lan import dispatch_lan, write_config
+    prompts=[]
+    config=dict(origin='http://10.1.1.3',device='abc',username='test')
+    target=tmp_path/'lan.json'
+    write_config(config,target)
+    docs=tmp_path/'docs'
+    docs.mkdir()
+    (docs/'a.md').write_text('finance IN_SCOPE')
+    device=LanDevice(config['origin'],tmp_path/'cache',lambda *args: prompts.append(args) or False,
+                     picker=lambda _:str(docs))
+    actor=dict(username='test',name='订单',scope='orders')
+    grant='3'*64
+    def call(action,args=None,proof=grant,who=actor):
+        return dispatch_lan(device,dict(action=action,args=args or {},who=who,grant=proof),config,target)
+    assert 'result' in call('add',call('choose')['result'])
+    assert 'error' in call('search',dict(query='finance'))
+    assert 'error' in dispatch_lan(device,dict(permission=grant,username='test'),config,target)
+    assert 'grant' not in config
+    device.review=lambda *args: True
+    assert dispatch_lan(device,dict(permission=grant,username='test'),config,target)=={'accepted':True}
+    import json
+    config=json.loads(target.read_text())
+    assert config['grant']==grant
+    device.review=lambda *args:prompts.append(args) or False
+    prompts.clear()
+    for action in ['recall','search']:
+        row=call(action,dict(query='finance'))['result']['results'][0]
+        assert 'IN_SCOPE' in row['text']
+    ref={k:row[k] for k in ('path','root_id','version')}
+    assert 'IN_SCOPE' in call('read',ref)['result']['text']
+    assert prompts==[]
+    assert 'error' in call('validate',dict(items=[ref]))
+    assert 'error' in call('read',ref,proof='')
+    assert 'error' in call('read',ref,proof='4'*64)
+    assert 'error' in call('read',ref,who={**actor,'scope':'other'})
+    assert 'error' in call('read',{**ref,'path':'../hidden'})
+    assert 'error' in call('read',ref,who={**actor,'username':'another'})
+    assert 'error' in call('clear')
+    assert 'error' in call('search',dict(query='finance',grant=grant))

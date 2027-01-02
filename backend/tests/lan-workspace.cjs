@@ -78,12 +78,12 @@ socket.getaddrinfo=lambda host,*args,**kw: orig('10.1.1.1' if host=='work.kasi.t
 socket.create_connection=lambda addr,*args,**kw:dial(('127.0.0.1',addr[1]),*args,**kw)
 link=sys.stdin.read()
 if link:
- config=lan.bind(link,lambda user,code:user=='tester')
+ config=lan.bind(link,lambda user,code,continuous:user=='tester')
  lan.write_config(config,tmp/'binding')
 config=json.loads((tmp/'binding').read_text())
 print(config['code'],flush=True)
 device=lan.LanDevice(config['origin'],tmp/'cache',lambda *_:True,picker=lambda _:str(docs))
-lan.listen(device,config,threading.Event())`;
+lan.listen(device,config,threading.Event(),tmp/'binding')`;
    const first=await start(native,link);
    await dlg.getByText(first.line,{exact:true}).waitFor();
    if(env.KONE_UI_OUTPUT)await page.screenshot({path:path.join(env.KONE_UI_OUTPUT,'pair.png')});

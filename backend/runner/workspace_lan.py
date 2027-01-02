@@ -1,4 +1,5 @@
 """Authenticated, outbound LAN channel. HTTP pages never call a loopback service."""
+import hmac
 import ipaddress
 import json
 from pathlib import Path
@@ -89,14 +90,18 @@ class LanDevice(Device):
         # The sole caller is the sequential, authenticated socket dispatcher.
         return self.actor
 
-    def perform(self, who, action, args):
+    def perform(self, who, action, args, *, continuous=False):
         if set(args) & {"action","nonce","ticket"}:
             raise ValueError("参数无效")
         scope = f"{self.origin} · {who['username']} · {who['name']}"
         labels = {"remove":"移除来源", "clear":"移除全部来源", "forget":"清空查询",
                   "ack":"标记已查阅", "pin":"记住来源", "unpin":"取消记忆", "validate":"确认所选资料用于分析"}
         if action in labels:
-            if not self.review(scope, labels[action] + "\n" + json.dumps(args,ensure_ascii=False)):
+            detail = json.dumps(args,ensure_ascii=False)
+            if action == "validate":
+                detail = "仅这一次允许将网页勾选的片段和问题发送给 AI。请核对所选文件。\n\n" + "\n".join(
+                    str(row.get("path", "")) for row in args.get("items", []))
+            if not self.review(scope, labels[action] + "\n" + detail):
                 raise PermissionError
         self.actor = who
         result = self.execute(dict(action=action, nonce=self.challenge()["nonce"], ticket="channel", **args))
@@ -107,7 +112,7 @@ class LanDevice(Device):
         if action != "read":
             result["status"] = summary(result["status"])
         rows = [result] if action == "read" else result["results"]
-        if rows:
+        if rows and not continuous:
             preview = "\n\n".join(f"{row['root']} / {row['path']}\n{row['text']}" for row in rows)
             if not self.review(scope, "以下内容将经工作台转发到 HTTP 网页，局域网内可能被查看。\n" + preview):
                 raise PermissionError
@@ -146,7 +151,7 @@ def handshake(ws, config, token=""):
     ws.send(json.dumps({"public":bytes(secret.public_key).hex(),"nonce":nonce}))
     hello = channel.decode(ws.recv(timeout=10))
     channel.session += hello["challenge"]
-    ws.send(channel.encode(dict(origin=config["origin"], token=token, device=config.get("device",""),
+    ws.send(channel.encode(dict(origin=config["origin"], token=token, device=config.get("device",""), read_modes=True,
                                 system="Windows" if sys.platform=="win32" else "Mac")))
     return channel, channel.decode(ws.recv(timeout=10))
 
@@ -158,8 +163,13 @@ def bind(link, confirm):
         channel, info = handshake(ws, config, token)
         if not info.get("code"):
             raise ValueError("绑定信息已使用或过期，请重新复制")
-        if not confirm(info["username"],info["code"]):
+        grant = info.get("grant", "")
+        if grant and not re.fullmatch("[0-9a-f]{64}", grant):
+            raise ValueError("无效的设备授权")
+        if not confirm(info["username"],info["code"],bool(grant)):
             return None
+        if grant:
+            config["grant"] = grant
         ws.send(channel.encode({"approve":True}))
         result = channel.decode(ws.recv(timeout=10))
         if not result.get("device"):
@@ -168,9 +178,31 @@ def bind(link, confirm):
         return config
 
 
-def dispatch_lan(device, command):
+READ_NOTICE = ("此浏览器将自动检索和读取当前账号在这台电脑上已授权的文件和文件夹，"
+               "也包括以后主动添加的来源。资料按项目隔离。匹配内容和原文经服务器返回明文 HTTP 网页。"
+               "发送给 AI 仍需另行确认。请只在可信内网和自己的浏览器开启。")
+
+
+def dispatch_lan(device, command, config, target=CONFIG):
     try:
-        data = device.perform(command["who"],command["action"],command["args"])
+        # A grant is issued over the authenticated channel, outside file operation arguments.
+        if "permission" in command:
+            grant = command["permission"]
+            if (not re.fullmatch("[0-9a-f]{64}", grant) or command.get("username") != config["username"]
+                    or not device.review(f"{device.origin} · {config['username']}", "开启持续授权？\n\n" + READ_NOTICE)):
+                raise PermissionError
+            # An old process must never overwrite a newer binding.
+            if json.loads(target.read_text(encoding="utf-8")).get("device") != config["device"]:
+                raise PermissionError
+            write_config(dict(config, grant=grant), target)
+            config["grant"] = grant
+            return {"accepted": True}
+        who = command["who"]
+        if who["username"] != config["username"]:
+            raise PermissionError
+        grant = config.get("grant", "")
+        continuous = bool(grant) and hmac.compare_digest(grant, command.get("grant", ""))
+        data = device.perform(who, command["action"], command["args"], continuous=continuous)
         return {"result":data}
     except PermissionError:
         return {"error":"电脑端未同意本次操作，未返回资料。"}
@@ -180,7 +212,7 @@ def dispatch_lan(device, command):
         return {"error":"电脑端处理失败，请检查文件及权限后重试。"}
 
 
-def listen(device, config, stop):
+def listen(device, config, stop, target=CONFIG):
     delay = 1
     while not stop.is_set():
         try:
@@ -193,7 +225,7 @@ def listen(device, config, stop):
                 delay = 1
                 while not stop.is_set():
                     command = channel.decode(ws.recv(timeout=70))
-                    reply = {} if "heartbeat" in command else dispatch_lan(device, command)
+                    reply = {} if "heartbeat" in command else dispatch_lan(device, command, config, target)
                     ws.send(channel.encode({"id":command["id"], **reply}))
         except Exception:
             stop.wait(delay)

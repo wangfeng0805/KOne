@@ -178,7 +178,8 @@ def background(root, origin):
                 panel.protocol("WM_DELETE_WINDOW", lambda:finish(False))
                 panel.bind("<Escape>",lambda _:finish(False))
                 panel.after(90000,lambda:finish(False))
-                ttk.Button(panel,text="仅本次允许",command=lambda:finish(True)).pack(side="right",padx=12,pady=12)
+                allow_text = "开启持续授权" if preview.startswith("开启持续授权？") else "仅本次允许"
+                ttk.Button(panel,text=allow_text,command=lambda:finish(True)).pack(side="right",padx=12,pady=12)
                 ttk.Button(panel,text="拒绝",command=lambda:finish(False)).pack(side="right")
                 panel.lift()
             root.after(0,show)
@@ -235,9 +236,10 @@ def setup(root):
         try:
             link = root.clipboard_get()
             origin, _, _ = lan.invite(link)
-            def confirm(username,code):
+            def confirm(username,code,continuous):
+                notice = "持续授权。"+lan.READ_NOTICE if continuous else "每次确认。返回匹配内容和原文前将在此电脑询问。"
                 return messagebox.askyesno(TITLE,
-                    f"绑定到 {origin}\n账号：{username}\n配对码：{code}\n\n请记住配对码，稍后在网页核对。确认安装并随登录启动？",
+                    f"绑定到 {origin}\n账号：{username}\n配对码：{code}\n\n{notice}\n\n请记住配对码，稍后在网页核对。确认安装并随登录启动？",
                     parent=root,default="no")
             config = lan.bind(link, confirm)
             if config:
@@ -250,6 +252,21 @@ def setup(root):
         except Exception:
             messagebox.showwarning(TITLE,"请复制新的绑定信息，核对公司网络和站点后重试。",parent=root)
     ttk.Button(frame, text="内网 HTTP · 从剪贴板绑定", command=pair_lan).pack(anchor="w",pady=6)
+    if lan.CONFIG.is_file():
+        def resume_lan():
+            try:
+                config = json.loads(lan.CONFIG.read_text(encoding="utf-8"))
+                origin = lan.lan_site(config["origin"])
+                account = config["username"]
+            except (KeyError, OSError, ValueError, TypeError):
+                messagebox.showwarning(TITLE,"无法读取原绑定，请从工作台重新绑定。",parent=root)
+                return
+            if messagebox.askyesno(TITLE, f"更新并连接 {origin} · {account}？\n请先退出旧助手。"
+                                  "保留现有设备和资料范围，已解绑的设备请重新绑定。",
+                                  parent=root,default="no"):
+                approved.append("lan")
+                root.quit()
+        ttk.Button(frame, text="更新并保留内网绑定", command=resume_lan).pack(anchor="w",pady=6)
     cancel = ttk.Button(frame, text="取消", command=root.quit)
     cancel.pack(anchor="e")
     root.protocol("WM_DELETE_WINDOW", root.quit)
@@ -289,7 +306,10 @@ def setup(root):
     root.update()
     child = install(origin)
     if origin == "lan":
-        messagebox.showinfo(TITLE,f"请回网页核对配对码 {approved[1]} 并确认绑定。",parent=root)
+        if len(approved) > 1:
+            messagebox.showinfo(TITLE,f"请回网页核对配对码 {approved[1]} 并确认绑定。",parent=root)
+        else:
+            messagebox.showinfo(TITLE,"助手已启动。请到个人设置 → 设备管理查看连接状态和授权模式。",parent=root)
         return
     for _ in range(60):
         if child.poll() is not None:
