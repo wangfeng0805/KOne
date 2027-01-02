@@ -14,9 +14,11 @@ import threading
 import time
 
 if __package__:
+    from . import workspace_update as updates
     from . import workspace_lan as lan
     from .workspace_device import Device, Handler, PORT, ThreadingHTTPServer, site
 else:
+    import workspace_update as updates
     import workspace_lan as lan
     from workspace_device import Device, Handler, PORT, ThreadingHTTPServer, site
 
@@ -136,8 +138,72 @@ def install(origin):
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def background(root, origin):
-    from tkinter import filedialog
+def background(root, origin, receipt=None):
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+    config = json.loads(lan.CONFIG.read_text(encoding="utf-8")) if origin == "lan" else {}
+    endpoint = lan.lan_site(config["origin"]) if origin == "lan" else origin
+    offered = set()
+    connected = threading.Event()
+
+    def ready():
+        if connected.is_set():
+            return
+        if receipt:
+            if (receipt/"cancel").exists():
+                return
+            (receipt/"ready").touch()
+        connected.set()
+        threading.Thread(target=updates.cleanup, daemon=True).start()
+        threading.Thread(target=updater.poll, daemon=True).start()
+
+    def check_cancel():
+        if (receipt/"cancel").exists():
+            root.quit()
+        elif not connected.is_set():
+            root.after(300, check_cancel)
+
+    prompts = {}
+
+    def notify(state, label):
+        def show():
+            old = prompts.pop(label, None)
+            if old and old.winfo_exists():
+                old.destroy()
+            if state == "restarting":
+                root.quit()
+                return
+            if state == "available" and (label in offered or updater.snapshot()["state"] != state):
+                return
+            offered.add(label)
+            panel = prompts[label] = tk.Toplevel(root)
+            panel.title(TITLE)
+            text = tk.StringVar(value=(
+                "下载、校验或自检失败，原版仍在运行。请稍后重试。" if state == "failed"
+                else f"发现新版 {label}，当前版本 {updates.VERSION}。\n更新后自动重启并保留设备绑定和资料授权。"))
+            ttk.Label(panel, textvariable=text, wraplength=380).pack(padx=20, pady=15)
+            def accept():
+                if updater.start(label):
+                    text.set("正在下载并校验，随后会自动重启。")
+                    button.configure(state="disabled")
+                else:
+                    text.set("助手忙碌或版本已变化，请稍后在工作台检查更新。")
+            button = ttk.Button(panel, text="立即更新", command=accept)
+            button.pack(side="right", padx=15, pady=12)
+            ttk.Button(panel, text="稍后", command=panel.destroy).pack(side="right", pady=12)
+            panel.lift()
+        root.after(0, show)
+
+    updater = updates.Updater(endpoint, origin, notify)
+    if receipt:
+        root.after(300, check_cancel)
+
+    def release():
+        # Release the updater only after the GUI is no longer accepting operations.
+        if updater.work:
+            (updater.work/"release").touch()
+
+
     # Native dialogs must run on the GUI thread. The frozen executable is not
     # a Python interpreter and cannot run the .pyz helper's -c picker.
     def pick(title, files):
@@ -158,7 +224,6 @@ def background(root, origin):
     if origin == "lan":
         from tkinter import ttk
         from tkinter.scrolledtext import ScrolledText
-        config = json.loads(lan.CONFIG.read_text(encoding="utf-8"))
         def review(scope, preview):
             answer = queue.Queue(1)
             def show():
@@ -188,19 +253,24 @@ def background(root, origin):
                                picker=lambda title:pick(title,False),file_picker=lambda title:pick(title,True))
         stop = threading.Event()
         def run():
-            lan.listen(device, config, stop)
+            lan.listen(device, config, stop, updater=updater, ready=ready)
             root.after(0,root.quit)
         threading.Thread(target=run,daemon=True).start()
         root.mainloop()
         stop.set()
+        release()
         return
 
     with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
         server.device = Device(origin, Path.home()/".kasi-workspace",
                                picker=lambda title: pick(title, False),
                                file_picker=lambda title: pick(title, True))
+        server.updater = updater
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        root.after(0, ready)
         root.mainloop()
+        server.shutdown()
+    release()
 
 
 def connect(origin, port=PORT):
@@ -336,6 +406,18 @@ def self_test():
     root.destroy()
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp).resolve()
+        target = base / ("test.app" if sys.platform == "darwin" else "test.exe")
+        work = base / "work"
+        work.mkdir()
+        staged = work / target.name
+        if sys.platform == "darwin":
+            target.mkdir()
+            staged.mkdir()
+        else:
+            target.touch()
+            staged.touch()
+        assert updates.replace_and_start(target, staged, lambda program, check: program.exists())
+        assert (work / ("previous" + target.suffix)).exists()
         docs = base / "测试资料"
         docs.mkdir()
         doc = docx.Document()
@@ -373,8 +455,10 @@ def self_test():
 if __name__ == "__main__":
     import certifi
     os.environ.setdefault("SSL_CERT_FILE", certifi.where())
-    if sys.argv[1:] == ["--self-test"]:
+    if sys.argv[1:2] == ["--self-test"]:
         try:
+            if len(sys.argv) > 2 and sys.argv[2] != updates.VERSION:
+                raise ValueError("更新包版本不一致")
             self_test()
         except Exception:
             import traceback
@@ -386,7 +470,13 @@ if __name__ == "__main__":
         window = tk.Tk()
         window.withdraw()
         try:
-            if len(sys.argv) == 3 and sys.argv[1] == "--background":
+            if len(sys.argv) == 3 and sys.argv[1] == "--apply-update" and getattr(sys,"frozen",False):
+                result = updates.apply_update(startup_mode(sys.argv[2]))
+                if result is False:
+                    messagebox.showwarning(TITLE, "新版未能连接，已重新启动原版本。请检查网络后重试。",parent=window)
+            elif len(sys.argv) == 5 and sys.argv[1] == "--background" and sys.argv[3] == "--receipt":
+                background(window, startup_mode(sys.argv[2]), updates.transaction(sys.argv[4]))
+            elif len(sys.argv) == 3 and sys.argv[1] == "--background":
                 background(window, startup_mode(sys.argv[2]))
             elif getattr(sys, "frozen", False):
                 setup(window)

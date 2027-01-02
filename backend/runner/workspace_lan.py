@@ -144,7 +144,7 @@ def dial(origin):
         raise
 
 
-def handshake(ws, config, token=""):
+def handshake(ws, config, token="", updater=None):
     secret = PrivateKey(bytes.fromhex(config["key"]))
     nonce = secrets.token_hex(24)
     channel = Channel(secret, PublicKey(bytes.fromhex(config["server"])), "device", nonce)
@@ -152,6 +152,7 @@ def handshake(ws, config, token=""):
     hello = channel.decode(ws.recv(timeout=10))
     channel.session += hello["challenge"]
     ws.send(channel.encode(dict(origin=config["origin"], token=token, device=config.get("device",""), read_modes=True,
+                                desktop=updater.snapshot() if updater else None,
                                 system="Windows" if sys.platform=="win32" else "Mac")))
     return channel, channel.decode(ws.recv(timeout=10))
 
@@ -212,20 +213,41 @@ def dispatch_lan(device, command, config, target=CONFIG):
         return {"error":"电脑端处理失败，请检查文件及权限后重试。"}
 
 
-def listen(device, config, stop, target=CONFIG):
+def process_command(device, command, config, target, updater):
+    if "heartbeat" in command:
+        return {}
+    if updater is None:
+        return dispatch_lan(device, command, config, target)
+    if "update" in command:
+        if command["update"] == "check":
+            updater.probe.set()
+            return {"accepted": True}
+        return {"accepted": updater.start(command["update"])}
+    try:
+        with updater.operation():
+            return dispatch_lan(device, command, config, target)
+    except ValueError:
+        return {"error":"助手正在更新，请稍后再试。"}
+
+
+def listen(device, config, stop, target=CONFIG, *, updater=None, ready=None):
     delay = 1
     while not stop.is_set():
         try:
             with dial(config["origin"]) as ws:
-                channel, info = handshake(ws, config)
+                channel, info = handshake(ws, config, updater=updater)
                 if info.get("revoked"):
                     return
                 if not info.get("online"):
                     raise ValueError("未连接")
                 delay = 1
+                if ready:
+                    ready()
                 while not stop.is_set():
                     command = channel.decode(ws.recv(timeout=70))
-                    reply = {} if "heartbeat" in command else dispatch_lan(device, command, config, target)
+                    reply = process_command(device, command, config, target, updater)
+                    if updater:
+                        reply["desktop"] = updater.snapshot()
                     ws.send(channel.encode({"id":command["id"], **reply}))
         except Exception:
             stop.wait(delay)
