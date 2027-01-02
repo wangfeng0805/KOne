@@ -7,6 +7,7 @@ import re
 
 from sqlalchemy.orm import Session
 
+from ..ai_platform.credentials import has_credentials
 from ..models import Attachment
 from . import doc_parser, object_storage
 from .object_response import temporary_path
@@ -97,6 +98,52 @@ def _expand(att: Attachment, data: bytes, ext: str) -> tuple[str, str]:
     raise ValueError("unsupported recovery")
 
 
+def _word_diff(label: str, text: str, preview: str, count: int) -> str:
+    detail = f"{label}解析 {len(text)} 字"
+    if not text.startswith(preview):
+        offset = next((i for i, (a, b) in enumerate(zip(text, preview), 1) if a != b), len(text) + 1)
+        detail += f"，第 {offset} 字起与预览不同"
+    if len(text) != count:
+        detail += f"，比登记{'少' if len(text) < count else '多'} {abs(len(text) - count)} 字"
+    return detail
+
+
+def _word_snapshot(data: bytes, preview: str, count: int) -> Reading:
+    """Select one complete rendering of a verified object. Never append a foreign tail."""
+    from .credential_guard import check_source
+
+    try:
+        with temporary_path(data, ".docx") as path:
+            current, legacy, nested = doc_parser.word_snapshot_texts(str(path))
+    except Exception:
+        return _info(preview, ".docx", missing=f"第 {len(preview) + 1} 字起", reason="旧版 Word 原件解析失败")
+    matches = {label: text for label, text in (("现版", current), ("旧版", legacy))
+               if len(text) == count and text.startswith(preview)}
+    ambiguous = len(set(matches.values())) > 1
+    if matches and count <= MAX_CHARS and ("现版" in matches or not nested) and not ambiguous:
+        # The old renderer skips nested tables and may conceal a field label.
+        check_source((current, legacy))
+        label, text = next(iter(matches.items()))
+        reading = _info(text, ".docx", recovered=True)
+        reading.info["read_range"] += f" · Word {label}正文（内嵌图片未核对）"
+        return reading
+
+    issues = ["原件摘要一致", _word_diff("现版", current, preview, count),
+              _word_diff("旧版", legacy, preview, count)]
+    if count > MAX_CHARS:
+        issues.append(f"登记 {count} 字超过补取上限 {MAX_CHARS} 字")
+    if nested:
+        issues.append("旧版未保留嵌套表格")
+    if ambiguous:
+        issues.append("两版尾部不一致")
+    restricted = has_credentials((current, legacy))
+    if restricted:
+        issues.append("原件含疑似敏感配置，正文尾部已隔离")
+    result = _info(preview, ".docx", missing=f"第 {len(preview) + 1} 字起", reason="。".join(issues))
+    result.info["action"] = ("请先脱敏，再" if restricted else "请") + "核对正文和内嵌图片，按章节拆分后用新修订重新读取"
+    return result
+
+
 def read_attachment(db: Session, att: Attachment) -> Reading:
     """Caller must first resolve the row using the authorized owner and ID."""
     from .credential_guard import check_files, check_source
@@ -116,14 +163,24 @@ def read_attachment(db: Session, att: Attachment) -> Reading:
     gaps = _skipped_pages(preview) if pdf and not pin else []
     if old_pdf:
         gaps.append("第 81 页起")
-    legacy = (ext == ".csv" and len(preview) == 40_000) or (
-        att.source_type != "upload" and len(preview) == 60_000 and (not count or int(count[1]) > len(preview))
+    historical = len(preview) == 60_000 and att.source_type != "upload"
+    legacy_word = ext == ".docx" and len(preview) == 60_000 and (
+        int(count[1]) != len(preview) if count else historical
+    )
+    legacy = legacy_word or (ext == ".csv" and len(preview) == 40_000) or (
+        historical and (not count or int(count[1]) > len(preview))
     )
     if not (pin or gaps or legacy or ("正文已截断" in caption and cut)):
         return _info(preview, ext)
     missing = f"第 {len(preview) + 1} 字起"
     if pdf:
         missing = caption.partition("未读")[2].partition("，请核对原件")[0] or "、".join(gaps) or missing
+    if legacy_word and not count:
+        return _info(preview, ext, missing=missing, reason="旧版 Word 预览未登记正文全长，无法核对尾部")
+    if legacy_word and int(count[1]) < len(preview):
+        return _info(preview, ext, missing="正文范围待核对", reason="旧版 Word 登记全长小于预览长度")
+    if legacy_word and not (pin or att.object_key):
+        return _info(preview, ext, missing=missing, reason="旧预览未保存原件版本，无法核实缺失部分")
     try:
         if att.size and att.size > object_storage.MAX_FILE:
             raise ValueError("file too large")
@@ -134,12 +191,15 @@ def read_attachment(db: Session, att: Attachment) -> Reading:
         )
         if (att.size and len(data) != att.size) or (pin and sha256(data).hexdigest() != pin[1]):
             return _info(preview, ext, missing=missing, reason="原件版本已变化，无法沿用旧预览")
-        full, unread = _expand(att, data, ext)
-        if not full.startswith(preview) or (count and legacy and len(full) != int(count[1])):
-            return _info(preview, ext, missing=missing, reason="原件版本与预览不符")
+        if not legacy_word:
+            full, unread = _expand(att, data, ext)
+            if not full.startswith(preview) or (count and legacy and len(full) != int(count[1])):
+                return _info(preview, ext, missing=missing, reason="原件版本与预览不符")
     except Exception:
         # No storage keys, paths, provider errors or raw source data in a card.
         return _info(preview, ext, missing=missing, reason="同版原件不可用或解析失败")
+    if legacy_word:
+        return _word_snapshot(data, preview, int(count[1]))
     if not pin and not att.object_key and full != preview:
         # File length and a matching prefix do not establish the version of an
         # unrecorded tail. Object storage independently verifies its content key.

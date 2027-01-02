@@ -221,6 +221,7 @@ def display(db, job, card):
             view["required_coverage"] = required_coverage.summary(rules, view["items"], view["cursor"])
     for row in view["items"]:
         row.pop("_citation", None)
+        row.pop("_table_header", None)
         row.pop("_initial_choice", None)
     return view
 

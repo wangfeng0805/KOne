@@ -800,6 +800,7 @@ window.CoverageReview = {
     <div class="cr-bar cr-source" v-if="card.parts?.length">
       <details>
         <summary>资料范围 · 查看分段明细</summary>
+        <small>同一权限出现在多张表时，请分别核对表头、适用范围和对应原文。</small>
         <div v-for="(p,i) in card.parts" :key="i">第 {{i+1}} 段 · {{p.title}} · {{p.range==='无正文'?'无正文':'字符 '+p.range}} · {{outcomeLabel(p)}}<template v-if="p.reason"> · {{p.reason}}</template>
         <button type="button" class="cr-link" v-if="canPreview(p)"
           @click="preview(p,'card.parts')">{{excerpt?.part===p && excerpt.area==='card.parts'?'收起原文':'查看原文'}}</button>
@@ -1187,7 +1188,7 @@ window.MaterialList = {
         <div v-if="item.missing" class="decision-needed">未读 {{item.missing}}。{{item.reason}}。{{item.action}}。</div>
       </li></ul>
       <el-button v-if="rows.length<card.materials.total && !card.materials.stale" size="small" :loading="loading" @click="more">加载更多资料</el-button>
-      <small>此处记录原文读取范围。长文首轮按目录和节选分析，各段处理进度请查看测试点。追问可写明文件名及页码、行号或字符位置。</small>
+      <small>此处记录原文读取范围。长文首轮按目录和节选分析，各段处理进度请查看测试点。追问可写明文件名及页码、行号或字符位置。旧版 Word 补读只核对正文，内嵌图片请另核原图。</small>
     </details>`
 };
 

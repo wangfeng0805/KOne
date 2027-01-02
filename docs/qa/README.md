@@ -86,11 +86,15 @@ node backend/tests/operation-guide.cjs
 - `KONE-REG-326` 用 #4482 邮件配置的结构构造虚构字段。分别核对请求、工具回显、旧附件与矩阵拦截、用例详情和导出。存量检查只记录命中范围，不尝试登录、发送邮件或打印凭据。
 - `KONE-REG-327` 结合 `KONE-REG-244`、`KONE-REG-266` 区分保存前旧提示、本次成功提示和重开后提示。缺提示与取证中断分别判失败与阻塞。实测只用授权站点和专用测试卡，人工确认保存一次，缺证先核查记录。
 - `KONE-REG-328` 结合 `KONE-REG-316` 用 #1225 博思高 T04 分别核对无标题引文和明示验收条款。另测错误条件、同义改写及修订失效。其他供应商须独立核验。
+- `KONE-REG-329` 用虚构配置核对旧用例与知识检索。检查查询词、文件尾部、来源链接及已缓存片段，同时保留无敏感值的对照文档。记录是否发起向量化，勿记录字段原值。
+- `KONE-REG-330` 仿 #1225 附件 7 和 190 准备合并单元格、截断预览及登记字数。区分已核实的同版正文、未核对的内嵌图片与尚未读全的尾部。保留旧审核快照。
+- `KONE-REG-331` 固定同一份脱敏输入、模型和审核阶段，分别核对两组配置、同编号缴费规则和成功记录。按来源及条件、结果核对引文，勿按测试点编号配对。待确认、回退和缺引文项单列，模型提取与人工补齐分开统计。
 
 在仓库根目录使用 Node.js 20 或更高版本运行。
 
 ```bash
 (cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_configuration_credentials.py tests/test_credential_quarantine.py tests/test_cited_assertions.py tests/test_generation_evidence.py tests/test_execution_runner.py tests/test_execution_center.py tests/test_execution_assets.py)
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_legacy_app_tokens.py tests/test_knowledge.py tests/test_word_snapshot.py tests/test_evidence_extraction.py)
 node --test backend/runner/*.test.cjs
 env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/execution-center.cjs
 env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/task-materials.cjs

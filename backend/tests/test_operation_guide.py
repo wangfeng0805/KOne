@@ -1976,6 +1976,10 @@ def test_business_rules_handbook(client, monkeypatch):
 
 
 @pytest.mark.parametrize("question, key, phrase", [
+    ("历史用例的配置被遮挡，要怎么复核？", "audit_tips", "资料负责人"),
+    ("为什么企业知识中心跳过了部分附件？", "knowledge", "脱敏副本"),
+    ("旧版 Word 预览与原件不一致怎么处理？", "files", "登记全长"),
+    ("两个环境的相同权限如何分别核对？", "batch", "表头"),
     ("配置资料已隔离，怎么恢复分析或导出？", "audit_tips", "重新读取"),
     ("确认卡的答复怎么列为必测条款？", "required_coverage", "将此答复列为必测条款"),
     ("逐条断言的等义改写如何核准？", "draft", "等义核准依据"),

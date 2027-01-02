@@ -98,7 +98,7 @@
 | `R-MAT-02` Chrome 语雀助手 1.5.1 | `test_yuque_agent.py` | `yuque-approval.cjs`, `yuque-extension.cjs`, `lan-reader.cjs` | `KONE-REG-16` | 同事真实 Chrome 私有语雀文档与跨机局域网连通验收 |
 | `R-MAT-03` 语雀手动上传与显式跳过 | `test_file_review.py` | `yuque-roundtrip.cjs`, `file-review.cjs` | `KONE-REG-17` | 真实大附件（如 40+ MB PDF）解析与超时验收 |
 | `R-MAT-04` 决策确认卡与忽略范围 | `test_decision_exclusions.py`, `test_jobs.py` | `decision-exclusions.cjs` | `KONE-REG-18` | 真实模型对近义忽略词的遵循度需人工抽查 |
-| `R-MAT-05` 自动分批分析与用量 | `test_matrix_batches.py`, `test_coverage_matrix.py` | `matrix-analysis.cjs`, `matrix-batch-workbench.cjs` | `KONE-REG-19` | 长文档真实分批重启恢复实测 |
+| `R-MAT-05` 自动分批分析与用量 | `test_matrix_batches.py`, `test_coverage_matrix.py`, `test_evidence_extraction.py` | `matrix-analysis.cjs`, `matrix-batch-workbench.cjs` | `KONE-REG-19`, `KONE-REG-331` | 核对表头与引用行归属、同编号规则、成功记录和空候选回退。长文分批与重启恢复另行实测 |
 | `R-MAT-06` 覆盖矩阵与逐点引用 | `test_p0.py`, `test_coverage_matrix.py` | `matrix-review.cjs`, `matrix-selection.cjs` | `KONE-REG-19` | 无显著缺口 |
 | `R-MAT-07` 五层无损可逆精简漏斗 | `test_point_evaluation.py`, `test_refinement_api.py`, `test_business_scenarios.py`, `test_scenarios_api.py`, `test_business_flows.py`, `test_flows_api.py`, `test_risk_scope.py`, `test_risk_api.py`, `test_change_impact.py`, `test_impact_api.py`, `test_ticketing_matrix.py` | `matrix-refine.cjs`, `matrix-scenarios.cjs`, `matrix-flows.cjs`, `matrix-risk.cjs`, `matrix-impact.cjs` | `KONE-REG-20`, `KONE-REG-186`, `KONE-REG-187` | 按已有步骤聚合，区分场次、金额归属和上下限。并发锁座、退票驳回和时间边界单列，原标准中的票务异常和边界不因外围描述暂缓 |
 | `R-MAT-08` 分批生成与采纳追溯 | `test_jobs.py`, `test_p0.py`, `test_batch_regressions.py` | `p0-workbench.cjs` | `KONE-REG-21` | `jobs.py` 会话内存键清理泄漏已修复 |
@@ -113,7 +113,7 @@
 | `R-MAT-17` 同范围同主题归并澄清 | `test_group_decisions.py`, `test_operation_guide.py` | `insights.cjs`, `decision-exclusions.cjs` | `KONE-REG-196` | 核对相同问题只同步未答待决项，仍须手动确认。归并澄清仅选中项重新匹配，冲突、核图、跨厂商、旧修订和重复提交被拒绝，不提交范围或入库 |
 | `R-MAT-18` 明示验收条款逐项核对 | `test_required_coverage.py` | `matrix-required.cjs` | `KONE-REG-306`, `KONE-REG-307`, `KONE-REG-308` | AC01 核对分段与条款两种计数、错误及过宽引文、补录重匹配、旧修订和未勾选项。真实文档的同义改写仍需人工核对 |
 | `R-MAT-19` 回退核对和单段重试 | `test_matrix_recovery.py`, `test_matrix_batches.py`, `test_operation_guide.py` | `matrix-recovery.cjs`, `matrix-analysis.cjs` | `KONE-REG-309`, `KONE-REG-310`, `KONE-REG-311` | AC05 首批与续批四类原因、无结果不推进、按段预览与重试、修改保存、人工核对与刷新回读。使用隔离资料和模拟模型 |
-| `R-MAT-20` 资料补读与分段定位 | `test_source_reading.py`, `test_source_windows.py`, `test_task_materials.py`, `test_operation_guide.py` | `task-materials.cjs` | `KONE-REG-313`, `KONE-REG-314` | AC02、03 在隔离库验证正文尾部、缺页、原件版本、跨段条件、引用归属和忽略项。真实飞书权限、复杂表格及扫描页另验 |
+| `R-MAT-20` 资料补读与分段定位 | `test_source_reading.py`, `test_source_windows.py`, `test_task_materials.py`, `test_operation_guide.py`, `test_word_snapshot.py` | `task-materials.cjs` | `KONE-REG-313`, `KONE-REG-314`, `KONE-REG-330` | AC02、03 核对原件摘要、旧版与现版 Word 解析、预览和全长、缺页及尾部隔离。保留跨段条件、引文归属和忽略项检查。真实飞书权限、复杂表格及扫描页另验 |
 | `R-MAT-21` 逐点依据与逐条断言 | `test_generation_evidence.py`, `test_cited_assertions.py`, `test_operation_guide.py` | `task-materials.cjs`, `decision-exclusions.cjs` | `KONE-REG-316`, `KONE-REG-328` | AC07 核对分批依据、跨文档限制、缺失预期、伪造覆盖和编辑采纳。复测 #1225 无标题引文、等义核准、条件改动和答复列为必测。真实版本和业务例外另行签认 |
 
 ## 04 · 数字员工编制、弹性调度与自主自检（`R-WF-*`）
@@ -205,7 +205,7 @@
 | `R-GOV-21` 完整请求容量 | `test_request_budget.py`, `test_task_materials.py`, `test_source_windows.py`, `test_generation_evidence.py`, `test_gateway_safety.py`, `test_operation_guide.py` | — | `KONE-REG-315` | AC04 本机 32K 模拟输入、缩批及路由拦截。真实模型词表、图像用量和模板开销需按部署核实 |
 | `R-GOV-22` 任务计量与分组 | `test_request_budget.py`, `test_task_materials.py`, `test_interactive.py`, `test_operation_guide.py`, `test_insights.py`, `test_ai_activity.py` | `task-materials.cjs` | `KONE-REG-319` | AC10 比较分词估算、输出预留、已知与未知、回执去重及首页已有额度。服务商账单与真实观察期另验 |
 | `R-GOV-23` 离线对照与业务核验 | `test_reliability.py` | — | `KONE-REG-320` | AC11 合成回放验证对照条件、覆盖、执行及成本判定。独立人工标注、真实执行回读与审核证据另验 |
-| `R-GOV-24` 配置凭据脱敏与旧资料隔离 | `test_configuration_credentials.py`, `test_credential_quarantine.py` | — | `KONE-REG-326` | 按 #4482 结构模拟跨行配置与嵌套回显，核对受限附件、矩阵、用例、导出及复用。历史资料只读核查，不试用凭据 |
+| `R-GOV-24` 配置凭据脱敏与旧资料隔离 | `test_configuration_credentials.py`, `test_credential_quarantine.py`, `test_legacy_app_tokens.py`, `test_knowledge.py` | — | `KONE-REG-326`, `KONE-REG-329` | 模拟 #4482 跨行配置、嵌套回显和 AppKey、Token。核对附件、矩阵、导出、复用、知识检索、向量化与旧缓存。历史资料只读，不试用凭据 |
 
 ## 07 · 预留边界与部署验收（`R-PLAN-*`）
 

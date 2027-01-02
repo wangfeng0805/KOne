@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..models import User
-from ..services import doc_parser, knowledge
+from ..services import credential_guard, doc_parser, knowledge
 from ..services.auth import require_qa
 from ..services.knowledge_files import DOCUMENTS, IMAGES, chunks, visual_features
 
@@ -29,8 +29,12 @@ def _read_query(file: UploadFile):
         try:
             if suffix in IMAGES:
                 return doc_parser.ocr_image(tmp.name), visual_features(path)
-            parts, _ = chunks(path, suffix)
+            parts, truncated = chunks(path, suffix)
+            if truncated:
+                raise HTTPException(409, "查询文件未读全，请拆分并脱敏后重试")
             return "\n".join(text for _, text in parts), None
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(400, "无法读取查询文件，请检查文件格式或内容") from exc
 
@@ -41,6 +45,7 @@ def search(q: str = Form("", max_length=4096), file: UploadFile | None = File(No
            library_id: int | None = Form(None), limit: int = Form(20, ge=1, le=100),
            db: Session = Depends(get_db), user: User = Depends(require_qa)):
     text, visual = _read_query(file) if file else ("", None)
+    credential_guard.check_source((q, text))
     query = "\n".join(s.strip() for s in (q, text[:2000]) if s.strip())
     if not query and visual is None:
         raise HTTPException(400, "请输入搜索词或选择包含可读取内容的文件")

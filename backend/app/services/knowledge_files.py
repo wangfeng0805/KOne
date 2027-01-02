@@ -6,11 +6,13 @@ import numpy as np
 from PIL import Image, ImageOps
 from pypdf import PdfReader
 
-from . import doc_parser, document_flow
+from . import credential_guard, doc_parser, document_flow
 
 IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 DOCUMENTS = {".docx", ".xlsx", ".pdf", ".csv", ".md", ".txt", ".json", ".yaml", ".yml", ".html", ".htm"}
 MAX_CHUNKS = 4096
+_WIDTH = 420
+_STRIDE = 360
 
 
 def visual_features(path: Path) -> np.ndarray:
@@ -86,6 +88,35 @@ def _blocks(path: Path, suffix: str):
             yield "正文", text
 
 
+def check_sections(parts):
+    """Check both indexed fragments and the cross-row evidence in a single document."""
+    credential_guard.check_source(parts)
+    # A Value row may be in a separate chunk from its Client Secret heading.
+    # Reconstruct v1 windows for inspection only. Keep the stored offsets unchanged.
+    overlap = _WIDTH - _STRIDE
+    joined = []
+    previous_label, previous = None, ""
+    for label, text in parts:
+        if label == previous_label and len(previous) == _WIDTH and text.startswith(previous[-overlap:]):
+            joined.append(text[overlap:])
+        else:
+            if joined:
+                joined.append("\n")
+            joined.append(text)
+        previous_label, previous = label, text
+    body = "".join(joined)
+    if len(parts) > 1:
+        credential_guard.check_source(body)
+    # Word and Excel insert the table header before each following row.
+    # Inspect those rows side by side too, without deleting any indexed evidence.
+    if "|" in body and "\n" in body:
+        lines = body.splitlines()
+        plain = [line for i, line in enumerate(lines)
+                 if i < 2 or "|" not in line or line != lines[i - 2]]
+        if len(plain) != len(lines):
+            credential_guard.check_source("\n".join(plain))
+
+
 def chunks(path: Path, suffix: str, fallback: str = ""):
     """保留页、标题和行号。长文本窗口重叠，避免切掉跨边界的规则。"""
     blocks = _blocks(path, suffix) if path.is_file() and suffix in DOCUMENTS else [("正文", fallback)]
@@ -95,14 +126,16 @@ def chunks(path: Path, suffix: str, fallback: str = ""):
         text = content.replace("\x00", "").strip()
         if not text:
             continue
-        if result and previous == label and len(result[-1][1]) + len(text) < 420:
+        credential_guard.check_source((label, text))
+        if result and previous == label and len(result[-1][1]) + len(text) < _WIDTH:
             result[-1] = (label, result[-1][1] + "\n" + text)
             continue
         previous = label
-        for offset in range(0, len(text), 360):
+        for offset in range(0, len(text), _STRIDE):
             if len(result) >= MAX_CHUNKS:
                 return result, True
-            result.append((label, text[offset:offset + 420]))
-            if offset + 420 >= len(text):
+            result.append((label, text[offset:offset + _WIDTH]))
+            if offset + _WIDTH >= len(text):
                 break
+    check_sections(result)
     return result, False

@@ -12,8 +12,11 @@ from ..domain.text_rules import UUID_RE
 
 _ID = (r"application[ \t]*[(（]client[)）][ \t]*id|directory[ \t]*[(（]tenant[)）][ \t]*id|"
        r"(?:client|tenant|secret|app)[ _-]?id|(?:客户端|租户|应用|密钥|秘钥)[ \t]*(?:id|标识)")
+_APP_AUTH = r"app[ _-]?key|(?:access|refresh|auth|session|api|id|bearer)[ _-]?token|(?<![_-])token"
+_APP_FIELD = re.compile(_APP_AUTH, re.I)
+_TOKEN_COUNT = re.compile(r"\d[\d,]*(?:\.\d+)?[kmg]?", re.I)
 _SECRET = (r"(?:client[ _-]?secret|app[ _-]?secret|客户端密钥|客户端秘钥|应用密钥)(?:[ \t]*[(（](?:value|值)[)）])?"
-           r"|(?:secret|api)[ _-]?key|password|passwd")
+           rf"|(?:secret|api)[ _-]?key|password|passwd|{_APP_AUTH}")
 _FIELD = re.compile(rf"({_ID})|{_SECRET}", re.I)
 _PAIR = re.compile(
     rf"""(?i)(?<![a-z0-9])(?P<label>{_ID}|{_SECRET})['"]?[ \t]*[|｜:：=＝][ \t]*"""
@@ -26,7 +29,7 @@ _VALUE_ROW = re.compile(
     r"(?:\r?\n[ \t]*){1,3}[|｜]?[ \t]*(?:value|值)[ \t]*[|｜:：=＝][ \t]*(?P<value>[^\r\n|｜]+)"
 )
 _CONTEXT = re.compile(r"(?i)client|tenant|oauth|smtp|secret|客户端|租户|密钥|秘钥|应用标识|应用[ ]?ID|app[ _-]?(?:id|secret)")
-_OTHER = re.compile(r"(?i)api[ _-]?key|password|passwd|bearer")
+_OTHER = re.compile(r"(?i)(?:api|app)[ _-]?key|password|passwd|bearer|token")
 # Matrix citations can contain just the Value cell, with no credential header.
 # The characteristic ~ and mixed 40-character token distinguish it from SHA-1.
 _FRAGMENT = re.compile(r"(?<![a-zA-Z0-9_.~-])(?=[a-zA-Z0-9_.-]{0,39}~)[a-zA-Z0-9_.~-]{40}(?![a-zA-Z0-9_~-])")
@@ -60,6 +63,16 @@ class Credentials:
         kind = "标识" if identifier else "密钥"
         return self.aliases.setdefault(key, f"【已脱敏{kind}{len(self.aliases) + 1}】")
 
+    def _field_value(self, field, value, *, url_parameter=False):
+        # A standalone Token count in model usage is not an access token.
+        # Keep schema descriptions usable, but protect explicit numeric keys.
+        if not url_parameter and _APP_FIELD.fullmatch(field[0]):
+            if field[0].lower() == "token" and _TOKEN_COUNT.fullmatch(str(value)):
+                return value
+            if str(value).lower() in {"string", "integer", "varchar", "text", "boolean", "bearer"}:
+                return value
+        return self.alias(str(value), field[1])
+
     def _text(self, text):
         # Structured tool arguments, including a JSON array prefixed with prose.
         if text and ('{' in text or '["' in text):
@@ -87,7 +100,11 @@ class Credentials:
                 return match[0]
             if "details" in groups and value.isdigit() and not _EXPIRY.search(match["details"]):
                 return match[0]
-            token = self.alias(value, label and _FIELD.fullmatch(label)[1])
+            if label:
+                parameter = match.start() > 0 and match.string[match.start() - 1] in "?&#"
+                token = self._field_value(_FIELD.fullmatch(label), value, url_parameter=parameter)
+            else:
+                token = self.alias(value)
             start = match.start(field) - match.start()
             return match[0][:start] + match[field].replace(value, token) + match[0][start + len(match[field]):]
 
@@ -102,8 +119,8 @@ class Credentials:
 
         if _CONTEXT.search(text) or _OTHER.search(text):
             text = _VALUE_ROW.sub(replace, text)
-            text = _PAIR.sub(replace, text)
             text = _BEARER.sub(replace, text)
+            text = _PAIR.sub(replace, text)
             if "-" in text and len(text) >= 36:
                 # Preserve unrelated references in URLs. Known values are still
                 # removed from these by the echo pass.
@@ -137,9 +154,9 @@ class Credentials:
             finally:
                 self.parents.remove(id(value))
         if isinstance(value, str):
-            return self.alias(value, field[1]) if field else self._text(value)
+            return self._field_value(field, value) if field else self._text(value)
         if field and type(value) in (int, float):
-            return self.alias(str(value), field[1])
+            return self._field_value(field, value)
         return value
 
     def links(self, urls):
@@ -153,6 +170,7 @@ class Credentials:
             return value
         keys = sorted((s for s in self.aliases if len(s) >= 6 and not UUID_RE.fullmatch(s)), key=len, reverse=True)
         numeric = {s: self.aliases[s] for s in keys if re.fullmatch(r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?", s)}
+        keys = [s for s in keys if not s.isdigit()]
 
         def visit(item):
             if isinstance(item, dict):
@@ -176,6 +194,8 @@ class Credentials:
                     item = UUID_RE.sub(lambda m: self.aliases.get(m[0].lower(), m[0]), item)
                 for key in keys:
                     item = item.replace(key, self.aliases[key])
+                if numeric:
+                    item = re.sub(r"\d+", lambda m: numeric.get(m[0], m[0]), item)
             return item
 
         return visit(value)

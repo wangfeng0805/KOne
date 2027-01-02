@@ -696,7 +696,7 @@
               <el-button v-if="knowledgeDirectory && canQA" size="small" link type="primary" @click="showCases(knowledgeDirectory)">同目录用例</el-button>
               <input ref="filePicker" type="file" hidden accept=".docx,.pdf,.xlsx,.csv,.md,.txt,.png,.jpg,.jpeg,.webp,.bmp"
                 @change="pickKnowledge($event.target.files[0]);$event.target.value=''" />
-              <el-button size="small" :disabled="knowledge.busy" @click="filePicker.click()" title="上传截图或文档检索相似用例与资料">上传图片或文档</el-button>
+              <el-button size="small" :disabled="knowledge.busy" @click="filePicker.click()" title="请先移除配置值，再上传脱敏截图或文档检索相似用例与资料">上传图片或文档</el-button>
               <el-tag v-if="knowledge.file" :closable="!knowledge.busy" @close="knowledge.file=null;knowledge.searched=false">{{ knowledge.file.name }}</el-tag>
             </div>
           </div>

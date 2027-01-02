@@ -4,16 +4,18 @@ import hashlib
 import logging
 import threading
 from pathlib import Path
+from urllib.parse import unquote
 
 import numpy as np
+from fastapi import HTTPException
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ..ai_platform import data_safety
 from ..models import Attachment, DocumentChunk, KnowledgeDocument, TestCase
-from . import cases, doc_parser, llm, object_storage
+from . import cases, credential_guard, doc_parser, llm, object_storage
 from .object_response import temporary_path
-from .knowledge_files import IMAGES, chunks, visual_features, visual_similarity
+from .knowledge_files import IMAGES, check_sections, chunks, visual_features, visual_similarity
 from .search_index import tokenize
 
 log = logging.getLogger(__name__)
@@ -38,6 +40,8 @@ def _visible(db: Session, username: str, library_id: int | None, project=""):
 
 
 def _index_document(db, att, image, info):
+    credential_guard.check_files([att])
+    credential_guard.check_source(unquote(getattr(att, "source_url", "") or ""))
     path = Path(att.stored_path)
     object_key = getattr(att, "object_key", None)
     stat = path.stat() if not object_key and path.is_file() else None
@@ -46,6 +50,10 @@ def _index_document(db, att, image, info):
     fingerprint = hashlib.sha256(repr(key).encode()).hexdigest()
     doc = db.get(KnowledgeDocument, att.id)
     if doc and doc.fingerprint == fingerprint:
+        # Cached content predates current detection rules. Do not return it unchecked.
+        if "仅索引了前" in (doc.warning or ""):
+            raise HTTPException(409, "历史检索缓存未读全，无法核对配置")
+        check_sections([(part.location, part.body) for part in sorted(doc.parts, key=lambda p: p.id)])
         return doc
     # 本地临时降级不覆盖其他模式下已建立的附件向量。
     temporary = not data_safety.cloud_enabled() and not info.get("enabled")
@@ -67,11 +75,12 @@ def _index_document(db, att, image, info):
                 doc.visual = visual_features(original).tobytes()
             raw = att.extracted_text or (doc_parser.ocr_image(str(original)) if available else "") or att.caption
             sections = [("图片文字", raw)] if raw else []
+            credential_guard.check_source(sections)
             truncated = False
         else:
             sections, truncated = chunks(original, path.suffix.lower(), att.extracted_text)
     if truncated:
-        doc.warning = "文件较长，仅索引了前 4096 个片段"
+        raise HTTPException(409, "文档超出检索上限，未读全，无法核对配置")
     if not sections and not image:
         doc.warning = "未提取到正文，仅支持按文件名查找"
     if not available:
@@ -139,7 +148,8 @@ def _best_hit(att, doc, image, query, terms, query_vec, visual):
 
 def _related_cases(db, groups, results):
     """A single PRD or page image may be referenced by many cases."""
-    titles = dict(db.execute(select(TestCase.id, TestCase.title).where(TestCase.id.in_(groups))).all())
+    titles = {c.id: c.title for c in db.scalars(select(TestCase).where(TestCase.id.in_(groups)))
+              if not credential_guard.restricted(c)}
     by_id = {item["case_id"]: item for item in results if item["kind"] == "case"}
     for case_id, hit in groups.items():
         if case_id not in titles:
@@ -154,6 +164,7 @@ def _related_cases(db, groups, results):
 
 
 def search(db, username, q, visual, kind, library_id, limit, project=""):
+    credential_guard.check_source(q)
     results, warnings = [], []
     if q and kind in ("all", "case"):
         filters = {"project":project, "status": ["active", "draft", "investigate"], "library_id": library_id}
@@ -180,6 +191,8 @@ def search(db, username, q, visual, kind, library_id, limit, project=""):
                     continue
                 try:
                     with db.begin_nested():
+                        # Check every authorized copy before cache lookup, including partial previews.
+                        credential_guard.check_transfer_files(db, group)
                         doc = _index_document(db, att, image, info)
                         hit = _best_hit(att, doc, image, query, terms, None if qvec is None else qvec[0], visual)
                         if hit and kind != "case":
@@ -191,9 +204,19 @@ def search(db, username, q, visual, kind, library_id, limit, project=""):
                                     related[cid] = dict(hit, attachment_id=linked.id)
                         if doc.warning:
                             warnings.append(f"{att.filename}：{doc.warning}")
+                except HTTPException as exc:
+                    if exc.status_code == 503:
+                        warnings.append(f"附件 #{att.id} 暂不可用，请稍后重试")
+                        continue
+                    if exc.status_code != 409:
+                        raise
+                    # Never echo a restricted file name, path or parser detail.
+                    warning = "已跳过含未脱敏配置或未读全的隔离资料。请核对原件后重新上传脱敏副本。"
+                    if warning not in warnings:
+                        warnings.append(warning)
                 except Exception:
                     log.exception("Could not index attachment %s", att.id)
-                    warnings.append(f"{att.filename}：文件无法解析")
+                    warnings.append(f"附件 #{att.id} 无法解析")
             if related:
                 _related_cases(db, related, results)
             db.commit()

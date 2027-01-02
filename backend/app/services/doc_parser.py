@@ -66,13 +66,27 @@ def _word_cell(cell, depth: int = 0) -> str:
     return "；".join(v for v in value if v)
 
 
-def parse_docx(path: str, *, embedded_ocr: bool = True) -> str:
+def _word_document(path: str):
     from docx import Document
-    from docx.oxml.ns import qn
 
     with zipfile.ZipFile(path) as archive:
         check_office(archive)
-    doc = Document(path)
+    return Document(path)
+
+
+def _legacy_cells(row) -> list[str]:
+    """Reproduce pre-948cf07 offsets for comparison with a saved preview only."""
+    cells = []
+    last = None
+    for cell in row.cells:
+        cells.append("" if cell._tc is last else cell.text.strip().replace("\n", " "))
+        last = cell._tc
+    return cells
+
+
+def _word_blocks(doc, *, legacy: bool = False) -> list[str]:
+    from docx.oxml.ns import qn
+
     para_map = {p._element: p for p in doc.paragraphs}
     tbl_map = {t._element: t for t in doc.tables}
     blocks: list[str] = []
@@ -97,17 +111,33 @@ def parse_docx(path: str, *, embedded_ocr: bool = True) -> str:
             if not t:
                 continue
             rows_md = []
-            for row in t.rows:
+            for i, row in enumerate(t.rows):
                 # python-docx expands row/column spans to the originating cell.
                 # Keep each column's parent label when a long table splits.
-                cells = [_word_cell(cell) for cell in row.cells]
+                cells = _legacy_cells(row) if legacy else [_word_cell(cell) for cell in row.cells]
                 if any(cells):
-                    first = not rows_md
+                    first = i == 0 if legacy else not rows_md
                     rows_md.append("| " + " | ".join(cells) + " |")
                     if first:
                         rows_md.append("| " + " | ".join("---" for _ in cells) + " |")
             if rows_md:
                 blocks.append("\n" + "\n".join(rows_md) + "\n")
+    return blocks
+
+
+def word_snapshot_texts(path: str) -> tuple[str, str, bool]:
+    """Compare text renderers on the same bytes, never rerun OCR on an old approval."""
+    from docx.oxml.ns import qn
+
+    doc = _word_document(path)
+    current = "\n".join(_word_blocks(doc)).strip()
+    legacy = "\n".join(_word_blocks(doc, legacy=True)).strip()
+    nested = any(table._tbl.find(".//" + qn("w:tbl")) is not None for table in doc.tables)
+    return current, legacy, nested
+
+
+def parse_docx(path: str, *, embedded_ocr: bool = True) -> str:
+    blocks = _word_blocks(_word_document(path))
 
     # 提取 Word 内嵌的原型/UI截图（最多前 8 张）做 OCR
     image_lines: list[str] = []
