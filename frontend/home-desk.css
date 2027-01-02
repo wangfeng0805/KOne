@@ -168,7 +168,11 @@
   .ai-native-shortcuts button{padding:6px;min-height:40px}
   .home-picker.el-dialog{padding:16px}
 }
-@media(max-width:380px){.ai-native-shortcuts>button svg{display:none}}
+@media(max-width:440px){.ai-native-shortcuts>button svg{display:none}}
+@media(max-width:350px){
+  .ai-native-shortcuts{gap:0}
+  .ai-native-shortcuts button{padding-inline:4px}
+}
 
 .ai-native-home .hc-current{box-sizing:border-box;max-width:var(--home-width);margin:var(--home-gap) auto;padding:11px 16px;border:1px solid #d5e3fa;border-radius:12px;background:#f8fbff;color:#34527a;font-size:14px;overflow-wrap:anywhere}
 .hc-current>div{display:flex;align-items:center;gap:12px;justify-content:space-between}

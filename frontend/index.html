@@ -155,6 +155,9 @@
           <button type="button" v-if="canQA" @click="enterQA('analysis')" title="打开小卡测试助手">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v12H9l-5 4zM8 9h8m-8 4h5"/></svg>继续对话
           </button>
+          <button type="button" v-if="canPool" @click="navigate('links')">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>需求池
+          </button>
           <button type="button" v-if="canQA" @click="enterQA('cases')">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H4v16h16V5h-5M9 3h6v4H9zM7 12l1 1 2-2m3 1h4M7 17l1 1 2-2m3 1h4"/></svg>用例库
           </button>
@@ -163,7 +166,6 @@
           </button>
         </template>
         <template #pages>
-          <el-dropdown-item v-if="canPool" @click="navigate('links')">需求池</el-dropdown-item>
           <el-dropdown-item @click="navigate('cockpit')">研发决策驾驶舱</el-dropdown-item>
         </template>
       </home-desk>

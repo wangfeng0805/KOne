@@ -5,11 +5,13 @@ const path = require('node:path');
 const {runHomeTest} = require('./home-context.cjs');
 
 const primary=['产品知识问答','写用例','写 PRD','查版本状态'];
-const direct=['继续对话','用例库','知识库','更多操作'];
-const pages=['需求池','研发决策驾驶舱'];
+const direct=['继续对话','需求池','用例库','知识库','更多操作'];
+const pages=['研发决策驾驶舱'];
 const prompts=['查研发进度','近一周发版风险','评估上线条件','我的 Bug','今日待办','组织用例评审'];
 const button=(name,scope)=>scope.getByRole('button',{name,exact:true});
 const texts=locator=>locator.evaluateAll(els=>els.map(el=>el.innerText.trim()));
+const activePage=(page,label)=>page.getByRole('navigation',{name:'需求中心菜单'})
+  .locator('[aria-current="page"]').filter({hasText:label}).waitFor();
 
 async function checkLayout(home,mobile=false){
   const actions=home.locator('.home-actions button');
@@ -26,8 +28,12 @@ async function checkLayout(home,mobile=false){
   assert.ok(a===b && c===d && (mobile?a<c:a===c),'主功能在桌面排成一行，在手机排成两行两列');
   assert.ok(await actions.evaluateAll(els=>els.every(el=>el.title && el.querySelector('svg') && el.scrollWidth<=el.clientWidth+1)));
   const centers=await rows(shortcuts);
-  assert.ok(Math.max(...centers)-Math.min(...centers)<=2,'继续对话、用例库、知识库和更多操作应同排');
-  assert.ok(await shortcuts.evaluateAll(els=>els.every(el=>el.clientWidth>0 && el.scrollWidth<=el.clientWidth+1)));
+  assert.ok(Math.max(...centers)-Math.min(...centers)<=2,'继续对话、需求池、用例库、知识库和更多操作应同排');
+  assert.ok(await shortcuts.evaluateAll(els=>els.every((el,i)=>{
+    const {left,right}=el.getBoundingClientRect();
+    return el.clientWidth>0 && el.scrollWidth<=el.clientWidth+1 && left>=0 && right<=window.innerWidth
+      && (!i || left>=els[i-1].getBoundingClientRect().right);
+  })),'直达入口应依次排列，文字完整且无重叠');
   assert.ok(await home.evaluate(el=>[el,el.querySelector('.ai-native-shortcuts'),document.documentElement]
     .every(node=>node.scrollWidth<=node.clientWidth+1)),'首页不应出现横向滚动');
 }
@@ -42,7 +48,7 @@ async function openMenu(page,allowedPages,allowedPrompts){
   const group=name=>menu.getByRole('group',{name,exact:true}).getByRole('menuitem');
   assert.deepEqual(await texts(group('快捷提问')),allowedPrompts);
   assert.deepEqual(await texts(group('常用页面')),allowedPages);
-  assert.equal(await menu.getByText(/^(用例库|知识库)$/).count(),0,'更多操作不重复展示直达入口');
+  assert.equal(await menu.getByText(/^(需求池|用例库|知识库)$/).count(),0,'更多操作不重复展示直达入口');
 }
 
 async function checkMember(page,origin,token,role,actions,allowedPages){
@@ -62,11 +68,16 @@ async function checkMember(page,origin,token,role,actions,allowedPages){
     await member.locator('.home-actions').waitFor();
     assert.deepEqual(await texts(member.locator('.home-actions button')),actions);
     const directLinks=member.locator('.ai-native-shortcuts');
-    assert.deepEqual(await texts(directLinks.locator('button')),role==='PM'?['知识库','更多操作']:['更多操作']);
+    assert.deepEqual(await texts(directLinks.locator('button')),role==='PM'?['需求池','知识库','更多操作']:['更多操作']);
     await openMenu(member,allowedPages,prompts.filter(p=>p!=='组织用例评审'));
     if(role==='PM'){
       await member.keyboard.press('Escape');
       await member.locator('.home-more-menu:visible').waitFor({state:'hidden'});
+      await button('需求池',directLinks).click();
+      await activePage(member,'需求池');
+      await member.locator('.rp-example-note').waitFor();
+      assert.equal(await button('返回真实数据',member.locator('.rp')).count(),0);
+      await button('首页',member.locator('.workspace-nav')).click();
       await button('知识库',directLinks).click();
       await member.getByRole('heading',{name:'企业知识中心',exact:true}).waitFor();
     }
@@ -98,7 +109,7 @@ async function main({page,origin,token,errors,questions}) {
   };
   const pagesOnly=async()=>{
     assert.deepEqual(await texts(shortcuts.locator('button')),direct);
-    for(const name of ['用例库','知识库'])assert.ok(await button(name,shortcuts).isEnabled());
+    for(const name of ['需求池','用例库','知识库'])assert.ok(await button(name,shortcuts).isEnabled());
     await openMenu(page,pages,[]);
     await closeMenu();
   };
@@ -136,6 +147,11 @@ async function main({page,origin,token,errors,questions}) {
   await button('继续对话',shortcuts).click();
   await page.locator('.ai-input textarea').waitFor();
   await back();
+  await button('需求池',shortcuts).click();
+  await activePage(page,'需求池');
+  await button('查看演示数据',page.locator('.rp')).waitFor();
+  assert.equal(await page.locator('.rp-example-note').count(),0);
+  await back();
   await button('用例库',shortcuts).click();
   await page.getByRole('heading',{name:'全部用例',exact:true}).waitFor();
   await back();
@@ -145,7 +161,7 @@ async function main({page,origin,token,errors,questions}) {
   for(const label of pages){
     await openMenu(page,pages,prompts);
     await menu.getByText(label,{exact:true}).click();
-    await page.getByRole('navigation',{name:'需求中心菜单'}).locator('[aria-current="page"]').filter({hasText:label}).waitFor();
+    await activePage(page,label);
     await back();
   }
   assert.equal(questions.length,0,'切换页面或关闭选择器不应提交草稿');
@@ -171,7 +187,7 @@ async function main({page,origin,token,errors,questions}) {
   assert.deepEqual(questions.map(q=>q.choice),['release','progress']);
   assert.equal(await input.inputValue(),draft);
   await checkMember(page,origin,token,'PM',['产品知识问答','写 PRD','查版本状态'],pages);
-  await checkMember(page,origin,token,'DEV',['产品知识问答','查版本状态'],['研发决策驾驶舱']);
+  await checkMember(page,origin,token,'DEV',['产品知识问答','查版本状态'],pages);
   assert.deepEqual(errors,[]);
   console.log('PASS home shortcuts, desktop/mobile layout, menu dismissal, navigation, drafts, file and role visibility');
 }
