@@ -511,3 +511,20 @@ def test_auto_lookup_ignores_generic_conversational_fragments(folders):
     assert not index.recall("基于之前的项目文档生成一份测试用例")["results"]
     result, = index.recall("请问次卡的核销规则是什么？")["results"]
     assert result["path"] == "会员.md"
+
+
+def test_windows_handle_timestamp_difference_still_checks_identity(folders, monkeypatch):
+    from types import SimpleNamespace
+    _, pm, _ = folders
+    file = pm / "样例.txt"
+    file.write_bytes(b"test")
+    meta = file.lstat()
+    stamp = wi._stamp(meta)
+    opened = SimpleNamespace(st_dev=meta.st_dev, st_ino=meta.st_ino, st_size=meta.st_size,
+                             st_mtime_ns=meta.st_mtime_ns, st_ctime_ns=meta.st_ctime_ns+1)
+    monkeypatch.setattr(wi, "WINDOWS", True, raising=False)
+    monkeypatch.setattr(wi.os, "fstat", lambda _:opened)
+    assert wi._load(file, None, stamp) == b"test"
+    opened.st_ino += 1
+    with pytest.raises(PermissionError):
+        wi._load(file, None, stamp)

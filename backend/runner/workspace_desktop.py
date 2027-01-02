@@ -233,6 +233,10 @@ def setup(root):
 def self_test():
     """Smoke-test the distributed binary without registering login items."""
     import docx, openpyxl, pypdf, tkinter.filedialog, certifi
+    root = tkinter.Tk()
+    root.withdraw()
+    root.update_idletasks()
+    root.destroy()
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp).resolve()
         docs = base / "测试资料"

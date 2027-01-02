@@ -49,6 +49,7 @@ RECALL_STOP = STOP | GENERIC | set("""
 the and for how what this that are does can you tell me please about
 """.split())
 RECALL_FILLER = re.compile("|".join(sorted((w for w in RECALL_STOP if not w.isascii()), key=len, reverse=True)))
+WINDOWS = os.name == "nt"
 POSIX_FD = os.scandir in os.supports_fd and os.open in os.supports_dir_fd
 
 
@@ -171,16 +172,27 @@ def _entries(source, parent_fd, expected, single_file):
         yield fd, entries
 
 
+def _same_file(path, raw, stamp):
+    opened = _stamp(os.fstat(raw))
+    if not WINDOWS:
+        return opened == stamp
+    # On Windows Python 3.12, stat and fstat can disagree on ctime for the
+    # same object. Keep the full path check and compare the handle on volume,
+    # file ID, size and mtime, both before and after reading.
+    return (opened.rsplit(":", 1)[0] == stamp.rsplit(":", 1)[0]
+            and _stamp(path.lstat()) == stamp)
+
+
 def _load(path, fd, stamp):
     if fd is None and path.resolve(strict=True) != path:
         raise PermissionError("跳过链接")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     raw = os.open(path if fd is None else path.name, flags, dir_fd=fd)
     with os.fdopen(raw, "rb") as stream:
-        if _stamp(os.fstat(raw)) != stamp:
+        if not _same_file(path, raw, stamp):
             raise PermissionError("文件已被替换")
         data = stream.read(MAX_BYTES + 1)
-        if len(data) > MAX_BYTES or _stamp(os.fstat(raw)) != stamp:
+        if len(data) > MAX_BYTES or not _same_file(path, raw, stamp):
             raise PermissionError("文件正在更新")
     return data
 
@@ -467,7 +479,7 @@ class Index:
                         continue
                     try:
                         # Windows DirEntry caches zero file IDs and link counts.
-                        info = file.lstat() if os.name == "nt" else entry.stat(follow_symlinks=False)
+                        info = file.lstat() if WINDOWS else entry.stat(follow_symlinks=False)
                         if _linked(info) or (single_file and not os.path.samestat(expected, info)):
                             continue
                         if stat.S_ISDIR(info.st_mode):
