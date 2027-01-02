@@ -394,3 +394,7 @@ env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/opera
 ### 内网设备绑定与权限
 
 `KONE-REG-341`、`KONE-REG-342` 覆盖内网安装、自动重连与在途撤权。运行 `test_workspace_lan.py`、`test_lan_binding.py` 和 `lan-workspace.cjs`。后者使用独立测试库和 HTTP 测试域名，模拟内网解析、系统选择器与电脑端确认。三平台仍需在独立系统用户中实测登录项、断网恢复、剪贴板和签名策略。
+
+### 本地助手读取方式
+
+`KONE-REG-343`、`KONE-REG-344` 覆盖内网持续授权与每次确认。使用 `test_workspace_lan.py`、`test_lan_binding.py`、`lan-workspace.cjs` 核对浏览器范围、授权切换、在途撤销和拒绝发送给模型。三种系统实际更新时记录版本、登录项、原绑定保留情况和电脑弹窗次数。另用 `KONE-REG-342` 回归每次确认。

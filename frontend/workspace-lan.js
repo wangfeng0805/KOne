@@ -1,14 +1,27 @@
-// Only the device ID is remembered by the page. The desktop holds its private key.
+// The per-account browser credential is separate from both the login and desktop key.
 window.WorkspaceLan=(()=>{
   const {reactive,ref,computed,watch,inject,onMounted,onBeforeUnmount}=Vue;
   const enabled=location.protocol==='http:'&&!window.isSecureContext;
   const base='/api/workspace-device/lan';
   function create({api,user,token}){
-    const initial=()=>({rows:[],selected:'',open:false,all:false,previous:[],busy:false,error:'',link:'',copy:''});
+    const initial=()=>({rows:[],selected:'',open:false,mode:'ask',changing:'',revision:0,all:false,previous:[],busy:false,error:'',link:'',copy:''});
     const s=reactive(initial());
     const admin=computed(()=>user.value?.role==='admin');
     const key=()=>'kasi:lan:'+user.value?.id;
     let epoch=0,sequence=0,expiry;
+    function browserHeaders(issue=false){
+      if(!enabled||!user.value)return {};
+      const store=key()+':browser';
+      try{
+        let id=localStorage.getItem(store);
+        if(!/^[0-9a-f]{64}$/.test(id||'')&&issue){
+          id=Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('');
+          localStorage.setItem(store,id);
+        }
+        if(/^[0-9a-f]{64}$/.test(id||''))return {'X-Kasi-Browser':id};
+      }catch{}
+      return {};
+    }
     function choose(id){
       s.selected=id;
       try{
@@ -36,13 +49,16 @@ window.WorkspaceLan=(()=>{
     });
     const here=row=>row.mine&&row.origin===location.origin;
     const active=computed(()=>s.rows.find(r=>here(r)&&r.id===s.selected&&r.state==='active'));
+    const readLabel=computed(()=>active.value?.trusted?'持续授权':'每次确认');
     async function refresh(){
       const n=++sequence,e=epoch;
       if(!user.value)return;
       try{
-        const rows=await api(base+'/devices'+(s.all?'?all_devices=true':''),{quiet:true,cache:'no-store'});
+        const rows=await api(base+'/devices'+(s.all?'?all_devices=true':''),{quiet:true,cache:'no-store',headers:browserHeaders()});
         if(e!==epoch||n!==sequence)return;
+        const last=active.value;
         s.rows=rows;
+        if(last&&last.trusted!==active.value?.trusted)s.revision++;
         if(s.selected&&!active.value)choose('');
         if(rows.some(r=>here(r)&&r.code&&!s.previous?.includes(r.id)))s.link='';
         return true;
@@ -55,7 +71,7 @@ window.WorkspaceLan=(()=>{
       const e=epoch;
       s.busy=true;s.error='';
       try{
-        const result=await api(base+path,{method,json,quiet:true});
+        const result=await api(base+path,{method,json,quiet:true,headers:browserHeaders(json?.mode==='continuous')});
         if(e!==epoch)return;
         done(result);
         await refresh();
@@ -64,20 +80,24 @@ window.WorkspaceLan=(()=>{
       }finally{if(e===epoch)s.busy=false}
     }
     function invite(){
-      return update('POST','/invite',{},({link,ttl})=>{
+      return update('POST','/invite',{mode:s.mode},({link,ttl})=>{
         s.link=link;s.copy='';s.previous=s.rows.map(r=>r.id);
         clearTimeout(expiry);
         expiry=setTimeout(()=>{if(s.link){s.link='';s.error='绑定信息已过期，请重新生成。'}},ttl*1000);
       });
     }
     async function request(scope,current,action,args){
-      const device=s.selected,e=epoch;
+      const device=s.selected,e=epoch,revision=s.revision;
       if(!device)throw Object.assign(new Error('请先绑定或选择设备。'),{offline:true,beforeChoice:true});
       try{
-        const result=await api(base+'/execute',{method:'POST',quiet:true,json:{device,...scope,action,args}});
-        if(!current()||device!==s.selected||e!==epoch)throw new Error('设备或账号已切换，请重试。');
+        const result=await api(base+'/execute',{method:'POST',quiet:true,headers:browserHeaders(),json:{device,...scope,action,args}});
+        if(!current()||device!==s.selected||e!==epoch||revision!==s.revision)throw new Error('设备或账号已切换，请重试。');
         return result;
       }catch(err){
+        if(action==='validate'&&err.status===400&&err.message.startsWith('电脑端未同意')){
+          err.declined=true;
+          err.message='电脑端未同意，本次未发送给 AI。可重新选择片段。';
+        }
         if(err.status===409||err.status===404){
           err.offline=true;
           err.beforeChoice=err.status===409&&err.message.includes('离线');
@@ -88,7 +108,7 @@ window.WorkspaceLan=(()=>{
         throw err;
       }
     }
-    return {s,admin,enabled,here,active,refresh,choose,invite,update,request};
+    return {s,admin,enabled,here,active,readLabel,refresh,choose,invite,update,request};
   }
 
   const Devices={
@@ -104,7 +124,7 @@ window.WorkspaceLan=(()=>{
         timer=setInterval(()=>{if(!document.hidden&&!s.busy)refresh()},2200);
       });
       onBeforeUnmount(()=>{
-        clearInterval(timer);s.link='';s.error='';
+        clearInterval(timer);s.link='';s.error='';s.mode='ask';
         if(s.all){s.rows=s.rows.filter(r=>r.mine);s.all=false;refresh()}
       });
       function copy(){
@@ -118,6 +138,14 @@ window.WorkspaceLan=(()=>{
       function approve(row){
         update('POST','/devices/'+row.id+'/approve',{code:row.code},()=>choose(row.id));
       }
+      async function changeMode(row){
+        if(s.busy)return;
+        const mode=row.mode==='continuous'?'ask':'continuous';
+        s.changing=row.id;
+        try{
+          await update('POST','/devices/'+row.id+'/mode',{mode},()=>{});
+        }finally{s.changing=''}
+      }
       function rename(row){
         update('PATCH','/devices/'+row.id,{name:name.value.trim()},()=>{editing.value=''});
       }
@@ -127,7 +155,7 @@ window.WorkspaceLan=(()=>{
           removing.value='';
         });
       }
-      return {s,admin,here,active,enabled,rows,invite,field,copy,editing,removing,name,approve,rename,revoke,
+      return {s,admin,here,active,enabled,rows,invite,changeMode,field,copy,editing,removing,name,approve,rename,revoke,
         choose,refresh,origin:location.origin,when:at=>new Date(at*1000).toLocaleString('zh-CN')};
     },
     template:`
@@ -147,6 +175,19 @@ window.WorkspaceLan=(()=>{
             <button type="button" v-else-if="here(r)&&!r.code" :disabled="s.busy" @click="choose(r.id)">使用此设备</button>
           </div>
           <small v-if="manage">{{r.username}} · {{r.system}} · {{r.origin}} {{r.seen?' · 最近连接 '+when(r.seen):''}}</small>
+          <div v-if="here(r)" class="lan-policy">
+            <div class="lan-line">
+              <strong>{{r.mode==='continuous'?'持续授权':'每次确认'}}</strong>
+              <span v-if="r.trusted" class="hl-on">此浏览器</span>
+              <button type="button" v-if="manage&&!r.code" :disabled="s.busy||(!r.online&&r.mode!=='continuous')"
+                @click="changeMode(r)">{{r.mode==='continuous'?'改为每次确认':'开启持续授权'}}</button>
+            </div>
+            <p v-if="s.changing===r.id" role="status">正在更新，请在电脑端核对授权请求。</p>
+            <p v-else-if="r.mode==='continuous'&&!r.trusted">此浏览器或网络不匹配，读取仍需电脑确认。要更换浏览器，请先改为每次确认，再重新开启。</p>
+            <p v-else-if="!r.code&&r.online&&!r.supports_modes">请退出旧助手，打开新版安装包并选择「更新并保留内网绑定」。</p>
+            <p v-else-if="r.trusted">自动检索、读取已授权资料，发送给 AI 仍需确认。</p>
+            <p v-else>展示匹配内容或原文前，会在电脑上询问。</p>
+          </div>
           <div class="lan-line" v-if="here(r)&&r.code">
             请核对助手中的配对码 <strong class="lan-code">{{r.code}}</strong>
             <button type="button" class="lan-primary" :disabled="s.busy" @click="approve(r)">确认绑定</button>
@@ -168,6 +209,18 @@ window.WorkspaceLan=(()=>{
           </div>
         </div>
         <template v-if="enabled">
+          <details v-if="!rows.some(r=>here(r)&&r.code)" :open="!rows.length" class="lan-bind">
+          <summary v-show="rows.length">绑定新设备</summary>
+          <fieldset class="lan-modes" :disabled="s.busy">
+            <legend>选择资料读取方式</legend>
+            <label v-for="m in ['ask','continuous']" :key="m" :class="{picked:s.mode===m}">
+              <input type="radio" v-model="s.mode" :value="m" @change="s.link='';s.copy=''"
+                :aria-label="m==='ask'?'每次确认':'持续授权'">
+              <span>{{m==='ask'?'每次确认':'持续授权'}}</span>
+              <small>{{m==='ask'?'返回匹配内容或原文前在电脑上确认':'此浏览器自动检索、读取已授权资料'}}</small>
+            </label>
+          </fieldset>
+          <p v-if="s.mode==='continuous'" class="lan-notice">仅限本人可信浏览器。当前及以后添加的来源均按项目隔离，匹配内容和原文经明文 HTTP 返回。发送给 AI 仍需确认。</p>
           <div class="lan-line">
             <button type="button" class="lan-primary" :disabled="s.busy" @click="invite">{{s.link?'重新生成':'生成绑定信息'}}</button>
             <small>仅限本人 · 5 分钟内有效</small>
@@ -180,6 +233,7 @@ window.WorkspaceLan=(()=>{
             <small role="status">{{s.copy||'请勿转发，复制后在助手中完成安装。'}}</small>
           </div>
           <p v-if="manage">在本地助手点「内网 HTTP · 从剪贴板绑定」，核对 {{origin}}、账号与配对码后回到这里确认。可在项目的「本地资料」下载安装包。</p>
+          </details>
         </template>
         <p v-else>当前站点使用本机直连。请在公司内网 HTTP 站点绑定设备。</p>
         <p class="lan-danger" role="alert" v-if="s.error">{{s.error}}</p>

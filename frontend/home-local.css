@@ -58,3 +58,17 @@
 .lan-device.chosen{background:#f2f7ff;border-color:#adc9ff}
 .lan-line .lan-code{font-size:18px;letter-spacing:.13em;color:#1648ad}
 .wd-install p.lan-notice{font-size:12px;color:#88491a;margin:6px 0}
+.lan-policy{border-top:1px solid #d9e5f5;margin:6px 0;padding-top:2px}
+.lan-policy .lan-line strong{font-size:13px;color:#184891}
+.lan-policy .lan-line button{margin-left:auto}
+.lan-policy p,.lan-modes small{font-size:12px;color:#50647f}
+.lan-bind{margin:10px 0 4px}
+.lan-bind summary{cursor:pointer;color:#2456b8}
+.lan-modes{border:0;margin:8px 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:8px;min-width:0}
+.lan-modes legend{font-weight:600;margin-bottom:6px;padding:0}
+.lan-modes label{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:2px 7px;padding:9px;border:1px solid #d3dfef;border-radius:8px;background:#fff;cursor:pointer}
+.lan-modes label.picked{background:#eef5ff;border-color:#4d80d9;color:#154dae}
+.lan-modes label input[type=radio]{width:15px;height:15px;margin:0;accent-color:#245ac8}
+.lan-modes small{grid-column:2;line-height:1.45}
+.lan-modes span{font-weight:600}
+.lan-list p.lan-notice{color:#88491a;font-size:12px}

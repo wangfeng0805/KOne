@@ -11,13 +11,13 @@ API = "/api/workspace-device/lan"
 HOST = '10.1.2.3:8000'
 
 
-def start(ws, private, link, device="", token=True):
+def start(ws, private, link, device="", token=True, modes=False):
     origin, public, code = invite(link)
     nonce = secrets.token_hex(24)
     session = Channel(private, PublicKey(bytes.fromhex(public)), 'device', nonce)
     ws.send_json({"public":bytes(private.public_key).hex(), "nonce":nonce})
     session.session += session.decode(ws.receive_bytes())["challenge"]
-    ws.send_bytes(session.encode(dict(origin=origin, token=code if token else '', device=device, system='Mac')))
+    ws.send_bytes(session.encode(dict(origin=origin, token=code if token else '', device=device, system='Mac', read_modes=modes)))
     return session,session.decode(ws.receive_bytes())
 
 
@@ -29,7 +29,7 @@ def test_native_approval_browser_confirmation_revocation_and_separation(client):
     link = client.post(API+"/invite",headers=auth).json()["link"]
     with client.websocket_connect(API+'/channel',headers={"Host":HOST}) as ws:
         session, info = start(ws,private,link)
-        assert info["username"] == "pair_a"
+        assert info["username"] == "pair_a" and not info["grant"]
         ws.send_bytes(session.encode({"approve":True}))
         device = session.decode(ws.receive_bytes())["device"]
     with client.websocket_connect(API+'/channel',headers={"Host":HOST}) as ws:
@@ -52,7 +52,11 @@ def test_native_approval_browser_confirmation_revocation_and_separation(client):
     with client.websocket_connect(API+'/channel',headers={"Host":HOST}) as ws:
         session, info = start(ws,private,link,device,False)
         assert info['online']
-        assert client.get(API+'/devices',headers=auth).json()[0]['online']
+        device_row = client.get(API+'/devices',headers=auth).json()[0]
+        assert device_row['online'] and device_row['mode']=='ask' and not device_row['supports_modes']
+        rejected = client.post(API+'/devices/'+device+'/mode',headers={**auth,'X-Kasi-Browser':'c'*64},
+                               json={'mode':'continuous'})
+        assert rejected.status_code==409 and '更新并保留内网绑定' in rejected.text
         assert client.delete(API+'/devices/'+device,headers=auth).is_success
     with client.websocket_connect(API+'/channel',headers={"Host":HOST}) as ws:
         _,state=start(ws,private,link,device,False)
@@ -128,3 +132,68 @@ def test_invite_expiry_and_origin_mismatch(client,monkeypatch):
     with client.websocket_connect(API+'/channel',headers=auth) as ws:
         _,info=start(ws,PrivateKey.generate(),link)
         assert info=={'expired':True}
+
+
+def test_grant_bound_to_authorized_browser_and_rechecked_on_return(client):
+    from concurrent.futures import ThreadPoolExecutor
+    _, owner = member('lan_read')
+    headers = {**owner, 'Host': HOST, 'X-Kasi-Browser': 'a'*64}
+    other = {**headers,'X-Kasi-Browser':'b'*64}
+    admin = {'Host':HOST}
+    private = PrivateKey.generate()
+    mode = dict(mode='continuous')
+    assert client.post(API+'/invite',headers={**owner,'Host':HOST},json=mode).status_code==400
+    link = client.post(API+'/invite',headers=headers,json=mode).json()['link']
+    with client.websocket_connect(API+'/channel',headers=admin) as ws:
+        session, info = start(ws,private,link,modes=True)
+        grant=info['grant']
+        ws.send_bytes(session.encode({'approve':True}))
+        device=session.decode(ws.receive_bytes())['device']
+    path=API+'/devices/'+device
+    code={'code':info['code']}
+    assert client.post(path+'/approve',headers=other,json=code).status_code==403
+    assert client.post(path+'/approve',headers=headers,json=code).is_success
+    listing=client.get(API+'/devices',headers=headers)
+    assert listing.json()[0]['mode']=='continuous' and grant not in listing.text
+    assert client.get(API+'/devices',headers=other).json()[0]['trusted'] is False
+    assert client.post(path+'/mode',json=mode,headers=admin).status_code==404
+    payload=dict(device=device,library_id=1,folder_id=folder(client,headers),action='recall',args={'query':'sample'})
+    with client.websocket_connect(API+'/channel',headers=admin) as ws, ThreadPoolExecutor(1) as pool:
+        session,state=start(ws,private,link,device,False,modes=True)
+        assert state['online']
+        assert client.post(API+'/execute',headers=headers,json={**payload,'args':{'grant':grant}}).status_code==422
+        def submit(h):
+            f=pool.submit(client.post,API+'/execute',headers=h,json=payload)
+            return f,session.decode(ws.receive_bytes())
+        def reply(msg,**fields):
+            ws.send_bytes(session.encode(dict(id=msg['id'],**fields)))
+        for h,expected in ((other,''),(headers,grant)):
+            f,msg=submit(h)
+            assert msg.get('grant','')==expected
+            if expected:
+                assert client.post(path+'/mode',headers=headers,json={'mode':'ask'}).is_success
+            reply(msg,result={'text':'discard_me'})
+            response=f.result(3)
+            if expected:
+                assert response.status_code==409 and 'discard_me' not in response.text
+            else:
+                assert response.is_success
+        for accepted in (False,True):
+            f=pool.submit(client.post,path+'/mode',headers=headers,json=mode)
+            msg=session.decode(ws.receive_bytes())
+            assert msg['permission']!=grant
+            reply(msg,accepted=accepted)
+            assert f.result(3).is_success==accepted
+            assert client.get(API+'/devices',headers=headers).json()[0]['trusted']==accepted
+        f,req=submit(headers)
+        assert req['grant']==msg['permission']
+        reply(req,result={})
+        assert f.result(3).is_success
+        f=pool.submit(client.post,API+'/execute',headers=headers,json={**payload,'action':'validate'})
+        validation=session.decode(ws.receive_bytes())
+        assert not validation['grant']
+        reply(validation,error='电脑端未同意本次操作，未返回资料。')
+        assert f.result(3).status_code==400
+    assert client.post(path+'/mode',headers=headers,json={'mode':'ask'}).is_success
+    assert client.post(path+'/mode',headers=headers,json=mode).status_code==409
+    assert client.delete(path,headers=headers).is_success

@@ -126,7 +126,7 @@ window.WorkspaceInstaller={
       </div>
       <p v-if="pending" class="wd-resume">连接后将继续添加{{pending==='choose'?'文件夹':'文件'}}。<button type="button" @click="$emit('cancel')">取消继续</button></p>
       <p v-if="!retry&&message" role="alert">{{message}}</p>
-      <p v-if="lan?.enabled" class="lan-notice">仅限可信内网。HTTP 网页和下载未加密，请核实安装包来源。检索词和电脑端同意展示的资料经服务器转发。</p>
+      <p v-if="lan?.enabled" class="lan-notice">仅限可信内网。HTTP 网页和下载未加密，请核实安装包来源。检索词和获准展示的资料经服务器转发。</p>
       <div class="wd-download">
         <select aria-label="选择安装系统" v-model="platform" @change="select">
           <option v-for="(name,key) in choices" :key="key" :value="key">{{name}}</option>
@@ -139,14 +139,14 @@ window.WorkspaceInstaller={
       <p v-if="platform!=='windows'&&!detected">请在苹果菜单的「关于本机」核对芯片，再选择对应版本。</p>
       <template v-if="lan?.enabled">
         <ol>
-          <li>{{platform==='windows'?'打开安装程序。':'打开磁盘镜像，双击 KasiOne。'}}已有新版可直接打开助手。</li>
-          <li>生成并复制绑定信息，在助手点「内网 HTTP · 从剪贴板绑定」。</li>
+          <li>{{platform==='windows'?'打开安装程序。':'打开磁盘镜像，双击 KasiOne。'}}升级请先退出旧助手，选择「更新并保留内网绑定」。</li>
+          <li>首次使用选好读取方式，生成并复制绑定信息，在助手点「内网 HTTP · 从剪贴板绑定」。</li>
           <li>在电脑核对 <b>{{origin}}</b> 和账号，允许随登录启动，再回到这里核对配对码并确认。</li>
         </ol>
         <lan-devices/>
         <details><summary>连接遇到问题？</summary>
           <p>请使用公司内网地址，确认电脑已接入内网。旧版请先退出再更新。信息过期请重新生成，复制失败可选中后手动复制。</p>
-          <p>在「个人设置 → 设备管理」可重命名或解绑。解绑后如需再次使用，请重新打开助手绑定。</p>
+          <p>在「个人设置 → 设备管理」可更改读取方式、重命名或解绑。解绑后如需再次使用，请重新打开助手绑定。</p>
         </details>
       </template>
       <template v-else>

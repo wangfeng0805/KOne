@@ -33,7 +33,7 @@ window.HomeLocal = (() => {
     }
     window.addEventListener('storage',switched);
     onBeforeUnmount(()=>{reset();window.removeEventListener('storage',switched)});
-    if(lan?.enabled)watch(()=>lan.s.selected,reset,{flush:'sync'});
+    if(lan?.enabled)watch([()=>lan.s.selected,()=>lan.s.revision],reset,{flush:'sync'});
     watch([user,token,libraryId,page,()=>home.folderId,()=>home.turns],reset,{flush:'sync'});
 
     function session(id,valid){
@@ -184,7 +184,7 @@ window.HomeLocal = (() => {
         <details v-if="status">
           <summary>检索范围与隐私</summary>
           <p>每个项目可添加 32 个单独文件和 8 个文件夹，单个文件最多 8 MiB，索引前 12 万字符。支持文本、常见源码、DOCX、XLSX 和文字 PDF。跳过隐藏项、链接和部分敏感文件。</p>
-          <p v-if="lan?.enabled">索引留在所选电脑。查询经 HTTP 工作台转发，电脑端确认后才在网页展示匹配内容。自动检查仅显示编号和数量。</p>
+          <p v-if="lan?.enabled">{{lan.readLabel.value}} · 索引留在电脑。查询和获准展示的资料经 HTTP 工作台转发。发送给 AI 需另行确认。</p>
           <p v-else>自动检索仅在当前项目生效。普通问题会提交工作台，明确说「在本机查」可仅在本机查询。文件名和原文不会自动上传。共用电脑请使用独立的系统账号。</p>
         </details>
       </section>
@@ -216,7 +216,8 @@ window.HomeLocal = (() => {
         }catch(e){
           if(current()){
             error.value=e.message;
-            if(e.status!==503){
+            if(e.declined)selected.value=[];
+            else if(e.status!==503){
               card.rows=[];selected.value=[];answer.value=null;
               card.note='授权或文件可能已变化，请重新检索。';
             }

@@ -61,6 +61,9 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[s])`);
      await link.waitFor();
      assert.equal(await link.getAttribute('href'),'/api/workspace-device/installers/'+os);
    }
+   assert(await dlg.getByRole('radio',{name:'每次确认',exact:true}).isChecked());
+   await dlg.getByRole('radio',{name:'持续授权',exact:true}).check();
+   if(env.KONE_UI_OUTPUT)await page.screenshot({path:path.join(env.KONE_UI_OUTPUT,'choose-mode.png')});
    await click('生成绑定信息',dlg);
    const link=await dlg.getByLabel('一次性绑定信息').inputValue();
    assert(link.startsWith('KASI1 '+origin+' '));
@@ -78,11 +81,15 @@ socket.getaddrinfo=lambda host,*args,**kw: orig('10.1.1.1' if host=='work.kasi.t
 socket.create_connection=lambda addr,*args,**kw:dial(('127.0.0.1',addr[1]),*args,**kw)
 link=sys.stdin.read()
 if link:
- config=lan.bind(link,lambda user,code,continuous:user=='tester')
+ config=lan.bind(link,lambda user,code,continuous:user=='tester' and continuous)
  lan.write_config(config,tmp/'binding')
 config=json.loads((tmp/'binding').read_text())
 print(config['code'],flush=True)
-device=lan.LanDevice(config['origin'],tmp/'cache',lambda *_:True,picker=lambda _:str(docs))
+def review(scope,content):
+ with (tmp/'prompts').open('a') as log:
+  print('mode' if content.startswith('开启持续授权') else 'ai' if '所选资料用于分析' in content else 'read',file=log)
+ return content.startswith('开启持续授权') or '所选资料用于分析' not in content
+device=lan.LanDevice(config['origin'],tmp/'cache',review,picker=lambda _:str(docs))
 lan.listen(device,config,threading.Event(),tmp/'binding')`;
    const first=await start(native,link);
    await dlg.getByText(first.line,{exact:true}).waitFor();
@@ -95,9 +102,34 @@ lan.listen(device,config,threading.Event(),tmp/'binding')`;
    const box=page.locator('.hc-composer textarea');
    await box.fill('在本机查会员退款');await box.press('Enter');
    await page.getByText(/LAN_SAMPLE/).first().waitFor();
+   const prompts=()=>fs.existsSync(path.join(tmp,'prompts'))?fs.readFileSync(path.join(tmp,'prompts'),'utf8').trim().split(/\s+/):[];
+   const local=page.locator('.hl-results');
+   await click('查看原文',local);
+   await local.locator('pre').waitFor();
+   assert.deepEqual(prompts(),[]);
+   await local.getByRole('checkbox').first().check();
+   let asks=0;
+   page.on('request',r=>{if(r.url().endsWith('/ask'))asks++});
+   await click('确认发送给 AI',local);
+   await local.getByText(/本次未发送给 AI/).waitFor();
+   assert.equal(await local.locator('.hl-source').count(),1);
+   assert.deepEqual(prompts(),['ai']);
+   assert.equal(asks,0);
    await click('个人设置');
    await page.getByText('设备管理',{exact:true}).first().click();
    const modal=page.locator('.lan-modal[open]');
+   await click('改为每次确认',modal);
+   await modal.getByRole('button',{name:'开启持续授权'}).waitFor();
+   await click('关闭',modal);
+   await box.fill('在本机查会员退款');await box.press('Enter');
+   await page.getByText(/LAN_SAMPLE/).first().waitFor();
+   assert.deepEqual(prompts(),['ai','read']);
+   await click('个人设置');
+   await page.getByText('设备管理',{exact:true}).first().click();
+   await click('开启持续授权',modal);
+   await modal.getByRole('button',{name:'改为每次确认'}).waitFor();
+   assert.deepEqual(prompts(),['ai','read','mode']);
+   if(env.KONE_UI_OUTPUT)await page.screenshot({path:path.join(env.KONE_UI_OUTPUT,'modes.png')});
    await click('重命名',modal);
    await modal.getByLabel('设备名称').fill('研发电脑');
    await click('保存名称',modal);
@@ -106,12 +138,18 @@ lan.listen(device,config,threading.Event(),tmp/'binding')`;
    await modal.getByText('离线',{exact:true}).first().waitFor();
    await start(native);
    await modal.getByText('在线',{exact:true}).first().waitFor();
+   await click('关闭',modal);
+   await box.fill('在本机查会员退款');await box.press('Enter');
+   await page.getByText(/LAN_SAMPLE/).first().waitFor();
+   assert.deepEqual(prompts(),['ai','read','mode']);
+   await click('个人设置');
+   await page.getByText('设备管理',{exact:true}).first().click();
    await click('解绑',modal);await click('确认解绑',modal);
    await modal.getByText('研发电脑',{exact:true}).waitFor({state:'hidden'});
    await click('关闭',modal);
    assert.equal(await page.getByText(/LAN_SAMPLE/).count(),0);
    assert.deepEqual(errors,[]);
-   console.log('PASS HTTP LAN pair, native WS, picker resume, recall, rename, offline, reconnect, revoke');
+   console.log('PASS HTTP LAN pair, native WS, both read modes, picker resume, AI denial, recall, rename, offline, reconnect, revoke');
  }catch(e){
    if(page&&env.KONE_UI_OUTPUT)await page.screenshot({path:path.join(env.KONE_UI_OUTPUT,'lan-error.png')});
    console.error(errors);throw e;

@@ -44,6 +44,38 @@ class Binding(Base):
     seen: Mapped[int] = mapped_column(default=0)
 
 
+class ReadGrant(Base):
+    """Existing devices have no row and therefore always require desktop review."""
+    __tablename__ = "workspace_read_grants"
+    device: Mapped[str] = mapped_column(ForeignKey("workspace_devices.id", ondelete="CASCADE"), primary_key=True)
+    browser: Mapped[str] = mapped_column(String(64))
+    proof: Mapped[str] = mapped_column(String(64))
+
+
+class ReadMode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["ask", "continuous"]
+
+
+def browser_id(request):
+    raw = request.headers.get("x-kasi-browser", "")
+    return hashlib.sha256(raw.encode()).hexdigest() if re.fullmatch("[0-9a-f]{64}", raw) else ""
+
+
+def require_browser(request):
+    browser = browser_id(request)
+    if not browser:
+        raise HTTPException(400, "请允许此浏览器保存本站数据，或选择每次确认。")
+    return browser
+
+
+def trusted(grant, request, link):
+    # A login or device ID alone is never a read grant. If network paths differ,
+    # require native review even when the browser presents a valid credential.
+    return bool(grant and hmac.compare_digest(grant.browser, browser_id(request))
+                and (not link or (link.modes and link.ws.client.host == request.client.host)))
+
+
 class DeviceEvent(Base):
     __tablename__ = "workspace_device_events"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -78,14 +110,16 @@ def origin_of(request):
 
 
 @router.post("/invite")
-async def invite(request:Request, response:Response, user:User=Depends(current_user)):
+async def invite(request:Request, response:Response, body:ReadMode | None=None,
+                 user:User=Depends(current_user)):
     origin = origin_of(request)
+    browser = require_browser(request) if body and body.mode == "continuous" else ""
     now = time.monotonic()
-    for key,(uid,_,until) in list(INVITES.items()):
+    for key,(uid,_,until,_) in list(INVITES.items()):
         if until <= now or uid == user.id:
             del INVITES[key]
     token = secrets.token_hex(24)
-    INVITES[token] = (user.id,origin,now+TTL)
+    INVITES[token] = (user.id,origin,now+TTL,browser)
     response.headers["Cache-Control"]="no-store"
     return {"link":f"KASI1 {origin} {bytes(server_key().public_key).hex()} {token}", "ttl":TTL}
 
@@ -98,18 +132,27 @@ def require_device(db, user, device, admin=False):
 
 
 @router.get("/devices")
-async def devices(response:Response, all_devices:bool=False, user:User=Depends(current_user),
+async def devices(request:Request, response:Response, all_devices:bool=False, user:User=Depends(current_user),
                   db:Session=Depends(get_db)):
     if all_devices and user.role!="admin":
         raise HTTPException(403,"仅管理员可查看全员设备")
     response.headers["Cache-Control"]="no-store"
-    rows=db.query(Binding)
+    rows = db.query(Binding, ReadGrant).outerjoin(ReadGrant, ReadGrant.device == Binding.id)
     if not all_devices:
-        rows=rows.filter_by(owner=user.id)
-    return [dict(id=r.id, name=r.name, username=r.username, system=r.system, origin=r.origin,
-                 mine=r.owner==user.id, code=r.code if r.owner==user.id else "",
-                 state="pending" if r.code else "active", online=r.id in LIVE, seen=r.seen)
-            for r in rows.order_by(Binding.created.desc()) if not r.code or time.time()-r.created < TTL]
+        rows = rows.filter(Binding.owner == user.id)
+    result = []
+    for row, grant in rows.order_by(Binding.created.desc()):
+        if row.code and time.time() - row.created >= TTL:
+            continue
+        link = LIVE.get(row.id)
+        mine = row.owner == user.id
+        result.append(dict(id=row.id, name=row.name, username=row.username, system=row.system,
+                           origin=row.origin, mine=mine, code=row.code if mine else "",
+                           mode="continuous" if grant else "ask",
+                           trusted=mine and trusted(grant, request, link),
+                           supports_modes=bool(link and link.modes),
+                           state="pending" if row.code else "active", online=bool(link), seen=row.seen))
+    return result
 
 
 class Approval(BaseModel):
@@ -127,10 +170,70 @@ async def approve(device:str, body:Approval, request:Request, user:User=Depends(
     if (row.origin!=origin_of(request) or time.time()-row.created>=TTL or not row.code
             or not hmac.compare_digest(body.code,row.code)):
         raise HTTPException(409,"配对码无效、已过期或已使用")
+    grant = db.get(ReadGrant, device)
+    if grant and not trusted(grant, request, None):
+        raise HTTPException(403, "请回到生成绑定信息的浏览器确认。")
     row.code=""
     event(db,device,user.id,"bind")
+    if grant:
+        event(db,device,user.id,"continuous")
     db.commit()
     return {"id":device}
+
+
+@router.post("/devices/{device}/mode")
+async def change_mode(device: str, body: ReadMode, request: Request, user: User = Depends(current_user),
+                      db: Session = Depends(get_db)):
+    row = require_device(db, user, device)
+    origin = origin_of(request)
+    if row.origin != origin or row.code:
+        raise HTTPException(409, "请在原站点完成绑定后设置授权模式。")
+    existing = db.get(ReadGrant, device)
+    link = LIVE.get(device)
+    if body.mode == "ask":
+        # Revocation is effective even offline, and cancels a concurrent upgrade.
+        if link:
+            link.proposal = None
+        if existing:
+            db.delete(existing)
+            event(db, device, user.id, "ask")
+            db.commit()
+        return {"mode": "ask"}
+    browser = require_browser(request)
+    if existing:
+        raise HTTPException(409, "已开启持续授权。更换浏览器前请先切换为每次确认。")
+    if not link:
+        raise HTTPException(409, "请先启动此电脑上的助手。")
+    if not link.modes:
+        raise HTTPException(409, "请先退出旧助手，再打开新版安装包并选择「更新并保留内网绑定」。")
+    if link.ws.client.host != request.client.host:
+        raise HTTPException(409, "请在运行助手的电脑上使用同一网络开启持续授权。")
+    if link.busy.locked():
+        raise HTTPException(409, "设备正在处理其他操作，请稍后再试。")
+    uid, username = user.id, user.username
+    db.close()
+    proof = secrets.token_hex(32)
+    link.proposal = proof
+    try:
+        reply = await link.exchange(dict(permission=proof, username=username), 110)
+        if LIVE.get(device) is not link or link.proposal != proof:
+            raise HTTPException(409, "授权状态已变化，请重新检查。")
+        if not reply or reply.get("accepted") is not True:
+            raise HTTPException(409, "电脑端未确认，仍需每次确认。")
+        with SessionLocal() as fresh:
+            actor = fresh.get(User, uid)
+            if not actor or actor.username != username:
+                raise HTTPException(403, "账号已变更。")
+            row = require_device(fresh, actor, device)
+            if row.origin != origin or row.code or fresh.get(ReadGrant, device):
+                raise HTTPException(409, "绑定信息已变化，请刷新后重试。")
+            fresh.add(ReadGrant(device=device, browser=browser, proof=proof))
+            event(fresh, device, uid, "continuous")
+            fresh.commit()
+        return {"mode": "continuous"}
+    finally:
+        if link.proposal == proof:
+            link.proposal = None
 
 
 @router.patch("/devices/{device}")
@@ -147,6 +250,7 @@ async def rename(device:str, body:Rename, user:User=Depends(current_user),db:Ses
 @router.delete("/devices/{device}")
 async def revoke(device:str,user:User=Depends(current_user),db:Session=Depends(get_db)):
     row=require_device(db,user,device,admin=True)
+    db.query(ReadGrant).filter_by(device=device).delete()
     db.delete(row)
     event(db,device,user.id,"revoke")
     db.commit()
@@ -157,7 +261,9 @@ async def revoke(device:str,user:User=Depends(current_user),db:Session=Depends(g
 
 
 class Link:
-    def __init__(self, ws, channel):
+    def __init__(self, ws, channel, modes):
+        self.modes = modes
+        self.proposal = None
         self.ws, self.channel = ws, channel
         self.busy = asyncio.Lock()
         self.waiter = None
@@ -216,14 +322,18 @@ async def enroll(ws, channel, body, origin, public):
     if not entry or entry[1]!=origin or entry[2]<=time.monotonic() or system not in ("Mac","Windows"):
         await ws.send_bytes(channel.encode({"expired":True}))
         return
-    uid=entry[0]
+    uid, browser = entry[0], entry[3]
+    if browser and body.get("read_modes") is not True:
+        await ws.send_bytes(channel.encode({"upgrade": True}))
+        return
+    proof = secrets.token_hex(32) if browser else ""
     code=f"{secrets.randbelow(1000000):06d}"
     with SessionLocal() as db:
         user=db.get(User,uid)
         if not user:
             return
         username=user.username
-    await ws.send_bytes(channel.encode({"username":username,"code":code}))
+    await ws.send_bytes(channel.encode({"username":username,"code":code,"grant":proof}))
     confirmation=channel.decode(await asyncio.wait_for(ws.receive_bytes(),120))
     if confirmation!={"approve":True} or time.monotonic()>=entry[2]:
         return
@@ -234,6 +344,9 @@ async def enroll(ws, channel, body, origin, public):
             return
         db.add(Binding(id=device,owner=uid,username=username,origin=origin,public=public,system=system,
                        name=f"{system} · {device[:6]}",code=code,created=int(time.time())))
+        if proof:
+            db.flush()
+            db.add(ReadGrant(device=device, browser=browser, proof=proof))
         event(db,device,uid,"pair")
         db.commit()
     await ws.send_bytes(channel.encode({"device":device}))
@@ -281,7 +394,7 @@ async def connect(ws:WebSocket):
             await ws.send_bytes(channel.encode({"revoked":not bool(waiting)}))
             return
         previous=LIVE.get(device)
-        link=Link(ws,channel)
+        link=Link(ws,channel,body.get("read_modes") is True)
         LIVE[device]=link
         if previous:
             await previous.close()
@@ -333,15 +446,17 @@ def identity(db,user,body,origin):
 async def execute(request:Request,response:Response,body:Command,user:User=Depends(current_user),
                   db:Session=Depends(get_db)):
     origin=origin_of(request)
-    if len(json.dumps(body.args))>32768 or {"nonce","action","ticket"} & body.args.keys():
+    if len(json.dumps(body.args))>32768 or {"nonce","action","ticket","permission","grant"} & body.args.keys():
         raise HTTPException(422,"参数无效")
     who=identity(db,user,body,origin)
     link=LIVE.get(body.device)
     if not link:
         raise HTTPException(409,"设备离线，请打开这台电脑上的助手")
+    grant = db.get(ReadGrant, body.device)
+    proof = grant.proof if body.action in ("search", "recall", "read") and trusted(grant, request, link) else ""
     uid=user.id
     db.close()  # Never keep a DB connection while the user reviews a native dialog.
-    reply=await link.exchange(dict(action=body.action,args=body.args,who=who),195)
+    reply=await link.exchange(dict(action=body.action,args=body.args,who=who,grant=proof),195)
     with SessionLocal() as fresh:
         actor=fresh.get(User,uid)
         if not actor:
@@ -351,6 +466,10 @@ async def execute(request:Request,response:Response,body:Command,user:User=Depen
             raise HTTPException(403,"权限已变更")
         if not reply or LIVE.get(body.device) is not link:
             raise HTTPException(409,"设备已断开，请重新连接")
+        if proof:
+            latest = fresh.get(ReadGrant, body.device)
+            if not trusted(latest, request, link) or not hmac.compare_digest(latest.proof, proof):
+                raise HTTPException(409, "持续授权已取消，本次资料未返回。")
         if body.action!="scan":
             event(fresh,body.device,uid,("denied:" if "error" in reply else "")+body.action)
             fresh.commit()

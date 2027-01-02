@@ -52,6 +52,8 @@
         if(e.status===401||e.status===403||e.status===404){
           if(!s.product)try{localStorage.removeItem(key())}catch{}
           drop();s.product=null;s.query='';s.choices=null;
+        } else if(e.declined){
+          s.preview=null;s.selected=[];
         } else if(e.offline||background)drop();
         else clearResults();
         s.retry=!!e.offline;
@@ -217,6 +219,9 @@
     function tick(){
       if(!document.hidden&&s.product&&!s.busy)refresh(true);
     }
+    if(api.lan?.enabled)watch(()=>api.lan.s.revision,()=>{
+      serial++;clearResults();s.busy=false;s.pending=false;
+    },{flush:'sync'});
     if(api.lan?.enabled)watch(()=>api.lan.s.selected,(_,old)=>{
       serial++;drop();s.busy=false;s.retry=true;
       if(old){s.pending=false;s.query='';s.first=false}
@@ -294,7 +299,7 @@
                   <button v-else class="pw-link" :disabled="s.busy" @click="s.removing=root.id">解除授权</button>
                 </div>
                 <small v-if="s.status.skipped">有 {{s.status.skipped}} 项未解析，请检查大小、权限和格式。</small>
-                <p v-if="lan?.enabled">内网模式仅显示来源编号和数量。查询经 HTTP 工作台转发，匹配内容和原文需在所选电脑确认后展示。</p>
+                <p v-if="lan?.enabled">{{lan.readLabel.value}} · 查询和获准展示的资料经 HTTP 工作台转发。发送给 AI 需另行确认。</p>
                 <workspace-install-help :busy="s.busy" @refresh="ctrl.refresh()"/>
                 <details><summary>索引范围与隐私</summary>
                   <p>每个产品最多 8 个目录。每个目录最多 2,000 个文件，单文件不超过 8 MiB，索引前 12 万字符。支持文本、常用源码、DOCX、XLSX、文字 PDF。跳过隐藏项、链接和部分敏感文件。请只选择有权处理的资料。</p>
