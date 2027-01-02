@@ -1272,6 +1272,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("怎么查我的意见处理进度？", "feedback"),
         ("确认关联资料是什么意思？", "materials"),
         ("如何找回被误删的用例？", "remove"),
+        ("提示历史任务含未脱敏配置已隔离，还能删除吗？", "remove"),
         ("怎么手动创建用例？", "case_edit"),
         ("第一次用，怎么从需求生成测试用例？", "start"),
         ("输入框里怎么换行？按回车就发出去了", "navigation"),

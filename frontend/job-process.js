@@ -275,8 +275,8 @@ window.CaseProgress={
     <details ref="details" @keydown.esc.stop="details.open=false;details.querySelector('summary').focus()">
       <summary>查看全部步骤</summary>
       <ol>
-        <li v-for="s in flow.steps" :key="s.n" :class="{finished:s.state==='done'}" :aria-current="s.state==='current'?'step':null">
-          <button type="button" @click="jump(s.n)">
+        <li v-for="s in flow.steps" :key="s.n" :class="[s.state,{finished:s.state==='done'}]" :aria-current="s.state==='current'?'step':null">
+          <button type="button" :class="s.state" @click="jump(s.n)">
             <strong>第 {{s.n}} 步 · {{s.name}}</strong><b>{{s.label}}</b>
             <span>{{s.info}}<template v-if="s.state==='current'&&s.info!==s.hint"> · {{s.hint}}</template></span>
           </button>

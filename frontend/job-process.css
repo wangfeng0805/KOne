@@ -86,7 +86,8 @@
 .case-track button.done:not(:last-child):after {background:#95d7c5}
 .case-track .current {color:#194eb4; font-weight:650}
 .case-track .current b {background:#245bd3; color:white; border-color:#245bd3; box-shadow:0 0 0 3px #e3edff}
-.case-track button:hover span {text-decoration:underline; text-underline-offset:3px}
+.case-track button:is(.pending,.skipped),.case-progress li:is(.pending,.skipped) button {cursor:default}
+.case-track button:not(.pending):not(.skipped):hover span {text-decoration:underline; text-underline-offset:3px}
 .case-now {display:flex; flex-direction:column; font-size:12px; padding-left:16px; border-left:1px solid #dee6f3}
 .case-now strong {color:#1e3965; font-weight:650}
 .case-progress summary {color:#2056b8; white-space:nowrap; padding:5px 0}
@@ -102,7 +103,7 @@
   grid-template-columns:136px 54px minmax(0,1fr); align-items:baseline; gap:4px 8px; overflow-wrap:anywhere
 }
 .case-progress li[aria-current] button {background:#e8f0ff; color:#194fb5}
-.case-progress li button:hover {background:#f1f6fe; color:#174fb6}
+.case-progress li:not(.pending):not(.skipped) button:hover {background:#f1f6fe; color:#174fb6}
 .case-progress li b {font-size:12px}
 .case-progress li.finished b:before {content:'✓ '; font-weight:700}
 

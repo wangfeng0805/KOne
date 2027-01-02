@@ -6,9 +6,9 @@ from sqlalchemy.orm import Session, lazyload
 from ..db import get_db
 from ..ai_platform.tracing import TraceEvent
 from ..domain.enums import JobStatus
-from ..models import DraftReceipt, RatingImage, TestCase
+from ..models import DraftReceipt, GenerationJob, RatingImage, TestCase
 from ..models.platform import HomeItem
-from ..services import cases, jobs, matrix_batches, object_storage, undo
+from ..services import cases, credential_guard, jobs, matrix_batches, object_storage, undo
 from ..services.audit import batch_item, record
 from ..services.auth import require_qa
 from .home_context import HomeTask
@@ -66,6 +66,16 @@ def generated(db, job):
     return available(db).filter(TestCase.id.in_(ids))
 
 
+def owned_job(db, owner, job_id, *, lock=False):
+    query = db.query(GenerationJob).filter_by(id=job_id, owner=owner)
+    if lock:
+        query = query.with_for_update()
+    job = query.first()
+    if not job:
+        raise HTTPException(404, "任务不存在")
+    return job
+
+
 def check_idle(job):
     if job.status in (*jobs.RUNNING, JobStatus.QUEUED):
         raise HTTPException(409,"任务处理中，请等待完成后再删除")
@@ -73,10 +83,11 @@ def check_idle(job):
 
 @router.get("/jobs/{job_id}/deletion")
 def preview(job_id: str, db: Session=Depends(get_db), user=Depends(require_qa)):
-    job = jobs.load(db,user.username,job_id)
+    job = owned_job(db,user.username,job_id)
     check_idle(job)
-    return dict(version=job.updated_at.isoformat(),title=job.title,
-                cases=[dict(id=c.id,title=c.title,revision=c.revision) for c in generated(db,job)])
+    return dict(version=job.updated_at.isoformat(),title=credential_guard.redact_credentials(job.title),
+                cases=[dict(id=c.id,title=credential_guard.display(c,c.title,include_files=False),revision=c.revision)
+                       for c in generated(db,job)])
 
 
 @router.delete("/jobs/{job_id}")
@@ -86,18 +97,19 @@ def delete_job(job_id: str, body: JobRemoval, db: Session=Depends(get_db), user=
 
 
 def _delete_job(job_id, body, db, user):
-    job = jobs.load(db,user.username,job_id,lock=True)
+    job = owned_job(db,user.username,job_id,lock=True)
     check_idle(job)
     if job.updated_at.isoformat()!=body.version:
         raise HTTPException(409,"任务已更新，请重新确认")
+    safe_title = credential_guard.redact_credentials(job.title)
     op = None
     if body.delete_cases:
         rows = generated(db,job).with_for_update().all()
-        op = remove_cases(db,user,rows,body,f"来自任务「{job.title}」 · ")
+        op = remove_cases(db,user,rows,body,f"来自任务「{safe_title}」 · ")
     receipts = db.query(DraftReceipt).filter_by(job_id=job.id)
     count = receipts.delete(synchronize_session=False)
     detail = f"同时删除 {len(body.revisions)} 条用例，见操作 #{op}" if op else "保留已入库用例"
-    record(db,user.username,"删除分析任务",f"{job.title} · {job.id}",
+    record(db,user.username,"删除分析任务",f"{safe_title} · {job.id}",
            f"任务不可恢复 · {detail} · 原入库记录 {count} 条")
     db.query(TraceEvent).filter_by(job_id=job.id).delete(synchronize_session=False)
     object_storage.delete_rows(db, RatingImage, RatingImage.job_id == job.id)

@@ -250,3 +250,40 @@ def test_import_skips_link_instead_of_storing_a_rewritten_target(legacy):
         finally:
             db.delete(row)
             db.commit()
+
+
+def test_quarantined_legacy_job_can_be_deleted_without_leaking_credentials(client, legacy):
+    from app.models import DraftReceipt, User
+    from app.services.auth import create_token
+    from test_core import add_tester
+
+    with SessionLocal() as db:
+        job = jobs.create(db, "admin", f"旧任务 Client Secret: {VALUE}", "completed", [legacy.aid])
+        job.state["input_version"] = 1
+        jobs.append(job, "旧稿", [{"type": "text", "nested": [{"source": f"第 14 行 | Value | {VALUE} |"}]}])
+        db.flush()
+        db.add(DraftReceipt(job_id=job.id, draft_id="legacy-d1", case_id=legacy.cid))
+        other = db.query(User).filter_by(username="quarantine_other").first()
+        if not other:
+            other = User(username="quarantine_other", password_hash="unused")
+            add_tester(db, other)
+            db.flush()
+        other_auth = {"Authorization": "Bearer " + create_token(other)}
+        db.commit()
+        url = f"/api/jobs/{job.id}"
+
+    # Opening the quarantined job is still blocked.
+    assert client.get(url).status_code == 409
+    # Other users cannot preview or delete it.
+    assert client.get(url + "/deletion", headers=other_auth).status_code == 404
+    # Owner can preview deletion without leaking credentials and permanently delete it.
+    preview = client.get(url + "/deletion")
+    assert preview.status_code == 200
+    assert VALUE not in preview.text and IDENT not in preview.text
+    version = preview.json()["version"]
+    assert client.request("DELETE", url, json={"version": version}, headers=other_auth).status_code == 404
+    deleted = client.request("DELETE", url, json={"version": version})
+    assert deleted.status_code == 200
+    assert client.get(url).status_code == 404
+    ops = client.get("/api/operations?q=删除分析任务").text
+    assert VALUE not in ops
