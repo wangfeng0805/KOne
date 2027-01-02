@@ -217,6 +217,10 @@
     function tick(){
       if(!document.hidden&&s.product&&!s.busy)refresh(true);
     }
+    if(api.lan?.enabled)watch(()=>api.lan.s.selected,(_,old)=>{
+      serial++;drop();s.busy=false;s.retry=true;
+      if(old){s.pending=false;s.query='';s.first=false}
+    },{flush:'sync'});
     watch([()=>user.value?.id,libraryId],restore,{immediate:true,flush:'sync'});
     onMounted(()=>{
       timer=setInterval(tick,60000);
@@ -242,8 +246,9 @@
       const dialog=ref(null);
       onMounted(()=>dialog.value.showModal());
       const when=date=>date?new Date(date).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
+      const lan=Vue.inject("workspaceLan",null);
       return {s,dialog,when,kinds,changeNames,links,checks,citation,origin:location.origin,
-        secure:window.isSecureContext};
+        secure:window.isSecureContext||lan?.enabled,lan};
     },
     template:`
       <dialog class="pw-dialog" ref="dialog" aria-labelledby="pw-title" @cancel.prevent="ctrl.close()">
@@ -267,7 +272,7 @@
           <template v-if="s.product">
             <section v-if="!s.online&&(!s.busy||s.retry)" class="pw-setup">
               <h3>连接这台电脑</h3>
-              <p>目录和正文留在本机，仅你确认的片段会发给 AI。</p>
+              <p v-if="!lan?.enabled">目录和正文留在本机，仅你确认的片段会发给 AI。</p>
               <p v-if="!secure" class="pw-alert">请向管理员获取工作台的 HTTPS 地址。仅本机调试可用 localhost。</p>
               <workspace-installer v-else :key="s.product.id" :busy="s.busy" :retry="s.retry"
                 :message="s.error" @ready="ctrl.refresh()"/>
@@ -289,6 +294,7 @@
                   <button v-else class="pw-link" :disabled="s.busy" @click="s.removing=root.id">解除授权</button>
                 </div>
                 <small v-if="s.status.skipped">有 {{s.status.skipped}} 项未解析，请检查大小、权限和格式。</small>
+                <p v-if="lan?.enabled">内网模式仅显示来源编号和数量。查询经 HTTP 工作台转发，匹配内容和原文需在所选电脑确认后展示。</p>
                 <workspace-install-help :busy="s.busy" @refresh="ctrl.refresh()"/>
                 <details><summary>索引范围与隐私</summary>
                   <p>每个产品最多 8 个目录。每个目录最多 2,000 个文件，单文件不超过 8 MiB，索引前 12 万字符。支持文本、常用源码、DOCX、XLSX、文字 PDF。跳过隐藏项、链接和部分敏感文件。请只选择有权处理的资料。</p>
@@ -326,7 +332,7 @@
                   <section>
                     <template v-if="s.hits!==null">
                       <div class="pw-line"><h3>本机匹配 · {{s.hits.length}}</h3>
-                        <button class="pw-link" :disabled="s.busy" @click="s.hits=null;s.selected=[];s.preview=null;s.reading=null;s.answer=null">查看变化</button>
+                        <button class="pw-link" :disabled="s.busy" @click="s.hits=null;s.selected=[];s.preview=null;s.reading=null;s.answer=null">{{lan?.enabled?'收起结果':'查看变化'}}</button>
                       </div>
                       <p v-if="!s.hits.length">没有匹配的本机文件。换个关键词或检查目录，问题未发送给模型。</p>
                       <template v-else>
@@ -353,11 +359,12 @@
                               :disabled="s.busy||s.selected.length>=5&&!s.selected.includes(row)">
                             <b>{{citation(row)}}</b></label>
                           <p>{{row.text}}</p>
-                          <button class="pw-link" :disabled="s.busy" @click="ctrl.togglePin(row)">{{ctrl.pinned(row)?'取消记忆':'记住来源'}}</button>
+                          <button v-if="!lan?.enabled" class="pw-link" :disabled="s.busy" @click="ctrl.togglePin(row)">{{ctrl.pinned(row)?'取消记忆':'记住来源'}}</button>
                           <button class="pw-link" :disabled="s.busy" @click="ctrl.read(row)">查看原文</button>
                         </article>
                       </template>
                     </template>
+                    <p v-else-if="lan?.enabled">输入关键词开始搜索。内网模式不自动展示文件变化、常用资料或最近查询。</p>
                     <template v-else>
                       <div class="pw-line"><h3>待核对变化 · {{s.status.change_count}}</h3>
                         <button v-if="s.status.changes.length" :disabled="s.busy" @click="ctrl.mutate('ack',{fingerprint:s.status.changes_key})">已查阅</button>
@@ -373,7 +380,7 @@
                       </article>
                     </template>
                   </section>
-                  <aside>
+                  <aside v-if="!lan?.enabled||s.hits!==null">
                     <h3>{{s.hits===null?'可能受影响的内容':'相关产品资料'}}</h3>
                     <small>按标题、模块与本机关键词匹配，待人工核对。{{s.product.truncated?'每类最多取最近 500 条。':''}}</small>
                     <p v-for="check in checks">{{check}}</p>

@@ -40,3 +40,21 @@
 .wd-install li::marker{color:#2557bf;font-weight:600}
 .wd-install summary{cursor:pointer;color:#2356b9}
 .wd-install p.wd-resume{color:#254e97;background:#eef5ff;padding:2px 8px;border-radius:5px}
+
+.lan-modal{width:min(520px,92vw);max-height:82vh;border:1px solid #d9e4f4;border-radius:15px;color:#20375c;background:white;padding:22px;margin:auto;box-shadow:0 24px 70px #14274633}
+.lan-modal::backdrop{background:#172b4759}
+.lan-modal h3{margin:0 auto 0 0}
+.lan-list{color:#294263;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.lan-list p{margin:6px 0}
+.lan-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
+.lan-line small,.lan-device small,.lan-off{font-size:12px;color:#526680}
+.lan-line input{flex:1;min-width:120px;border:1px solid #c8d7ee;background:white;padding:6px;border-radius:6px;font:inherit}
+.lan-line button{font:inherit;cursor:pointer;border-radius:6px;color:#2257bc;border:1px solid #c9d8ee;padding:4px 10px;background:white}
+.lan-line button:hover{background:#edf4ff}
+.lan-line button:disabled{opacity:.6;cursor:wait}
+.lan-line button.lan-primary{color:white;background:#2358cf;border-color:#2358cf}
+.lan-line .lan-danger,.lan-list .lan-danger{color:#b22e2d}
+.lan-device{padding:5px 12px;border-radius:9px;border:1px solid #d8e1f0;margin:10px 0}
+.lan-device.chosen{background:#f2f7ff;border-color:#adc9ff}
+.lan-line .lan-code{font-size:18px;letter-spacing:.13em;color:#1648ad}
+.wd-install p.lan-notice{font-size:12px;color:#88491a;margin:6px 0}

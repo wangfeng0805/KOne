@@ -330,6 +330,7 @@ const workbenchApp = createApp({
     SupportCenter:window.SupportCenter,
     UserMemoryDrawer:window.UserMemoryDrawer,
     HomeContext:window.HomeContext, ContextSuggestions:window.ContextSuggestions, ContextPolicy:window.ContextPolicy,
+    LanManager:window.WorkspaceLan.Manager,
     ProductWorkspace:window.ProductWorkspace.Panel,
     HomeActions:window.HomeActions, HomeDesk:window.HomeDesk, SmartImport:window.SmartImport, WorkReport:window.WorkReport, XiaokaLauncher:window.XiaokaLauncher, TestRail:window.TestRail, AgentHub:window.AgentHub,
     BusinessRules:window.BusinessRules, PlatformPanel:window.PlatformPanel, ScopeRules:window.ScopeRules, CoverageReview:window.CoverageReview,
@@ -1144,6 +1145,7 @@ const workbenchApp = createApp({
       return items;
     });
     const personalItems=[
+      {id:'devices',label:'设备管理',tags:['本地助手','绑定','安装','解绑']},
       {id:'localMemory',label:'本地记忆',tags:['清空','浏览器','提示','偏好','补全']},
       {id:'memories',label:'我的记忆'},
       {id:'mySupport',label:'我的意见'},
@@ -3928,6 +3930,7 @@ const workbenchApp = createApp({
       finally { systemParameters.saving = false; }
     }
     async function onUserCmd(cmd) {
+      if(cmd==='devices'){lan.s.open=true;return}
       if (cmd==='localMemory'){ simple.settings=true;return; }
       if (cmd === 'memories') {
         memoryOpen.value = true;
@@ -4045,6 +4048,9 @@ const workbenchApp = createApp({
       await nextTick();
       return await deliveryRef.value?.openAssistantItem(item);
     }
+    const lan=window.WorkspaceLan.create({api,user,token});
+    api.lan=lan;
+    Vue.provide('workspaceLan',lan);
     const pw=window.ProductWorkspace.create({user,libraryId,api,token,
       async openAsset(asset,lid){
         if(asset.kind!=='cases')return openAssistantView(asset);
@@ -4177,7 +4183,7 @@ const workbenchApp = createApp({
       demo: window.KOneDemo,
       personal,contextBinding,homeContext,contextFolder,verifyReferences,applyReferences,insertReference,newContext,resumeContext,leaveContext,contextTool,updateContext,removeContext,
       inboxOpened,openInbox,executionTarget,executionVisit,governanceVisit,supportTicket,
-      pw, simple, planScope, caseScope, knowledgeDirectory, showCases, viewDirectory, onArchiveScopeChange, widenKnowledge, desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
+      lan, pw, simple, planScope, caseScope, knowledgeDirectory, showCases, viewDirectory, onArchiveScopeChange, widenKnowledge, desk, filteredJobs, matrixJobs, matrixFinalized, jobWorkers, jobWorkerId, inProgress, jobNameQuery, jobZentaoQuery, jobSort,
       employees, employeeId, employee, employeeLocked, memberBusy, memberReading, isJobBusy, liveTasks, openAssistant, switchEmployee, addEmployee, renameEmployee, deleteEmployee,
       mainNav,canPool,clientExcel,personalItems,platformTab,rolePage,activityRef,templatesRef,homeActionsRef,enterpriseRef,prdListRef,
       matrixLoading,exampleOpen,matrixExample:window.matrixExample,matrixMode,goHome,goJob,chooseKind,area, navigate, hub, control, inHub, enterQA, canQA, workspace, switchWorkspace, currentStory, canSupplement, showFilters, treeOpen, jobs, jobId, loadJobs, selectJob, resumeJob, statusLabels, activeJob, rateJob, ratingPending, ratingComment, commentChanged, saveComment,

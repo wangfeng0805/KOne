@@ -7,7 +7,8 @@ window.HomeLocal = (() => {
 
   function create({api,user,token,libraryId,home,page}){
     const version=ref(0), s=reactive({card:null,searching:false});
-    const key=id=>'kasi:home-local:'+user.value?.id+':'+libraryId.value+':'+id;
+    const lan=api.lan;
+    const key=id=>'kasi:home-local:'+user.value?.id+':'+libraryId.value+':'+id+(lan?.enabled?':'+lan.s.selected:'');
     const preference=id=>{
       version.value;
       try{return localStorage.getItem(key(id))}catch{return null}
@@ -32,6 +33,7 @@ window.HomeLocal = (() => {
     }
     window.addEventListener('storage',switched);
     onBeforeUnmount(()=>{reset();window.removeEventListener('storage',switched)});
+    if(lan?.enabled)watch(()=>lan.s.selected,reset,{flush:'sync'});
     watch([user,token,libraryId,page,()=>home.folderId,()=>home.turns],reset,{flush:'sync'});
 
     function session(id,valid){
@@ -132,9 +134,15 @@ window.HomeLocal = (() => {
       }
       window.addEventListener('storage',storage);
       onBeforeUnmount(()=>{alive=false;window.removeEventListener('storage',storage)});
-      if(window.isSecureContext)run('scan');
+      const lan=inject('workspaceLan',null);
+      const secure=window.isSecureContext||lan?.enabled;
+      if(lan?.enabled)watch(()=>lan.s.selected,(_,old)=>{
+        status.value=null;removing.value='';retry.value=true;
+        if(old)pending.value='';
+      },{flush:'sync'});
+      if(secure)run('scan');
       return {status,busy,error,removing,run,auto,retry,pending,toggle:value=>local.changed(id,value),
-        secure:window.isSecureContext};
+        secure,lan};
     },
     template:`
       <section class="hl-editor" aria-label="本地资料" :aria-busy="busy">
@@ -145,7 +153,7 @@ window.HomeLocal = (() => {
           <button type="button" class="hl-add" :disabled="busy||!secure" @click="run('choose_files')">添加文件</button>
           <button type="button" class="hl-add" :disabled="busy||!secure" @click="run('choose')">添加文件夹</button>
         </div>
-        <p>仅本人在这台电脑上只读使用。可多选文件、逐个添加文件夹。授权和移除即时生效，原文件不会被修改。</p>
+        <p>{{lan?.enabled?"仅本人在所选电脑上只读使用。":"仅本人在这台电脑上只读使用。"}}可多选文件、逐个添加文件夹。授权和移除即时生效，原文件不会被修改。</p>
         <div class="hl-bar">
           <label v-if="status?.roots.length"><input type="checkbox" :checked="auto" :disabled="busy" @change="toggle($event.target.checked)">自动检索</label>
           <button type="button" :disabled="busy||!secure" @click="run('scan')">检查连接</button>
@@ -176,7 +184,8 @@ window.HomeLocal = (() => {
         <details v-if="status">
           <summary>检索范围与隐私</summary>
           <p>每个项目可添加 32 个单独文件和 8 个文件夹，单个文件最多 8 MiB，索引前 12 万字符。支持文本、常见源码、DOCX、XLSX 和文字 PDF。跳过隐藏项、链接和部分敏感文件。</p>
-          <p>自动检索仅在当前项目生效。普通问题会提交工作台，明确说「在本机查」可仅在本机查询。文件名和原文不会自动上传。共用电脑请使用独立的系统账号。</p>
+          <p v-if="lan?.enabled">索引留在所选电脑。查询经 HTTP 工作台转发，电脑端确认后才在网页展示匹配内容。自动检查仅显示编号和数量。</p>
+          <p v-else>自动检索仅在当前项目生效。普通问题会提交工作台，明确说「在本机查」可仅在本机查询。文件名和原文不会自动上传。共用电脑请使用独立的系统账号。</p>
         </details>
       </section>
     `
@@ -214,11 +223,11 @@ window.HomeLocal = (() => {
           }
         }finally{busy.value=false;cloud.value=false}
       }
-      return {cite,selected,cloud,busy,error,reading,answer,run};
+      return {lan:inject('workspaceLan',null),cite,selected,cloud,busy,error,reading,answer,run};
     },
     template:`
       <section class="hl-results" aria-label="本地检索结果">
-        <div class="hl-bar"><strong>相关本地资料 · {{card.rows.length}}</strong><small>仅本机展示</small></div>
+        <div class="hl-bar"><strong>相关本地资料 · {{card.rows.length}}</strong><small>{{lan?.enabled?"经内网工作台转发":"仅本机展示"}}</small></div>
         <p v-if="card.note">{{card.note}}</p>
         <div v-for="(row,i) in card.rows" class="hl-source" :key="i">
           <div class="hl-bar">
@@ -240,7 +249,7 @@ window.HomeLocal = (() => {
           <div v-for="(source,i) in answer.sources">[{{i+1}}] {{source}}</div>
         </template>
         <template v-else-if="card.rows.length">
-          <small v-if="!selected.length">需要进一步分析时，勾选要发送给 AI 的片段。默认不上传。</small>
+          <small v-if="!selected.length">需要进一步分析时，勾选要发送给 AI 的片段。默认不发给模型。</small>
           <template v-else>
             <p>仅向工作台发送所选 {{selected.length}} 段和问题「{{card.question}}」。</p>
             <div class="hl-bar">

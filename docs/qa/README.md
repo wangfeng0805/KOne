@@ -390,3 +390,7 @@ env -u DATABASE_URL KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/opera
 ### 本地助手安装与恢复
 
 用 `KONE-REG-335` 和 `KONE-REG-336` 验证 Windows x64、Apple 芯片和 Intel Mac 安装及重新登录。运行 `test_workspace_desktop.py`、`test_workspace_index.py`、`test_workspace_device.py`、`home-local.cjs` 和 `product-workspace.cjs`。最后两项使用独立回环端口，不停止个人助手。构建与包内检索自检不能代替真实的系统登录、签名策略、原生授权和浏览器访问权限测试。
+
+### 内网设备绑定与权限
+
+`KONE-REG-341`、`KONE-REG-342` 覆盖内网安装、自动重连与在途撤权。运行 `test_workspace_lan.py`、`test_lan_binding.py` 和 `lan-workspace.cjs`。后者使用独立测试库和 HTTP 测试域名，模拟内网解析、系统选择器与电脑端确认。三平台仍需在独立系统用户中实测登录项、断网恢复、剪贴板和签名策略。
