@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .api import execution, execution_runner
-from .api import workspace_device
+from .api import workspace_device, workspace_lan
 from .services import pilot_defects
 from .services import execution_assets, execution_reports, report_archive
 from .api import archive, case_reviews, deletions, features, platform, enterprise, bugs, operations, knowledge, auth, cases, catalog, chat, test_plans, zentao
@@ -143,6 +143,7 @@ app.include_router(traces.router)
 app.include_router(runtime_logs.router)
 app.include_router(memory.router)
 app.include_router(workspace_device.router)
+app.include_router(workspace_lan.router)
 
 
 @app.get("/healthz")
@@ -216,7 +217,7 @@ def home():
                  "delivery-patrol.js", "delivery-patrol.css", "delivery-overview.js", "delivery-overview.css",
                  "context-suggestions.js", "context-suggestions.css",
                  "home-context.js", "home-context.css", "context-policy.js", "context-policy.css",
-                 "workspace-device.js", "home-local.js", "home-local.css", "product-workspace.css", "product-workspace.js", "product-links.js",
+                 "workspace-lan.js", "workspace-device.js", "home-local.js", "home-local.css", "product-workspace.css", "product-workspace.js", "product-links.js",
                  "home-desk.css", "home-actions.js", "home-desk.js", "product-media.js", "product-document.js", "product-answer.js", "smart-import.css", "smart-import.js",
                  "delivery-execution.css", "delivery-execution.js", "delivery-trace.js", "delivery-trace.css",
                  "delivery.js", "delivery-portfolio.js", "delivery-portfolio.css", "delivery-guide.js", "delivery-guide.css", "delivery-members.js", "delivery-members.css", "delivery-dispatch.js", "delivery-dispatch.css", "delivery-release.js", "delivery-release.css",  "delivery.css", "delivery-review.js", "delivery-work.js", "delivery-work.css", "delivery-bugs.js", "delivery-bugs.css", "delivery-reports.js", "delivery-reports.css", "runtime-logs.js", "model-settings.js", "model-settings.css", "model-modes.css", "operation-guide.js", "operation-guide.css", "support.js", "support.css", "workbench.js", "workbench.css", "work-report.js", "requirement-pool.js", "execution-trace.js", "execution-trace.css", "platform.js", "platform.css", "app.js", "app.css", "yuque-reader.js", "matrix.js", "matrix.css",

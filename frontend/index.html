@@ -96,6 +96,7 @@
         </template>
       </el-dropdown>
     </el-header>
+    <lan-manager v-if="lan.s.open"></lan-manager>
     <product-workspace v-if="pw.s.open" :ctrl="pw"></product-workspace>
     <collaboration-center v-if="desk.collab.enabled" :ctrl="desk.collab"></collaboration-center>
     <story-desk-center v-if="desk.story?.enabled" :ctrl="desk.story" :status-labels="statusLabels" :job-busy="busy" @open-job="openDeliveryJob" @open-case="openCase"></story-desk-center>
@@ -2199,6 +2200,7 @@
 <script src="/static/home-actions.js"></script>
 <link rel="stylesheet" href="/static/product-workspace.css">
 <script src="/static/product-links.js"></script>
+<script src="/static/workspace-lan.js"></script>
 <script src="/static/workspace-device.js"></script>
 <link rel="stylesheet" href="/static/home-local.css">
 <script src="/static/home-local.js"></script>

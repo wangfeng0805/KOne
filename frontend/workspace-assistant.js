@@ -132,7 +132,7 @@ window.WorkspaceAssistant = (() => {
         if(explicit){
           // Explicit device queries, including misses, never reach the application or its chat history.
           s.context={};s.focus='';home.conversation='';home.input='';
-          home.turns.push({role:'user',text},{role:'assistant',label:'本机查询',text:'仅本机查看，本轮不存入历史。',localId:local.show(card)});
+          home.turns.push({role:'user',text},{role:'assistant',label:'本机查询',text:api.lan?.enabled?'检索经内网工作台转发，本轮不存入历史。':'仅本机查看，本轮不存入历史。',localId:local.show(card)});
           scroll();return;
         }
         const payload={
