@@ -68,6 +68,7 @@ const {once}=require('node:events');
       await button('全部功能').click();
       await list.waitFor();
       const labels=await list.locator('[role=option] span').allTextContents();
+      assert.ok(!labels.includes('历史对话'),'首页旧历史弹窗不应出现在全部功能');
       const expected=await page.evaluate(user=>[
         ...window.deliveryEntries(user),...window.platformEntries(user)
       ].map(item=>item.label),user);
@@ -202,7 +203,7 @@ const {once}=require('node:events');
       const labels=await audit(current.user);
       const qa=job==='QA';
       assert.ok(labels.includes('技能'),username+' 可选择工作方法');
-      for(const title of ['上传文件','常用提问','历史对话','操作日志','新建测试计划','测试执行中心','长期未使用自动复核','多维统计报告','业务规则','上传文档（含 Figma）'])
+      for(const title of ['上传文件','常用提问','操作日志','新建测试计划','测试执行中心','长期未使用自动复核','多维统计报告','业务规则','上传文档（含 Figma）'])
         assert.equal(labels.includes(title),qa,username+' '+title);
       for(const title of ['AI 安全事件','文件与导出授权','新建用户','导入链接','知识访问策略','意见管理','模型配置','管理员'])
         assert.ok(!labels.includes(title),'unexpected '+title);

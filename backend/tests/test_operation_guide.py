@@ -149,8 +149,8 @@ def test_navigation_paths_in_manual(client):
     manual = client.get("/api/guide/manual.md").text
     for key, paths in {
         "work_sidebar": ("右键", "置顶", "取消置顶", "重命名", "删除", "编辑项目", "本地资料",
-                         "最长支持一年", "30 条", "重试", "最后一次活动"),
-        "home_shortcuts": ("历史对话", "最多 100 条"),
+                         "最长支持一年", "30 条", "重试", "最后一次活动", "查找任务", "刷新任务列表"),
+        "home_shortcuts": ("左侧「最近」", "继续原任务", "确认删除"),
         "context_policy": ("活跃期", "完整历史", "最长支持一年"),
         "home_local": ("我的项目", "会员卡相关", "不关联", "创建并添加资料", "编辑项目", "如何连接本地助手", "下载本地助手",
                        "检查连接", "添加文件", "添加文件夹", "自动检索", "查看原文", "确认移除",
@@ -193,6 +193,11 @@ def test_navigation_paths_in_manual(client):
         assert obsolete not in manual
     assert {"admin", "simple_workspace", "feedback", "product", "desk_assistant", "home_files"} <= set(guide.BY_ID["navigation"]["related"])
     assert {"simple_workspace", "home_files", "home_shortcuts", "roles"} <= set(guide.BY_ID["routing"]["related"])
+    for key in ("navigation", "simple_workspace", "home_files", "home_shortcuts"):
+        assert "work_sidebar" in guide.BY_ID[key]["related"]
+        chapter = guide.excerpt(guide.BY_ID[key])
+        assert "左侧「最近」" in chapter
+        assert "「历史对话」" not in chapter and "最多 100 条" not in chapter
     assert {"roles", "ai_security", "modes", "ai_usage", "ai_efficiency", "trace", "limits", "feedback", "undo", "runtime"} <= set(guide.BY_ID["admin"]["related"])
 
 
@@ -240,6 +245,11 @@ def test_chapter_questions(client):
         ("home_files", "选了工作方法会自动把文档发给模型吗？", "用模型深入分析"),
         ("work_sidebar", "怎么收起首页左侧栏？", "展开"),
         ("work_sidebar", "首页侧栏的历史去哪了？", "最长支持一年"),
+        ("work_sidebar", "首页输入框旁的历史对话去哪了？", "左侧「最近」"),
+        ("work_sidebar", "收起侧栏后怎么查找任务？", "搜索框"),
+        ("work_sidebar", "最近能查多久的记录？", "标题右侧"),
+        ("work_sidebar", "在哪里回看一条任务里的历史对话？", "展开「历史对话」"),
+        ("work_sidebar", "首页有临时附件时怎么切换任务？", "先移除临时附件"),
         ("work_sidebar", "最近的任务怎么加载更多？", "30 条"),
         ("work_sidebar", "加载更早的任务失败怎么办？", "重试"),
         ("work_sidebar", "删除个人项目会删掉旧任务吗？", "原记录"),
@@ -445,8 +455,10 @@ def test_chapter_questions(client):
         ("desk_assistant", "怎么在首页评估指定版本能否上线？", "发布风险评估"),
         ("desk_assistant", "打开业务页面后如何继续追问？", "新对话"),
         ("home_shortcuts", "怎么关闭首页的临时会话卡片？", "右上角的「×」"),
-        ("home_shortcuts", "关闭首页回复会删除历史对话吗？", "移除"),
-        ("home_shortcuts", "首页输入区的历史对话能看多少条？", "最多 100 条"),
+        ("home_shortcuts", "关闭首页回复会删除历史对话吗？", "确认删除"),
+        ("home_shortcuts", "怎么把首页对话置顶？", "左侧「最近」"),
+        ("home_files", "首页文档分析摘要在哪里看？", "左侧「最近」"),
+        ("product", "产品知识问答怎么查看历史对话和复用问题？", "最近 30 轮"),
         ("home_shortcuts", "关闭首页卡片后还能继续追问吗？", "本轮上下文"),
         ("collaboration", "怎么从研发需求或版本启动协作？", "确认启动"),
         ("collaboration", "谁可以启动和停止任务协作？", "项目管理员"),
@@ -885,6 +897,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("首页怎么同时提交多个任务？", "tabs"),
         ("首页工作侧栏如何展开？", "work_sidebar"),
         ("首页工作侧栏怎么查看更早的任务？", "work_sidebar"),
+        ("怎么查看首页历史对话？", "work_sidebar"),
         ("怎么在首页手动指定技能？", "work_skills"),
         ("如何关闭技能的智能推荐？", "work_skills"),
         ("怎么用以此新建复用方法？", "work_sidebar"),
@@ -1456,7 +1469,7 @@ def test_guide_current_paths_and_discovery():
     ('怎么移除已选技能？', 'work_skills', '×'),
     ('怎么从首页导入离线用例？', 'case_import', '智能导入'),
     ('默认路径是什么？', 'case_import', '暂不分模块'),
-    ('怎样继续上次的聊天？', 'home_shortcuts', '历史对话'),
+    ('怎样继续上次的聊天？', 'home_shortcuts', '左侧「最近」'),
     ('首页怎么关掉临时会话窗口？', 'home_shortcuts', '只隐藏这张卡片'),
     ('怎么关闭首页的临时会话卡片？', 'home_shortcuts', '未发送的草稿'),
     ('关闭首页回复会删除历史对话吗？', 'home_shortcuts', '已保存的历史记录'),

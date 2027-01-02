@@ -101,6 +101,19 @@ def test_library_scope_and_global_shortcuts(client):
     assert {r["kind"] for r in client.get(BASE, params=query, headers=me).json()} == {"prompt", "document"}
 
 
+def test_shortcut_panel_omits_history_and_other_shortcuts(client):
+    owner, _ = account(client, "shortcut_owner", "QA")
+    other, _ = account(client, "shortcut_other", "QA")
+    for kind in ("prompt", "skill", "document", "import"):
+        assert client.post(BASE, headers=owner, json=dict(kind=kind, title=kind, text=kind)).is_success
+    for kind in ("prompt", "skill"):
+        path = BASE + "?shortcut=" + kind
+        assert [r["kind"] for r in client.get(path, headers=owner).json()] == [kind]
+        assert client.get(path, headers=other).json() == []
+        assert client.get(path + "&library_id=999999", headers=owner).status_code == 404
+    assert client.get(BASE + "?shortcut=document", headers=owner).status_code == 422
+
+
 def test_expiry_includes_pins_and_leaves_shortcuts_and_job_pins(client, monkeypatch):
     me, uid = account(client, "shelf_expiry", "QA")
     assert client.put("/api/platform/jobs", json={"user_id": uid, "jobs": ["QA", "PM"]}).is_success

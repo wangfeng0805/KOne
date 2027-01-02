@@ -32,7 +32,7 @@ window.HomeContext = (() => {
 
   return {
     components:{HcxIcon,LocalEditor:window.HomeLocal.Editor},
-    props:['api','user','libraryId','state','desk','canQa','capabilities','locked','confirmWrite'],
+    props:['api','user','libraryId','state','desk','canQa','capabilities','locked','hasAttachment','confirmWrite'],
     emits:['tool','start','resume','updated','removed'],
     setup(p,{emit,expose}){
       const local=Vue.inject('homeLocal');
@@ -401,8 +401,14 @@ window.HomeContext = (() => {
             <button v-if="data.folders.length>4" class="hcx-fold" @click="more=!more">{{more?'收起项目':'查看全部 '+data.folders.length+' 个项目'}}</button>
             <p class="hcx-note" v-if="!loading&&!problem&&!data.folders.length">用项目归类任务，添加本地文件和文件夹。</p>
             <div class="hcx-rows" :aria-busy="loading||appending">
-              <h3 v-if="query.trim()">搜索结果<span v-if="!loading&&!problem"> · {{data.total}}</span></h3>
-              <h3 v-else>最近</h3>
+              <div class="hcx-recent-head">
+                <h3 v-if="query.trim()">搜索结果<span v-if="!loading&&!problem"> · {{data.total}}</span></h3>
+                <h3 v-else>最近</h3>
+                <span v-if="data.policy" :title="'按最后活动时间计算，最长支持一年（365 天） · 项目知识 '+days(data.policy.knowledge_days)+' · 已审核经验 '+days(data.policy.experience_days)">
+                  {{data.policy.history_days<365?'最近 '+days(data.policy.history_days):'最长支持一年'}}
+                </span>
+                <button @click="refresh" :disabled="loading" title="刷新任务列表" aria-label="刷新任务列表" class="hcx-icon"><hcx-icon name="refresh"/></button>
+              </div>
               <div v-for="r in data.items" :key="r.key" class="hcx-row" :class="{chosen:menu?.row.key===r.key,pinned:r.pinned}">
                 <button class="hcx-task" :aria-current="state.threadKey===r.key?'true':null"
                   :title="r.title" :disabled="loading||saving" @click="preview(r)"
@@ -427,12 +433,6 @@ window.HomeContext = (() => {
               <button v-else-if="data.has_more" class="hcx-more" ref="sentinel" @click="loadMore">加载更多</button>
             </div>
           </div>
-          <footer>
-            <span v-if="data.policy" :title="'按最后活动时间计算，最长支持一年（365 天） · 项目知识 '+days(data.policy.knowledge_days)+' · 已审核经验 '+days(data.policy.experience_days)">
-              {{data.policy.history_days<365?'最近 '+days(data.policy.history_days):'最长支持一年'}}
-            </span>
-            <button @click="refresh" :disabled="loading" title="刷新任务列表" aria-label="刷新任务列表" class="hcx-icon"><hcx-icon name="refresh"/></button>
-          </footer>
         </div>
         <div v-if="menu" ref="menuBox" class="hcx-menu" role="menu" aria-label="对话操作" tabindex="-1"
           @keydown.esc.stop.prevent="dismissMenu(true)" @keydown.tab="dismissMenu(true)"
@@ -457,9 +457,10 @@ window.HomeContext = (() => {
           <div class="hcx-meta">
             <span v-if="currentFolder">{{currentFolder.name}} · </span>{{labels[detail.kind]}}
             <span v-if="detail.version"> · {{detail.version}}</span>
-            <span v-if="detail.updated"> · {{new Date(detail.updated).toLocaleDateString('zh-CN')}}</span>
+            <span v-if="detail.updated"> · {{new Date(detail.updated).toLocaleString('zh-CN',{year:'numeric',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}}</span>
           </div>
           <h2>{{detail.title}}</h2>
+          <p class="hcx-tip" v-if="hasAttachment">请先移除临时附件，再切换任务。</p>
           <p class="hcx-tip" v-if="detail.archived">已超过完整历史保留期，仅可查看摘要或以此新建。</p>
           <dl v-else>
             <dt>上次进度</dt><dd>{{detail.progress||'尚未记录'}}</dd>

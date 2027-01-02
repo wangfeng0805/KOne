@@ -105,6 +105,14 @@ async function main({page,origin,token,errors,questions}) {
     const dialog=page.locator('.hcx-dialog:visible');
     const button=(name,scope=page)=>scope.getByRole('button',{name,exact:true});
     const side=name=>button(name,rail).click();
+    const search=rail.getByLabel('搜索任务标题或版本');
+    const findTask=async()=>{
+      await home.locator('.hc-tools').waitFor();
+      assert.equal(await button('历史对话',home.locator('.hc-tools')).count(),0);
+      await side('查找任务');
+      await search.waitFor();
+      assert.ok(await search.evaluate(el=>document.activeElement===el),'查找任务应展开侧栏并聚焦搜索框');
+    };
     const click=name=>button(name,dialog).click();
     const close=async()=>{await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})};
     const row=title=>rail.locator('.hcx-task').filter({hasText:title});
@@ -123,7 +131,7 @@ async function main({page,origin,token,errors,questions}) {
     await page.goto(origin);
     await side('收起侧栏');
     await page.reload();
-    await side('展开侧栏');
+    await findTask();
     await side('常用工具');
     assert.equal(await button('打开历史对话',rail).count(),0);
     await side('打开常用提问');
@@ -131,10 +139,9 @@ async function main({page,origin,token,errors,questions}) {
     await page.keyboard.press('Escape');
     await page.locator('.hc-panel:visible').waitFor({state:'hidden'});
     await side('常用工具');
-    const search=rail.getByLabel('搜索任务标题或版本');
     await rail.getByRole('heading',{name:'最近',exact:true}).waitFor();
     for(const label of ['历史','最近','上一页','下一页']) assert.equal(await button(label,rail).count(),0);
-    await rail.locator('footer').getByText(/最长支持一年/).waitFor();
+    await rail.locator('.hcx-recent-head').getByText('最长支持一年',{exact:true}).waitFor();
     await preview('旧任务181');
     await click('继续原任务');
     await home.locator('.hc-turn.user').getByText('旧任务的范围',{exact:true}).waitFor();
@@ -272,7 +279,7 @@ async function main({page,origin,token,errors,questions}) {
     assert.deepEqual(await detail(child.key),renamed);
 
     await page.setViewportSize({width:390,height:800});
-    await side('展开侧栏');
+    await findTask();
     await row('新版转赠复核').waitFor();
     await capture('mobile');
     assert.ok(await rail.evaluate(el=>el.scrollWidth<=el.clientWidth+2));
@@ -356,7 +363,7 @@ async function main({page,origin,token,errors,questions}) {
     await page.keyboard.press('Escape');
     await settings.waitFor({state:'hidden'});
     await button('首页',page.locator('.workspace-nav')).click();
-    await rail.locator('footer').getByText(/最长支持一年/).waitFor();
+    await rail.locator('.hcx-recent-head').getByText('最长支持一年',{exact:true}).waitFor();
     await row('旧任务181').waitFor();
 
     // A local PRD creates one pending QA job. Reopening it via its personal project

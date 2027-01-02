@@ -2,8 +2,7 @@
 window.HomeDesk = (() => {
   const {ref, computed, reactive, nextTick, onBeforeUnmount} = Vue;
   const kinds = {auto:'自动识别',prd:'需求文档（PRD）',design:'设计文档',cases:'测试用例'};
-  const panels = {prompt:'常用提问',skill:'技能',recent:'历史对话'};
-  const labels = {chat:'首页对话',product:'产品问题',document:'文档分析',import:'导入记录',job:'测试对话'};
+  const panels = {prompt:'常用提问',skill:'技能'};
   const presets = [
     {title:'需求文档（PRD）',target:'prd',text:'梳理用户、业务规则与验收标准，检查遗漏的异常场景。'},
     {title:'设计文档',target:'design',text:'梳理流程、接口、字段与异常处理。'},
@@ -74,14 +73,13 @@ window.HomeDesk = (() => {
     skill:'m10 3 2 6 6 2-6 2-2 6-2-6-6-2 6-2z M19 2v5m-2.5-2.5h5M19 15v6m-3-3h6',
     prompt:'M6 21V4q0-1 1-1h10q1 0 1 1v17l-6-4z',
     collaboration:'M9 5H4a1 1 0 0 0-1 1v14h18V6a1 1 0 0 0-1-1h-5M9 3h6v4H9zM7 13l3 3 6-6',
-    recent:'M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v5l3 2',
     add:'M12 5v14M5 12h14',send:'M5 19 19 5M7 5h12v12'
   };
   return {
     panels,
     components:{DeskResult:window.WorkspaceAssistant.DeskResult,LocalResults:window.HomeLocal?.Results},
     props:['desk','api','contextBinding','libraryId','state','canQa','capabilities','submitText','confirmWrite'],
-    emits:['import','context','updated','removed','cases'],
+    emits:['import','cases'],
     setup(p,{emit,expose}){
       const pw=Vue.inject('productWorkspace',null);
       const local=Vue.inject('homeLocal',null);
@@ -135,7 +133,7 @@ window.HomeDesk = (() => {
           const row=await p.api(entry,{method:'POST',quiet:true,json:{library_id:p.libraryId||1,kind,title:title(name),text:text.slice(0,11950),target}});
           if(bind && row?.id)await bind('item:'+row.id);
           else if(alive)h.contextVersion++;
-        }catch(e){if(alive) ElementPlus.ElMessage.warning('本次结果未加入历史对话。'+e.message)}
+        }catch(e){if(alive) ElementPlus.ElMessage.warning('本次结果未能保存到侧栏「最近」。'+e.message)}
       }
       function receipt(file,r){
         if(!alive)return;
@@ -149,7 +147,8 @@ window.HomeDesk = (() => {
         if(id==='upload')return picker.value?.click();
         if(Object.hasOwn(panels,id))return open(id);
       }
-      expose({receipt,remember,showLatest,openTool,clear,focus,locked:computed(()=>busy.value||!!doc.value)});
+      const hasAttachment=computed(()=>!!doc.value);
+      expose({receipt,remember,showLatest,openTool,clear,focus,hasAttachment,locked:computed(()=>busy.value||hasAttachment.value)});
       function sheet(file){
         if(!p.canQa){ h.error='导入用例需要测试权限。'; return; }
         emit('import',file||null,true);
@@ -225,9 +224,8 @@ window.HomeDesk = (() => {
         }
         if(text)return p.submitText();
       }
-      const contextPath=r=>'/api/home/contexts/'+encodeURIComponent(r.key);
       const visible=computed(()=>{
-        const ready=items.value.filter(r=>panel.value==='recent'?labels[r.kind]:r.kind===panel.value);
+        const ready=items.value.filter(r=>r.kind===panel.value);
         const word=search.value.trim().toLowerCase();
         return ready.filter(r=>(r.title+' '+(r.text||'')).toLowerCase().includes(word));
       });
@@ -236,11 +234,8 @@ window.HomeDesk = (() => {
         editing.value=null; panel.value=key; search.value=problem.value='';loading.value=true;
         if(key==='skill'&&!p.capabilities.length){loading.value=false;items.value=[];return}
         try{
-          // Both history entry points use the same owner, library, project and expiry checks.
-          const history=key==='recent';
-          const url=history?'/api/home/contexts'+lib()+'&scope=recent&page_size=100':entry+lib();
-          const data=await p.api(url,{quiet:true,cache:'no-store'});
-          if(ticket===serial)items.value=history?data.items:data;
+          const data=await p.api(entry+lib()+'&shortcut='+key,{quiet:true,cache:'no-store'});
+          if(ticket===serial)items.value=data;
         }catch(e){if(ticket===serial)problem.value=e.message}
         finally{if(ticket===serial)loading.value=false}
       }
@@ -259,50 +254,28 @@ window.HomeDesk = (() => {
         }catch(e){problem.value=e.message}
         finally{loading.value=false}
       }
-      async function pin(r){
-        loading.value=true;
-        try{
-          const updated=await p.api(contextPath(r)+lib(),{method:'PUT',quiet:true,json:{pinned:!r.pinned,revision:r.revision}});
-          if(alive){h.contextVersion++;emit('updated',updated)}
-          if(alive&&panel.value==='recent')await open('recent');
-        }catch(e){problem.value=e.message}
-        finally{loading.value=false}
-      }
       async function remove(r){
-        if(!await p.confirmWrite('移除「'+r.title+'」？此操作不会删除已导入的用例。','确认移除','移除'))return;
+        if(!await p.confirmWrite('移除「'+r.title+'」？','确认移除','移除'))return;
         try{
-          const url=r.key?contextPath(r)+lib()+'&revision='+r.revision:entry+'/'+r.id+lib();
-          await p.api(url,{method:'DELETE',quiet:true});
-          if(alive && r.key){h.contextVersion++;emit('removed',r.key)}
-          if(r.id && active.value?.id===r.id)active.value=null;
-          items.value=items.value.filter(t=>r.key?t.key!==r.key:t.id!==r.id);
+          await p.api(entry+'/'+r.id+lib(),{method:'DELETE',quiet:true});
+          if(active.value?.id===r.id)active.value=null;
+          items.value=items.value.filter(t=>t.id!==r.id);
         }catch(e){problem.value=e.message}
       }
-      async function pick(r){
+      function pick(r){
         if(busy.value)return;
         if(r===importSkill){close();sheet();return}
         if(r.kind==='prompt'){h.input=r.text;close();focus();return}
-        if(!r.kind||r.kind==='skill'){
-          h.error='';
-          close();
-          if(r.target==='auto'){active.value=null;h.input=r.text;focus();return}
-          active.value=r;
-          if(doc.value)return analyze(r.target);
-          focus();return;
-        }
-        try{
-          const ticket=serial;
-          if((doc.value||h.input.trim())&&!await p.confirmWrite('切换任务将清除未发送的输入和临时附件。','切换任务','清除并切换'))return;
-          if(!alive||ticket!==serial)return;
-          const data=await p.api(contextPath(r)+'/resume'+lib(),{method:'POST',quiet:true,json:{revision:r.revision}});
-          if(!alive||ticket!==serial)return;
-          close();h.contextVersion++;emit('context',data);
-        }catch(e){problem.value=e.message}
+        h.error='';
+        close();
+        if(r.target==='auto'){active.value=null;h.input=r.text;focus();return}
+        active.value=r;
+        if(doc.value)return analyze(r.target);
+        focus();
       }
-      return {pw,local,restart,expanded,icons,kinds,presets,labels,panels,tools,documents,methods,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
+      return {pw,local,restart,expanded,icons,kinds,presets,panels,tools,documents,methods,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
         busy,localOnly,enabled,consent,hasChoices,attach,detach,submit,clear,analyze,open,close,panel,search,problem,visible,
-        loading,editing,pick,pin,remove,save,edit,sheet,title,dismiss,focus,hasVisibleTurns,
-        stamp:s=>s?new Date(s).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'',
+        loading,editing,pick,remove,save,edit,sheet,title,dismiss,focus,hasVisibleTurns,
         importDoc:()=>sheet(toCSV(doc.value.file.name,result.value.cases))};
     },
     template:`
@@ -497,21 +470,14 @@ window.HomeDesk = (() => {
             <small>我的提问</small>
           </div>
           <div class="hc-list">
-            <template v-for="(r,i) in visible" :key="r.key||r.kind+r.id">
-            <small v-if="panel==='recent' && r.pinned && i===0">常用对话</small>
-            <small v-if="panel==='recent' && !r.pinned && visible[i-1]?.pinned">最近对话</small>
-            <div class="hc-row">
+            <div v-for="r in visible" :key="r.id" class="hc-row">
               <button @click="pick(r)"><b>{{r.title}}</b>
-                <span v-if="panel==='recent'">{{labels[r.kind]}} · {{stamp(r.updated)}}</span>
-                <span v-else-if="r.text!==r.title">{{r.text}}</span></button>
-              <button class="hc-link" v-if="panel!=='recent'" @click="edit(r)">编辑</button>
-              <button v-else class="hc-link" :disabled="loading" @click="pin(r)">{{r.pinned?'取消置顶':'置顶'}}</button>
-              <button class="hc-link" v-if="r.kind!=='job'" @click="remove(r)">移除</button>
+                <span v-if="r.text!==r.title">{{r.text}}</span></button>
+              <button class="hc-link" @click="edit(r)">编辑</button>
+              <button class="hc-link" @click="remove(r)">移除</button>
             </div>
-            </template>
             <p v-if="loading">正在读取…</p>
             <p v-else-if="!visible.length && (panel!=='skill'||(!search&&capabilities.length))">{{search?'没有匹配的记录':'暂无个人记录'}}</p>
-            <small v-if="panel==='recent'">这里最多显示 100 条，最长支持一年。更多记录请在侧栏「最近」向下滚动。产品问题需重新提问以核对最新授权。</small>
           </div>
         </template>
         <template #footer v-if="panel==='skill'&&!editing">
