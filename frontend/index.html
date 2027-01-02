@@ -786,12 +786,12 @@
           <p v-if="!(matrixMode ? matrixJobs : jobs).length" class="muted">{{ matrixMode ? '还没有已完成的分析任务' : '还没有分析任务' }}</p>
           <p v-else-if="!filteredJobs.length" class="muted">没有匹配的分析任务，请调整搜索条件</p>
           <div v-for="job in filteredJobs" :key="job.id" class="job-entry">
-          <button class="job-row" :class="{current:jobId===job.id}" :disabled="busy" @click="resumeJob(job.id)">
+          <button class="job-row" :class="{current:jobId===job.id}" @click="selectJob(job.id)">
             <strong>{{ job.title }}</strong>
             <span>{{ job.delegated ? (job.worker_name || (job.status==='queued'?'待分配':'小卡'))+' · ' : '' }}{{ job.interrupting || (jobId===job.id && interruptPending) ? '中断中' : statusLabels[job.status] || job.status }}</span><time>{{ fmt(job.updated_at) }}</time>
           </button>
           <el-button link type="danger" size="small" class="job-remove" :aria-label="'删除分析任务 '+job.title"
-                     :disabled="busy || inProgress(job.status)" @click="removeJob(job)">删除</el-button>
+                     :disabled="removingJob || inProgress(job.status) || isJobBusy(job.id)" @click="removeJob(job)">删除</el-button>
           </div>
         </el-aside>
       </split-pane>
@@ -804,7 +804,7 @@
           <el-button @click="reviewPoints">{{ activeJob?.status==='completed' && latestCoverage ? '在小卡中查看范围审核' : '打开小卡助手' }}</el-button>
         </div>
         <el-select class="cm-job" :model-value="activeJob?.status==='completed' ? jobId : null" aria-label="选择已完成的分析任务" placeholder="选择已完成的分析任务" filterable
-                   :disabled="busy || !matrixJobs.length" @change="id=>resumeJob(id)">
+                   :disabled="!matrixJobs.length" @change="id=>selectJob(id)">
           <el-option v-for="job in matrixJobs" :key="job.id" :value="job.id"
                      :label="[job.title,job.worker_name,statusLabels[job.status],fmt(job.updated_at)].filter(Boolean).join(' · ')" />
         </el-select>
@@ -849,16 +849,16 @@
           <span class="ai-scope" :title="currentModulePath">{{ currentModulePath || '全部产品' }}</span>
           <div class="employee-bar" role="group" aria-label="本页助手会话">
             <div v-for="member in employees" :key="member.id" class="employee-card" :class="{selected:member.id===employeeId}">
-              <button class="employee-select" :aria-pressed="member.id===employeeId" :disabled="employeeLocked" @click="switchEmployee(member.id)" :title="member.name + ' · ' + member.progress">
+              <button class="employee-select" :aria-pressed="member.id===employeeId" @click="switchEmployee(member.id)" :title="member.name + ' · ' + member.progress">
                 <strong>{{ member.name }}</strong>
-                <span>{{ member.state.waiting ? '◷ 排队中 · ' : member.state.chatting ? '● 工作中 · ' : '○ ' }}{{ member.progress }}</span>
+                <span>{{ member.state.waiting ? '◷ 排队中 · ' : memberBusy(member) ? '● 工作中 · ' : '○ ' }}{{ member.progress }}</span>
               </button>
               <div class="employee-actions">
                 <el-button link :aria-label="'重命名' + member.name" @click="renameEmployee(member)">重命名</el-button>
-                <el-button link type="danger" :aria-label="'删除' + member.name" :disabled="employees.length <= 1 || employeeLocked || member.state.chatting" :title="employees.length <= 1 ? '至少保留一个助手' : '删除助手'" @click="deleteEmployee(member)">删除</el-button>
+                <el-button link type="danger" :aria-label="'删除' + member.name" :disabled="employees.length <= 1 || memberBusy(member)" :title="employees.length <= 1 ? '至少保留一个助手' : '删除助手'" @click="deleteEmployee(member)">删除</el-button>
               </div>
             </div>
-            <el-button :disabled="employeeLocked" @click="addEmployee">＋ 添加助手</el-button>
+            <el-button @click="addEmployee">＋ 添加助手</el-button>
           </div>
           <div v-if="uiStyle==='ai'" class="ai-context-shortcuts" aria-label="助手快捷入口">
             <el-button size="small" @click="navigate('links')">需求池</el-button>
