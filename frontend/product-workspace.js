@@ -3,7 +3,7 @@
   const {citation,related,proposals,followup,localIntent}=window.ProductLinks;
   const kinds={requests:'用户需求',stories:'研发需求',tasks:'任务',bugs:'Bug',knowledge:'企业知识',cases:'测试用例'};
   const changeNames={added:'新增',modified:'修改',deleted:'已移除'};
-  const blank=()=>({skillIds:[],open:false,choices:null,pending:false,product:null,status:null,online:false,busy:false,error:'',version:'',
+  const blank=()=>({retry:false,skillIds:[],open:false,choices:null,pending:false,product:null,status:null,online:false,busy:false,error:'',version:'',
     query:'',hits:null,reading:null,selected:[],preview:null,answer:null,removing:'',first:false,more:false});
   function create({user,libraryId,api,token,openAsset}){
     const s=reactive(blank());
@@ -54,6 +54,7 @@
           drop();s.product=null;s.query='';s.choices=null;
         } else if(e.offline||background)drop();
         else clearResults();
+        s.retry=!!e.offline;
         s.error=e.message||'读取失败，请刷新后重试。';
       } finally {
         if(current(n))s.busy=false;
@@ -73,7 +74,7 @@
     function accept(status){
       if(s.status && (s.status.changes_key!==status.changes_key ||
          JSON.stringify(s.status.roots)!==JSON.stringify(status.roots)))clearResults();
-      s.status=status;s.online=true;s.error='';
+      s.status=status;s.online=true;s.retry=false;s.error='';
     }
     async function lookup(n,text){
       const result=await request(n,'search',{query:text});
@@ -231,6 +232,7 @@
   }
 
   const Panel={
+    components:{WorkspaceInstaller:window.WorkspaceInstaller,WorkspaceInstallHelp:window.WorkspaceInstallHelp},
     props:['ctrl'],
     setup(props){
       const {s}=props.ctrl;
@@ -241,7 +243,7 @@
       onMounted(()=>dialog.value.showModal());
       const when=date=>date?new Date(date).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
       return {s,dialog,when,kinds,changeNames,links,checks,citation,origin:location.origin,
-        secure:window.isSecureContext,commands:'python3 kasi-workspace.pyz --origin '+location.origin};
+        secure:window.isSecureContext};
     },
     template:`
       <dialog class="pw-dialog" ref="dialog" aria-labelledby="pw-title" @cancel.prevent="ctrl.close()">
@@ -254,7 +256,7 @@
           <button class="pw-x" aria-label="关闭工作空间" @click="ctrl.close()">×</button>
         </header>
         <div class="pw-body">
-          <div class="pw-alert" role="alert" v-if="s.error">{{s.error}}</div>
+          <div class="pw-alert" role="alert" v-if="s.error&&(!s.product||s.online)">{{s.error}}</div>
           <p v-if="s.busy" role="status">正在处理，请留意本机的目录选择窗口…</p>
           <section v-if="s.choices" class="pw-setup">
             <h3>选择产品</h3>
@@ -263,24 +265,16 @@
             <div class="pw-line"><button v-for="p in s.choices" :key="p.id" @click="ctrl.open(p.id,s.query,false,s.skillIds)">{{p.product}}</button></div>
           </section>
           <template v-if="s.product">
-            <section v-if="!s.online&&!s.busy" class="pw-setup">
+            <section v-if="!s.online&&(!s.busy||s.retry)" class="pw-setup">
               <h3>连接这台电脑</h3>
-              <p>在本机选择文件夹，建立个人只读索引。目录和正文留在本机，仅你确认的片段会发给 AI。</p>
-              <p v-if="!secure" class="pw-alert">请使用 HTTPS 或 localhost 打开工作台，再连接助手。</p>
-              <template v-else>
-                <a href="/api/workspace-device/kasi-workspace.pyz" download>下载本地助手</a>
-                <p>使用 Python 3.10 或以上版本，在下载目录运行下方命令并保持运行。返回这里点「检查连接」。</p>
-                <code>{{commands}}</code>
-                <details><summary>文档解析和连接帮助</summary>
-                  <p>选择文件夹需要 tkinter。解析 Word、Excel 和 PDF 可在同一 Python 环境执行</p>
-                  <code>python3 -m pip install python-docx openpyxl pypdf</code>
-                  <p>允许浏览器访问本机 127.0.0.1:17863。助手只接受启动命令中的站点。按 Ctrl+C 停止。</p>
-                </details>
-              </template>
+              <p>目录和正文留在本机，仅你确认的片段会发给 AI。</p>
+              <p v-if="!secure" class="pw-alert">请向管理员获取工作台的 HTTPS 地址。仅本机调试可用 localhost。</p>
+              <workspace-installer v-else :key="s.product.id" :busy="s.busy" :retry="s.retry"
+                :message="s.error" @ready="ctrl.refresh()"/>
             </section>
             <template v-if="s.online && s.status">
               <section class="pw-roots">
-                <div class="pw-line"><h3>本机资料 · {{s.status.count}} 份</h3>
+                <div class="pw-line"><h3>本机资料 · {{s.status.count}} 份</h3><span class="hl-on">已连接</span>
                   <small>{{when(s.status.updated_at)}} 已检查 · 本次解析 {{s.status.parsed}} 份</small>
                   <button class="pw-primary" :disabled="s.busy" @click="ctrl.mutate('add')">添加文件夹</button>
                 </div>
@@ -294,7 +288,8 @@
                   </template>
                   <button v-else class="pw-link" :disabled="s.busy" @click="s.removing=root.id">解除授权</button>
                 </div>
-                <small v-if="s.status.skipped">有 {{s.status.skipped}} 项未解析，请检查大小、权限和文档解析组件。</small>
+                <small v-if="s.status.skipped">有 {{s.status.skipped}} 项未解析，请检查大小、权限和格式。</small>
+                <workspace-install-help :busy="s.busy" @refresh="ctrl.refresh()"/>
                 <details><summary>索引范围与隐私</summary>
                   <p>每个产品最多 8 个目录。每个目录最多 2,000 个文件，单文件不超过 8 MiB，索引前 12 万字符。支持文本、常用源码、DOCX、XLSX、文字 PDF。跳过隐藏项、链接和部分敏感文件。请只选择有权处理的资料。</p>
                   <p>索引在本机用户目录 .kasi-workspace 中，按站点、账号、资料库和产品区分。共用电脑请使用独立系统账号。页面打开时每分钟检查一次。</p>

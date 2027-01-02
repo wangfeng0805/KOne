@@ -94,3 +94,29 @@ def test_install_into_personal_mac_folder_without_changing_real_login(monkeypatc
     plist = tmp_path / "Library/LaunchAgents/com.kasione.workspace.plist"
     assert launch.call_args.args[0] == plistlib.loads(plist.read_bytes())["ProgramArguments"]
     assert launch.call_args.args[0][0] == str(path)
+
+
+def test_windows_login_and_first_launch_target_same_installed_copy(monkeypatch, tmp_path):
+    from contextlib import nullcontext
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    exe = tmp_path / "Downloads/KasiOne-Setup (2).exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"sample")
+    origin = "https://work.example:9443"
+    install_dir = tmp_path / "用户 本地"
+    monkeypatch.setenv("LOCALAPPDATA", str(install_dir))
+    monkeypatch.setattr(desk, "sys", SimpleNamespace(platform="win32", executable=str(exe)))
+    launch = Mock()
+    monkeypatch.setattr(desk, "subprocess", SimpleNamespace(Popen=launch, DEVNULL=-3))
+    reg = SimpleNamespace(HKEY_CURRENT_USER=1, REG_SZ=2, CreateKey=Mock(return_value=nullcontext(3)),
+                          SetValueEx=Mock())
+    monkeypatch.setitem(sys.modules, "winreg", reg)
+    desk.install(origin)
+    target = install_dir / "KasiOne/KasiOne.exe"
+    assert target.read_bytes() == exe.read_bytes()
+    assert launch.call_args.args[0] == [str(target), "--background", origin]
+    assert launch.call_args.kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+    reg.CreateKey.assert_called_once_with(1, r"Software\Microsoft\Windows\CurrentVersion\Run")
+    reg.SetValueEx.assert_called_once_with(3, "KasiOne", 0, 2, f'"{target}" --background {origin}')

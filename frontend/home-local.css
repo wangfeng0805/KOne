@@ -24,3 +24,19 @@
   .hl-editor .hl-bar:first-child strong{width:100%}
   .hl-bar button.hl-add{padding-inline:6px}
 }
+
+/* Shared installation panel in both project dialogs. */
+.wd-install{margin-top:10px;padding:14px;border:1px solid #d6e3f7;border-radius:10px;background:white;color:#294263;font-size:13px;line-height:1.6;text-align:left}
+.wd-state,.wd-download{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wd-state strong{font-size:14px}
+.wd-state span:last-child{margin-left:auto;color:#546b89;font-size:12px}
+.wd-dot{height:8px;width:8px;border-radius:50%;background:#cf8018}
+.wd-download{margin:12px 0 6px}
+.wd-install .wd-download select{width:auto;min-width:0;flex:1 1 155px;padding:6px 8px;border:1px solid #bdcef0;background:white;border-radius:7px;color:#243f60;font:inherit;height:36px}
+.wd-install .wd-download a{border-radius:7px;background:#2358cf;color:white;font-size:13px;font-weight:600;line-height:20px;padding:8px 14px;text-decoration:none;text-align:center}
+.wd-install .wd-download a:hover{background:#1748ae}
+.wd-install ol{margin:10px 0;padding-left:20px}
+.wd-install li{margin:4px 0}
+.wd-install li::marker{color:#2557bf;font-weight:600}
+.wd-install summary{cursor:pointer;color:#2356b9}
+.wd-install p.wd-resume{color:#254e97;background:#eef5ff;padding:2px 8px;border-radius:5px}

@@ -66,17 +66,21 @@ dirs=iter(['规则','设计'])
 def files(title):
     assert '会员卡相关' in title
     return [tmp/'单选甲.md',tmp/'单选乙.md']
-serve(Device(sys.argv[1],tmp/'index',picker=lambda _:tmp/next(dirs),file_picker=files))
+serve(Device(sys.argv[1],tmp/'index',picker=lambda _:tmp/next(dirs),file_picker=files),port=0)
 `,origin);
-    assert.match(ready,/127\.0\.0\.1:17863/);
+    const helper='http://'+ready.match(/127\.0\.0\.1:\d+/g).at(-1);
     browser=await launch(true);
     const context=await browser.newContext({viewport:{width:1420,height:960}});
+    await require('./workspace-bridge.cjs')(context,helper);
     page=await context.newPage();
+    let offline=true;
+    await page.route(helper+'/challenge',route=>offline?route.abort():route.continue());
+    await page.route('**/api/workspace-device/installers',route=>route.fulfill({json:['windows','mac-arm64','mac-intel']}));
     page.setDefaultTimeout(8000);
     page.on('pageerror',e=>errors.push(e.message));
     page.on('request',r=>{
       const u=new URL(r.url());
-      if(u.port==='17863'&&r.method()==='POST'){
+      if(u.origin===helper&&r.method()==='POST'){
         if(r.headers().authorization)errors.push('session token on helper');
         if(u.pathname==='/execute')actions.push(r.postDataJSON().action);
       }else if(u.origin===origin){
@@ -103,14 +107,30 @@ serve(Device(sys.argv[1],tmp/'index',picker=lambda _:tmp/next(dirs),file_picker=
     await dialog.getByLabel('项目名称').fill(project);
     assert.equal(await dialog.getByLabel('关联研发项目').inputValue(),'0');
     await click('创建并添加资料');
+    const setup=dialog.locator('.wd-install');
+    await setup.getByRole('link',{name:/下载本地助手/}).waitFor();
+    assert.doesNotMatch(await setup.innerText(),/python3|tkinter|pip install/i);
+    await setup.getByRole('combobox').selectOption('windows');
+    assert.match(await setup.getByRole('link').getAttribute('href'),/installers\/windows$/);
+    await click('添加文件夹');
+    await setup.getByText(/连接后将继续添加文件夹/).waitFor();
+    await click('取消继续');
+    assert.equal(await setup.getByText(/连接后将继续/).count(),0);
     await click('添加文件');
+    await setup.getByText(/连接后将继续添加文件/).waitFor();
+    await capture('install');
+    offline=false;
     await dialog.getByText('单选甲.md',{exact:true}).waitFor();
     await dialog.getByText('单选乙.md',{exact:true}).waitFor();
     await click('添加文件夹');
     await dialog.getByText('规则',{exact:true}).waitFor();
     await click('添加文件夹');
     await dialog.getByText('设计',{exact:true}).waitFor();
+    assert.equal(actions.filter(a=>a==='choose').length,2);
     await capture('personal-sources');
+    await dialog.getByText('安装与连接帮助',{exact:true}).click();
+    await setup.getByRole('link').waitFor();
+    await dialog.getByText('安装与连接帮助',{exact:true}).click();
     await click('保存项目');
     await side('新任务');
     const question='次卡转赠后还可以核销吗？';
@@ -209,6 +229,7 @@ serve(Device(sys.argv[1],tmp/'index',picker=lambda _:tmp/next(dirs),file_picker=
       data:{...credentials,display_name:'研发',role:'member',jobs:['DEV']}});
     assert.ok(added.ok());
     const guest=await browser.newPage();
+    await require('./workspace-bridge.cjs')(guest.context(),helper);
     guest.setDefaultTimeout(8000);
     const guestToken=(await (await guest.request.post(origin+'/api/auth/login',{data:credentials})).json()).token;
     await guest.addInitScript(t=>{localStorage.setItem('tc_token',t);localStorage.setItem('kasi.uiStyle','ai')},guestToken);
@@ -217,7 +238,7 @@ serve(Device(sys.argv[1],tmp/'index',picker=lambda _:tmp/next(dirs),file_picker=
     const guestDialog=guest.locator('.hcx-dialog:visible');
     await guestDialog.getByLabel('项目名称').fill(project);
     await click('创建并添加资料',guestDialog);
-    await click('检查连接',guestDialog);
+    // A fresh account connects automatically without inheriting the owner's data.
     await guestDialog.getByText('已连接',{exact:true}).waitFor();
     assert.equal(await guestDialog.locator('.hl-root').count(),0);
     await guest.close();

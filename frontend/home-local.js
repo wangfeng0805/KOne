@@ -82,10 +82,11 @@ window.HomeLocal = (() => {
   }
 
   const Editor={
+    components:{WorkspaceInstaller:window.WorkspaceInstaller,WorkspaceInstallHelp:window.WorkspaceInstallHelp},
     props:['id'],
     setup(p,{expose}){
       const local=inject('homeLocal');
-      const granting=ref(false);
+      const granting=ref(false),retry=ref(false),pending=ref('');
       expose({granting});
       const status=ref(null),busy=ref(false),error=ref(''),removing=ref('');
       let alive=true;
@@ -96,11 +97,13 @@ window.HomeLocal = (() => {
         if(busy.value||!current())return;
         busy.value=true;error.value='';removing.value='';
         granting.value=action!=='scan';
+        const choosing=action==='choose'||action==='choose_files';
+        if(choosing)pending.value='';
         try{
           let data;
-          if(action==='choose'||action==='choose_files'){
+          if(choosing){
             const {choice}=await request(action);
-            if(!choice)return;
+            if(!choice){if(!status.value)status.value=await request('scan');return;}
             data=await request('add',{choice});
           }else data=await request(action,root_id?{root_id}:{});
           if(!current())return;
@@ -108,9 +111,18 @@ window.HomeLocal = (() => {
           if(!data.roots.length)local.changed(id,null);
           else if(previous===null||action!=='scan')local.changed(id,previous===null||auto.value);
           status.value=data;
+          retry.value=false;
+          if(action==='scan'&&pending.value){
+            const next=pending.value;
+            pending.value='';
+            queueMicrotask(()=>run(next));
+          }
         }catch(e){
           if(!current())return;
-          if(e.offline||[401,403,404].includes(e.status))status.value=null;
+          retry.value=!!e.offline;
+          if(choosing&&e.beforeChoice)pending.value=action;
+          if(!retry.value)pending.value='';
+          if(e.offline||e.outdated||[401,403,404].includes(e.status))status.value=null;
           error.value=e.message;
         }finally{granting.value=false;busy.value=false}
       }
@@ -120,9 +132,9 @@ window.HomeLocal = (() => {
       }
       window.addEventListener('storage',storage);
       onBeforeUnmount(()=>{alive=false;window.removeEventListener('storage',storage)});
-      if(local.preference(id)!==null)run('scan');
-      return {status,busy,error,removing,run,auto,toggle:value=>local.changed(id,value),
-        command:'python3 kasi-workspace.pyz --origin '+location.origin,secure:window.isSecureContext};
+      if(window.isSecureContext)run('scan');
+      return {status,busy,error,removing,run,auto,retry,pending,toggle:value=>local.changed(id,value),
+        secure:window.isSecureContext};
     },
     template:`
       <section class="hl-editor" aria-label="本地资料" :aria-busy="busy">
@@ -142,17 +154,11 @@ window.HomeLocal = (() => {
           <span class="spacer"></span>
           <button type="button" v-if="status?.roots.length>1" :disabled="busy" @click="removing='all'">全部移除</button>
         </div>
-        <p role="alert" class="hl-error" v-if="error">{{error}}</p>
-        <p v-if="!secure" class="hl-error">请通过 HTTPS 或 localhost 打开工作台。</p>
-        <details v-else-if="!status" :open="!!error">
-          <summary>如何连接本地助手？</summary>
-          <a href="/api/workspace-device/kasi-workspace.pyz" download>下载本地助手</a>
-          <p>用 Python 3.10+ 和 tkinter 在下载目录运行下方命令，保持运行，点「检查连接」。升级时先按 Ctrl+C 停止旧版。</p>
-          <code>{{command}}</code>
-          <p>允许浏览器访问本机。解析 Word、Excel 和 PDF 需在同一环境安装组件。</p>
-          <code>python3 -m pip install python-docx openpyxl pypdf</code>
-        </details>
-        <p v-if="status?.skipped" class="hl-error">{{status.skipped}} 项未解析，请检查文件大小、格式和解析组件。</p>
+        <p role="alert" class="hl-error" v-if="error&&status">{{error}}</p>
+        <p v-if="!secure" class="hl-error">请向管理员获取工作台的 HTTPS 地址。仅本机调试可用 localhost。</p>
+        <workspace-installer v-else-if="!status&&(!busy||retry)" :busy="busy" :message="error"
+          :pending="pending" :retry="retry" @cancel="pending=''" @ready="run('scan')"/>
+        <p v-if="status?.skipped" class="hl-error">{{status.skipped}} 项未解析，请检查文件大小、权限和格式。</p>
         <div v-if="removing" class="hl-bar hl-confirm">
           <span>移除{{removing==='all'?'本项目全部来源':'「'+status.roots.find(r=>r.id===removing)?.name+'」'}}及本机索引？</span>
           <button type="button" @click="removing=''">返回</button>
@@ -166,6 +172,7 @@ window.HomeLocal = (() => {
             <button type="button" :disabled="busy" @click="removing=root.id">移除</button>
           </div>
         </div>
+        <workspace-install-help v-if="status" :busy="busy" @refresh="run('scan')"/>
         <details v-if="status">
           <summary>检索范围与隐私</summary>
           <p>每个项目可添加 32 个单独文件和 8 个文件夹，单个文件最多 8 MiB，索引前 12 万字符。支持文本、常见源码、DOCX、XLSX 和文字 PDF。跳过隐藏项、链接和部分敏感文件。</p>

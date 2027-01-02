@@ -8,7 +8,7 @@ const path = require('node:path')
 const {createInterface} = require('node:readline')
 const {chromium} = require('playwright')
 
-const helper = 'http://127.0.0.1:17863'
+let helper
 const product = '订单管理', moduleName = '门票退单管理'
 const storyTitle = '退款后退回优惠券', caseTitle = '优惠券退款回归用例'
 const button = (root,name) => root.getByRole('button',{name,exact:true})
@@ -74,9 +74,9 @@ folders = {'pm':iter(['产品资料','产品资料','产品补充']), 'dev':iter
 def pick(title):
     assert '订单管理' in title
     return tmp / next(folders[title.split()[1]])
-serve(Device(sys.argv[1], tmp/'index', picker=pick))
+serve(Device(sys.argv[1], tmp/'index', picker=pick),port=0)
 `,origin)
-    assert.match(started,/127\.0\.0\.1:17863/)
+    helper='http://'+started.match(/127\.0\.0\.1:\d+/g).at(-1)
     browser = await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE})
     const admin = await browser.newPage()
     async function api(url,data,token) {
@@ -105,6 +105,7 @@ serve(Device(sys.argv[1], tmp/'index', picker=pick))
       steps:[{step:'退款',expected:'退回优惠券'}]},token)
     for (const a of actors) {
       const page = a.page = await (await browser.newContext({viewport:{width:1440,height:960}})).newPage()
+      await require('./workspace-bridge.cjs')(page.context(),helper)
       page.setDefaultTimeout(10000)
       page.on('pageerror',e=>errors.push(a.username+' '+e.message))
       page.on('response',r=>{
@@ -185,7 +186,11 @@ serve(Device(sys.argv[1], tmp/'index', picker=pick))
         await typeLocalQuery(a,initialQuery)
         await page.locator('.hc-composer button[type=submit]').click()
         await dlg.getByText('选择产品',{exact:true}).waitFor()
-        await device(page,'scan',()=>button(dlg,product).click())
+        await page.route(helper+'/challenge',route=>route.fulfill({json:{pairing:true}}))
+        await button(dlg,product).click()
+        await dlg.getByText('请在助手中确认站点',{exact:true}).waitFor()
+        await device(page,'scan',()=>page.unroute(helper+'/challenge'))
+        await dlg.getByText('已连接',{exact:true}).waitFor()
         const retained=await device(page,'search',()=>button(dlg,'添加文件夹').click())
         assert.equal(retained.query,initialQuery)
         assert.equal(retained.results[0].path,a.doc)
