@@ -20,7 +20,12 @@ from nacl.signing import VerifyKey
 
 VERSION = "0.3.0"
 PUBLIC = bytes.fromhex("1b75488df854768f5dc51c46a9110706f41861288039946e94546272eb70a139")
-SYSTEMS = ("windows", "mac-arm64", "mac-intel")
+if __package__:
+    from .desktop_release import INSTALLERS
+else:
+    from desktop_release import INSTALLERS
+
+SYSTEMS = tuple(INSTALLERS)
 MAX_BYTES = 160 * 1024 * 1024
 PREFIX = ".kasi-update-"
 
@@ -215,8 +220,9 @@ class NoRedirect(HTTPRedirectHandler):
 class Updater:
     def __init__(self, origin, mode, notify):
         self.origin, self.mode, self.notify = origin, mode, notify
-        self.system = ("windows" if sys.platform == "win32" else
-                       "mac-arm64" if platform.machine() == "arm64" else "mac-intel")
+        if sys.platform == "darwin" and platform.machine() != "arm64":
+            raise ValueError("Mac 仅支持 Apple M 系列芯片")
+        self.system = "mac-arm64" if sys.platform == "darwin" else "windows"
         self.lock = threading.Lock()
         self.active = 0
         self.available = None

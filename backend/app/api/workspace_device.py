@@ -1,4 +1,5 @@
 """Short-lived product and personal project capabilities. The helper never receives a login token or browser cookie."""
+from functools import lru_cache
 import hashlib
 import hmac
 import io
@@ -12,6 +13,8 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from runner import workspace_update as up
+from runner.desktop_release import INSTALLERS
 from ..config import BACKEND_DIR, settings
 from ..db import get_db
 from ..models import User
@@ -140,13 +143,6 @@ def bundle():
 
 
 # Published out of band by the release operator. Never serve user-provided paths.
-INSTALLERS = {
-    "windows": "KasiOne-Setup.exe",
-    "mac-arm64": "KasiOne-AppleSilicon.dmg",
-    "mac-intel": "KasiOne-Intel.dmg",
-}
-
-
 def _installer(platform):
     from pathlib import Path
     if platform in INSTALLERS:
@@ -170,3 +166,31 @@ def download_installer(platform: str):
         raise HTTPException(404, "该系统的安装包暂未发布，请联系管理员")
     return FileResponse(path, filename=path.name, media_type="application/octet-stream",
                         headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
+
+
+@lru_cache(maxsize=12)
+def _digest(path, inode, changed, size):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(262144), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+@router.get("/updates/{platform}")
+def desktop_release(platform: str):
+    package = _installer(platform)
+    if package:
+        manifest = package.with_name(platform + ".json")
+        try:
+            if not manifest.is_symlink() and manifest.is_file():
+                with manifest.open("rb") as stream:
+                    raw = stream.read(4097)
+                entry = up.verify(raw, platform, "0.0.0")
+                st = package.stat()
+                if (entry and st.st_size == entry["size"]
+                        and entry["sha256"] == _digest(package, st.st_ino, st.st_ctime_ns, st.st_size)):
+                    return Response(raw, media_type="application/json", headers={"Cache-Control": "no-store"})
+        except (OSError, ValueError):
+            pass
+    raise HTTPException(404, "尚无可验证的更新包")
