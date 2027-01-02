@@ -1,5 +1,5 @@
 .desk-start,.desk-links,.desk-home-focus,.desk-panel header,.desk-panel footer>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.desk-start,.desk-home-focus{max-width:926px;justify-content:center;margin:0 auto 14px}
+.desk-start,.desk-home-focus{max-width:var(--home-width);justify-content:center;margin:0 auto 14px}
 .desk-start button,.desk-links button,.desk-reopen,.desk-primary{font:inherit;font-size:13px;line-height:1.5;background:white;color:#2456a7;padding:6px 12px;border:1px solid #ceddf5;border-radius:8px;cursor:pointer}
 .desk-links{margin-top:10px}
 .desk-links button{background:#f6f9ff}

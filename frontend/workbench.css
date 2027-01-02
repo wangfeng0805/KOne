@@ -424,7 +424,13 @@
 .global-ai-entry:focus-visible{outline:3px solid #74cbdc;outline-offset:3px}
 @media(max-width:1000px){.global-ai-entry{margin-right:8px;padding:5px 8px;gap:6px}.global-ai-entry small,.global-ai-arrow{display:none}.global-ai-entry img{width:28px;height:28px}}
 
-.ai-native-home{--home-gap:18px;flex:1;overflow:auto;padding:clamp(24px,4vh,56px) 24px;max-width:100%;background:radial-gradient(ellipse at 50% 0,#e6efff,transparent 65%),#f7f9fd}
+.ai-native-home{
+  /* Use the space left by the side panes. On wide screens each 64px gutter plus
+     24px padding clears the default floating assistant without narrowing small layouts. */
+  --home-width:clamp(min(100%,926px),100% - 128px,1760px);
+  --home-gap:18px;flex:1;overflow:auto;padding:clamp(24px,4vh,56px) 24px;max-width:100%;
+  background:radial-gradient(ellipse at 50% 0,#e6efff,transparent 65%),#f7f9fd
+}
 .ai-native-home>p,.ai-native-identity,.ai-native-shortcuts{text-align:center}
 .ai-native-identity{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px 12px}
 .ai-native-wordmark{flex-basis:100%;font-size:11px;line-height:14px;font-weight:600;letter-spacing:3px;color:#46669b}
@@ -432,7 +438,7 @@
 .ai-native-identity img{width:44px;height:44px}
 .ai-native-identity h1{margin:0;font-size:28px;line-height:1.3;color:#173259}
 .ai-native-identity p{margin:0;font-size:14px}
-.ai-native-composer,.ai-native-conversation{max-width:880px;margin:var(--home-gap) auto}
+.ai-native-composer,.ai-native-conversation{box-sizing:border-box;max-width:var(--home-width);margin:var(--home-gap) auto}
 .ai-native-composer{padding:18px 22px;background:white;border:1px solid #b6cdef;border-radius:18px;box-shadow:0 12px 45px #244c8612}
 .ai-native-shortcuts{margin:var(--home-gap) 0}
 .ai-native-conversation article{padding:18px;background:white;border:1px solid #e1e8f2;border-radius:12px;margin:12px 0}.ai-native-conversation article.user{background:#eaf1ff}
@@ -494,7 +500,7 @@
 
 /* Daily report shared by both workspace layouts */
 .work-report{box-sizing:border-box;margin:24px auto;padding:18px 22px;background:white;border:1px solid #dce5f3;border-radius:16px;color:#1d365a;line-height:1.5}
-.ai-native-home>.wr-patrol,.ai-native-home .work-report{max-width:926px;margin:var(--home-gap) auto 0}
+.ai-native-home>.wr-patrol,.ai-native-home .work-report{max-width:var(--home-width);margin:var(--home-gap) auto 0}
 .work-report .wr-heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:17px}
 .work-report .wr-heading span,.work-report .wr-note,.work-report dt,.work-report dd small{font-size:12px;color:#627695;font-weight:400}
 .work-report .wr-heading .el-button{margin-left:auto}

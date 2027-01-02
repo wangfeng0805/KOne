@@ -1,6 +1,6 @@
 .hcs-panel{
   --hcs-blue:#1e55c6;--hcs-ink:#1b3357;--hcs-line:#dae5f5;--hcs-quiet:#526986;
-  box-sizing:border-box;max-width:926px;min-width:0;margin:10px auto;padding:10px 16px;
+  box-sizing:border-box;max-width:var(--home-width);min-width:0;margin:10px auto;padding:10px 16px;
   background:#f7faff;border:1px solid var(--hcs-line);border-radius:12px;color:var(--hcs-ink);
   font-size:14px;line-height:1.55;text-align:left;overflow-wrap:anywhere
 }

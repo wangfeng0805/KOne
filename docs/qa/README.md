@@ -127,7 +127,7 @@ node backend/tests/operation-guide.cjs
 (
   set -e
   (cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_home_context.py tests/test_context_policy.py tests/test_context_suggestions.py tests/test_operation_guide.py)
-  for scenario in home-context home-recent context-policy context-suggestions operation-guide
+  for scenario in home-context home-recent home-width context-policy context-suggestions operation-guide
   do
     env -u DATABASE_URL KASIQA_TEST_MODE=1 KASI_PYTHON="$PWD/.venv/bin/python" node "backend/tests/$scenario.cjs"
   done

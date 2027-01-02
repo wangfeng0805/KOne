@@ -1,4 +1,3 @@
-.ai-native-home .hc-composer,.ai-native-home .ai-native-conversation{box-sizing:border-box;max-width:926px}
 .hc-composer{transition:border-color .16s,box-shadow .16s}
 .hc-composer:focus-within,.hc-composer.dragging{border-color:#306cf5;box-shadow:0 0 0 3px #225deb12,0 10px 30px #1943a90c}
 .hc-composer.dragging{outline:2px dashed #306cf5;outline-offset:3px}
@@ -109,7 +108,7 @@
 @media(max-width:400px){.hc-tools button:not(:first-child) svg{display:none}}
 
 /* 常用工作紧贴输入框。只显示有权限的操作，窄屏按两列换行。 */
-.home-actions{display:flex;max-width:926px;margin:0 auto var(--home-gap);gap:10px;flex-wrap:wrap}
+.home-actions{display:flex;max-width:var(--home-width);margin:0 auto var(--home-gap);gap:10px;flex-wrap:wrap}
 .home-actions button{flex:1 1 180px;display:flex;align-items:center;gap:12px;text-align:left;
   min-width:0;cursor:pointer;color:#183963;border:1px solid #d5e1f3;background:#ffffffd9;
   border-radius:12px;padding:12px 16px;font:inherit;transition:background .14s,border-color .14s}
@@ -159,7 +158,7 @@
   .home-picker.el-dialog{padding:16px}
 }
 
-.ai-native-home .hc-current{box-sizing:border-box;width:min(100%,925px);margin:0 auto 12px;padding:11px 16px;border:1px solid #d5e3fa;border-radius:12px;background:#f8fbff;color:#34527a;font-size:14px;overflow-wrap:anywhere}
+.ai-native-home .hc-current{box-sizing:border-box;max-width:var(--home-width);margin:var(--home-gap) auto;padding:11px 16px;border:1px solid #d5e3fa;border-radius:12px;background:#f8fbff;color:#34527a;font-size:14px;overflow-wrap:anywhere}
 .hc-current>div{display:flex;align-items:center;gap:12px;justify-content:space-between}
 .hc-current button{flex:none;border:0;background:none;cursor:pointer;color:#2456b8}
 .hc-current p,.hc-current details{margin:6px 0 0;white-space:pre-wrap;max-height:9em;overflow:auto}
