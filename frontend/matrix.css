@@ -251,7 +251,8 @@
 .cr-rich { white-space:normal; line-height:1.65; }
 .cr-rich h1,.cr-rich h2,.cr-rich h3,.cr-rich h4,.cr-rich h5,.cr-rich h6 { margin:6px 0 4px; font-size:13px; font-weight:650; color:#1d3557; }
 .cr-rich p { margin:4px 0; }
-.cr-rich table { width:100%; border-collapse:collapse; margin:6px 0; font-size:12px; background:white; }
+.cr-rich .pq-table-wrap { overflow-x:auto; max-width:100%; margin:6px 0; }
+.cr-rich table { width:auto; min-width:100%; border-collapse:collapse; margin:0; font-size:12px; background:white; }
 .cr-rich th,.cr-rich td { border:1px solid #d8e2f0; padding:5px 8px; text-align:left; vertical-align:top; }
 .cr-rich th { background:#f3f7fd; font-weight:600; color:#2b4568; }
 .cr-rich figure { margin:6px 0; }

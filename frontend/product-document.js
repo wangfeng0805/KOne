@@ -75,6 +75,15 @@
       }
       const table=tableAt(lines,i,location)
       if(table){blocks.push(table);i=table.end;continue}
+      if(pipes(line)>=2){
+        const start=i, rows=[]
+        while(i<lines.length && pipes(lines[i])>=2 && !/^\s*(?:#{1,6}\s|~~~|```)/.test(lines[i])){
+          rows.push({start:i+1,end:i+1,cells:cells(lines[i])})
+          i++
+        }
+        blocks.push({type:'table',start:start+1,end:i,header:null,sheet:false,rows})
+        continue
+      }
       const h=line.match(/^(#{1,6})\s+(.+)/)
       const bullet=line.match(/^\s*[-*•]\s+(.+)/)
       const type=h?'h'+h[1].length:bullet?'bullet':line.trim()?'p':'space'
@@ -121,9 +130,18 @@
   }
 
   function grid(t,line,media){
+    // 裁剪工作表和无表头片段末尾全空列，避免 26 列空表格撑破卡片。
+    let maxCol=0
+    for(const r of t.rows){
+      for(let j=r.cells.length-1;j>=0;j--){
+        if(r.cells[j]){ if(j+1>maxCol) maxCol=j+1; break }
+      }
+    }
+    const trimCount=t.sheet && maxCol>0 ? Math.max(maxCol,2) : (!t.header && maxCol>0 ? maxCol : 0)
+    const slice=arr=>trimCount && arr.length>trimCount ? arr.slice(0,trimCount) : arr
     function row(r,heading){
       const hit=line>=r.start && line<=r.end
-      const children=r.cells.map((value,j)=>{
+      const children=slice(r.cells).map((value,j)=>{
         const label=heading || (t.sheet && j===0)
         const size=value.length>90?'pq-long':value.length>12?'pq-medium':value.length>3?'pq-short':value?'pq-tiny':''
         return h(label?'th':'td',{scope:label?(heading?'col':'row'):undefined,class:{'pq-cell-hit':j===r.column}},
@@ -134,9 +152,11 @@
     // 列名只有 A、B、C 的工作表，滚动时一并保留较短的首行，便于核对列的含义。
     const first=t.rows[0]
     const pin=t.sheet && first?.cells[0]==='1' && first.cells.every(v=>v.length<=12 && !v.includes('\n'))
-    return h('table',{class:['pq-grid',{'pq-sheet':t.sheet,'pq-pin':pin}]},[
-      h('thead',row({cells:t.header,start:t.start,end:first?first.start-1:t.end},true)),
-      h('tbody',t.rows.map(r=>row(r,false)))
+    const parts=[]
+    if(t.header)parts.push(h('thead',row({cells:t.header,start:t.start,end:first?first.start-1:t.end},true)))
+    parts.push(h('tbody',t.rows.map(r=>row(r,false))))
+    return h('div',{class:'pq-table-wrap'},[
+      h('table',{class:['pq-grid',{'pq-sheet':t.sheet,'pq-pin':pin}]},parts)
     ])
   }
 

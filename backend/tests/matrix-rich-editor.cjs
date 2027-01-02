@@ -58,6 +58,11 @@ const pngBytes = Buffer.from(
                 '| 字段名称 | 字段类型 | 说明 |',
                 '| --- | --- | --- |',
                 '| <font style="color:#101010;">供应商的停车场编号</font> | 文本 | 必填 |',
+                '',
+                '| | A | B | C | D | E |',
+                '| 12 | 停车场管理 | 位置调换 | | | |',
+                '',
+                'klsm@2024 | 刘彬 | 待修改 | 接口需要配置权限',
               ].join('\n'),
             },
           ],
@@ -150,7 +155,9 @@ const pngBytes = Buffer.from(
     const rich = row1.locator('.cr-rich')
     await rich.locator('h2').getByText('停车系统', { exact: true }).waitFor()
     await rich.locator('table td').getByText('供应商的停车场编号', { exact: true }).waitFor()
-    assert.doesNotMatch(await rich.innerText(), /##|<font|\|\s*---/)
+    await rich.locator('table td').getByText('接口需要配置权限', { exact: true }).waitFor()
+    assert.equal(await rich.locator('table.pq-sheet thead th').count(), 3)
+    assert.doesNotMatch(await rich.innerText(), /##|<font|\|\s*---|klsm@2024\s*\|/)
     await rich.locator('img').waitFor()
 
     // 2. Saved manual point T02 has a direct Delete button and removes the row.

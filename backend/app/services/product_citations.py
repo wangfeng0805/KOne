@@ -156,7 +156,10 @@ def excerpt_media(db, pid, text):
     if not source or source.revision != int(parts[2]):
         return None
     doc, _ = _archive(db, source)
-    body, pictures = citation_media.collect(db, source, pid, False, doc, text)
+    if not doc:
+        return None
+    scope = (pid, False, source.lock_version)
+    body, pictures = citation_media._archive_images(doc, "", scope, None, excerpt=text)
     if not pictures:
         return None
     return dict(

@@ -53,7 +53,7 @@ def _markup(body, render):
     return "".join(lines)
 
 
-def _archive_images(doc, approved, scope, target):
+def _archive_images(doc, approved, scope, target, *, excerpt=None):
     pictures, seen = {}, {}
 
     def collect(match):
@@ -87,6 +87,8 @@ def _archive_images(doc, approved, scope, target):
         text = archive._MD_IMG_REF_RE.sub(collect, text)
         return re.sub(r"""(?<!\\)<img\b[^>\n]*?\ssrc\s*=\s*["']([^"']+)["']""", collect, text, flags=re.I)
 
+    if excerpt is not None:
+        return _markup(excerpt, render), pictures
     body = _markup(doc.body_text.strip(), render)
     return approved.replace(doc.body_text.strip(), body, 1), pictures
 
