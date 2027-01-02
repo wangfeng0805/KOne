@@ -34,6 +34,13 @@ def activity_sources(run_id: str, response: Response, user: User = Depends(curre
     return activity.sources(db, user.username, run_id)
 
 
+@router.get("/my-activity/{run_id}/sources/{index}")
+def read_activity_source(run_id: str, index: int, response: Response, user: User = Depends(current_user),
+                         db: Session = Depends(get_db)) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    return activity.sources(db, user.username, run_id, index=index)
+
+
 @router.get("/model-modes")
 def model_modes(user: User = Depends(require_admin)):
     from ..ai_platform.model_mode import current_mode

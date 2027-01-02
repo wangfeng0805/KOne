@@ -71,7 +71,8 @@ def test_failed_stage_preserves_safe_history_and_retry(client, monkeypatch):
         patch.setattr(jobs,'build_coverage',fail)
         failed = timeline(events(client,job_id=jid,card_action={'type':'confirm_generation'}))
     assert failed[-1]['status']=='error'
-    assert failed==detail(client,jid)['messages'][-1]['process']
+    failure = detail(client,jid)['messages'][-1]
+    assert failure['process'] == failed and failure['case_step'] == 4
     success = timeline(events(client,job_id=jid,card_action={'type':'retry'}))
     assert success[-1]['status']=='ok'
     assert detail(client,jid)['messages'][-1]['process']==success

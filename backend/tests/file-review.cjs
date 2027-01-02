@@ -53,7 +53,7 @@ const ui = path.resolve(__dirname,'../../frontend');
         return route.fulfill({json:card});
       }
       const responses={'/api/auth/me':{username:'test'},'/api/libraries':[{id:1}],'/api/meta':{},
-        '/api/libraries/1/modules':[],'/api/jobs':[job],'/api/jobs/one':job,
+        '/api/libraries/1/modules':[],'/api/enterprise/features/tree':{products:[]},'/api/jobs':[job],'/api/jobs/one':job,
         '/api/integrations/status':{zentao:true},'/api/cases':{items:[],total:0}};
       return route.fulfill({json:responses[pathname]||{}});
     });
@@ -122,9 +122,9 @@ const ui = path.resolve(__dirname,'../../frontend');
     assert.ok(await analyze.isEnabled());
     if(process.env.KASI_SHOTS) {
       await page.setViewportSize({width:1500,height:1150});
-      await page.locator('.conversation-view-actions button').click();
+      await btn(/全域对话/).click();
       await materials.screenshot({path:path.join(process.env.KASI_SHOTS,'materials.png'),animations:'disabled'});
-      await page.locator('.conversation-view-actions button').click();
+      await btn(/退出全域/).click();
     }
     rejectSkip=true;
     await analyze.click();

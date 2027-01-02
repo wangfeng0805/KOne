@@ -78,6 +78,10 @@ def test_delegate_once_to_matrix(handoff, materials):
     assert any(s['kind'] == 'story' and s['usage'] == 'cite' for s in sources)
     assert not any(s['kind'] in ('case', 'knowledge', 'rule') for s in sources)
     assert '旧版规则1' not in str(process) and '_pins' not in str(process)
+    link = next(s['reader'] for s in sources if s['kind'] == 'prd' and s['usage'] == 'read')
+    result = client.get(link, headers=qa)
+    assert '旧版规则1' in result.json()['body_text'] and '更新后规则' not in result.text
+    assert client.get(link, headers=auth['qa2']).status_code == 404
     card, = [c for m in detail['messages'] for c in m['cards'] if c['type'] == 'coverage']
     assert card['cursor'] == card['total_parts'] and card['cursor'] >= 4
     for phrase in ('旧版规则1', '订单确认按钮', '相同订单号', '技术设计', 'Figma', '研发需求'):

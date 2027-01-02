@@ -148,6 +148,16 @@ def append(job, text, cards=(), role="bot", *, process=None):
     message = {"role": role, "text": text, "cards": list(cards), "files": [], "steps": []}
     if process:
         message["process"] = process_sources.store(job, process)
+        # A stopped attempt or a reuse-only outcome may have no card. Preserve
+        # its stage when a later retry moves the job to another step.
+        if not cards:
+            stage = job.state.get("stage")
+            if job.status == "coverage":
+                message["case_step"] = 5  # Recheck references before generating again.
+            elif stage in ("analyze", "confirm_generation", "confirm_coverage"):
+                message["case_step"] = {"analyze": 3, "confirm_generation": 4, "confirm_coverage": 6}[stage]
+            elif job.state.get("personal_story") or job.state.get("delegation"):
+                message["case_step"] = 1
     job.state.setdefault("messages", []).append(message)
     save(job)
 

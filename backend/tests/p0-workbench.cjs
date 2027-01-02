@@ -507,7 +507,7 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[sock])
       await button('资料准备完成，分析测试范围').click();
       const refs=page.locator('.decision-card .design-references').filter({has:page.locator('summary',{hasText:'辅助设计'})});
       await refs.waitFor();
-      const timeline=page.locator('.ai-msgs .jp-timeline').filter({hasText:'分析需求与确认归属'}).last();
+      const timeline=page.locator('.ai-msgs [data-case-step="3"] .jp-timeline').last();
       if(await timeline.locator('.jp-toggle[aria-expanded=false]').count())await timeline.locator('.jp-toggle').click();
       await timeline.getByRole('button',{name:'只看来源'}).click();
       await timeline.locator('.aia-chip').filter({hasText:'会员权益规则'}).first().waitFor();

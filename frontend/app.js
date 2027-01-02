@@ -176,6 +176,7 @@ const workbenchApp = createApp({
     StoryDeskCenter: window.StoryDesk.Center,
     JobProcess: window.JobProcess.Timeline,
     CaseProgress: window.CaseProgress,
+    CaseStep: window.JobProcess.Step,
     TaskUsage: window.TaskUsage, MaterialList: window.MaterialList,
     DeskPanel: window.WorkspaceAssistant.DeskPanel,
     CollaborationCenter: window.WorkspaceCollaboration.Center,
@@ -1686,6 +1687,10 @@ const workbenchApp = createApp({
         if(matrixMode.value){ matrixFilter.value='全部'; matrixSearch.value=''; }
         else if (job.status==='coverage' && latestCoverage.value?.refinement && !latestCoverage.value._submitted) {
           nextTick(()=>Array.from(msgBox.value?.querySelectorAll('.cr-refine')||[]).at(-1)?.scrollIntoView({block:'start'}));
+        } else if (!job.retryable && !messages.value.at(-1)?.followUpFor) {
+          nextTick(()=>{
+            if (job.id===jobId.value && !window.JobProcess.locate(msgBox.value,caseFlow.value?.current)) scrollDown();
+          });
         } else scrollDown();
         if (job.retryable) showRecovery();
         if (job.status === 'tasks') {
@@ -2891,6 +2896,7 @@ const workbenchApp = createApp({
     const busy = computed(() => uploadingChat.value || ztLoading.value || chatting.value || taskBusy.value || processingFiles.value || accepting.value);
     const allCards = computed(() => messages.value.flatMap(m => m.cards || []));
     const allDrafts = computed(() => allCards.value.filter(c => c.type === 'case_drafts').flatMap(c => c.items));
+    const caseFlow = computed(() => window.JobProcess.plan(activeJob.value?.status, messages.value));
     const latestCoverage = computed(() => allCards.value.filter(c => c.type === 'coverage').at(-1));
     function linkedDrafts(point) {
       return allDrafts.value.filter(d => !d.case_deleted && !d.discarded && (d.point_ids || []).includes(point.id));
@@ -3368,7 +3374,7 @@ const workbenchApp = createApp({
       ztLoading.value = true;
       const request = {role:'user', text:note || '🔗 禅道需求：' + url, files:[], cards:[]};
       messages.value.push(request);
-      const bot = reactive({ role: 'bot', text: '', cards: [], steps: ['正在读取禅道需求及需求中的语雀 / 飞书 / Figma 文档'], loading: true });
+      const bot = reactive({ role: 'bot', case_step:jobId.value?0:1, text: '', cards: [], steps: ['正在读取禅道需求及需求中的语雀 / 飞书 / Figma 文档'], loading: true });
       messages.value.push(bot); scrollDown();
       try {
         const r = await api('/api/zentao/story', { method: 'POST', json: { url, design_sources: design } });
@@ -3543,6 +3549,8 @@ const workbenchApp = createApp({
           d._state = d.accepted_case_id ? 'accepted' : (d.discarded ? 'discarded' : '');
         });
       } else if (c.type === 'zentao_story') {
+        c.tasks ??= [];
+        c.sources ??= [];
         c.taskSources ??= [];
         c._taskChecked ??= (c.tasks || []).map(t => t.id);
         c._phase ??= 'confirm';
@@ -3566,7 +3574,10 @@ const workbenchApp = createApp({
       let queued = false;
       owner.state.messages ??= [];
       const history = owner.state.messages;
-      const bot = reactive({ role: 'bot', text: '', cards: [], steps: [], process: [], loading: true, startedAt:Date.now() });
+      const action=payload.card_action?.type;
+      const caseStep=action==='retry' ? caseFlow.value?.current : action==='confirm_generation' ? 4 :
+        action==='confirm_coverage' ? 6 : action==='question' ? 0 : 3;
+      const bot = reactive({ role: 'bot', case_step:caseStep, text: '', cards: [], steps: [], process: [], loading: true, startedAt:Date.now() });
       if (owner.state.awaitingResult && payload.job_id && payload.card_action?.type === 'question') {
         userBubble.followUpFor = bot.followUpFor = payload.job_id;
       }
@@ -3610,11 +3621,11 @@ const workbenchApp = createApp({
             } else if (ev.type === 'done') succeeded = true;
             else if (ev.type === 'process') {
               window.JobProcess.update(bot,ev.event);
-              if(ev.event?.label)owner.progress = ev.event.label;
+              if(ev.event?.label)owner.progress = window.JobProcess.plainLabel(ev.event.label);
             }
             else if (ev.type === 'step') {
-              bot.steps.push(ev.label);
-              owner.progress = ev.label;
+              owner.progress = window.JobProcess.plainLabel(ev.label);
+              bot.steps.push(owner.progress);
               if (typeof ev.waiting==='boolean' && ev.waiting!==owner.state.waiting) {
                 owner.state.waiting=ev.waiting;
                 owner.state.phaseStarted=Date.now();
@@ -3627,6 +3638,7 @@ const workbenchApp = createApp({
             else if (ev.type === 'token') bot.text += ev.text;
             else if (ev.type === 'card') bot.cards.push(hydrateCard(ev.card));
             else if (ev.type === 'matrix_reopened') {
+              bot.case_step = 5;
               const target = owner.state.messages.flatMap(m=>m.cards || []).reverse()
                 .find(c=>c.type==='coverage' && c.job_id===ev.card.job_id);
               if (target) Object.assign(target,hydrateCard(ev.card));
@@ -3661,7 +3673,7 @@ const workbenchApp = createApp({
         }
         if (bot.cards.some(c=>c.type==='coverage' && !c._submitted)) {
           await nextTick();
-          msgBox.value?.querySelector('.cr-review')?.scrollIntoView({block:'start'});
+          window.JobProcess.locate(msgBox.value,caseFlow.value?.current);
         } else if (following()) scrollDown();
       }
       return (succeeded && !failed) || canRetry.value;
@@ -4146,7 +4158,7 @@ const workbenchApp = createApp({
       mainNav,canPool,clientExcel,personalItems,platformTab,rolePage,activityRef,templatesRef,homeActionsRef,enterpriseRef,prdListRef,
       matrixLoading,exampleOpen,matrixExample:window.matrixExample,matrixMode,goHome,goJob,chooseKind,area, navigate, hub, control, inHub, enterQA, canQA, workspace, switchWorkspace, currentStory, canSupplement, showFilters, treeOpen, jobs, jobId, loadJobs, resumeJob, statusLabels, activeJob, rateJob, ratingPending, ratingComment, commentChanged, saveComment,
       ratingPhotos, ratingPicker, addPhotos, removePhoto, pastePhoto, hasReview,
-      latestCoverage, allDrafts, matrixRows, matrixStats, visibleMatrix, matrixFilter, matrixSearch, showMatrix, reviewPoints, coverageLabel, selectedCount, confirmCoverage,
+      caseFlow, latestCoverage, allDrafts, matrixRows, matrixStats, visibleMatrix, matrixFilter, matrixSearch, showMatrix, reviewPoints, coverageLabel, selectedCount, confirmCoverage,
       insightTab, openInsightTeam, decideTogether, refreshMatrix, recoverMatrix, refineMatrix, pauseMatrix, api, editorRules, taskProject, referenceCases, designSources, designLocked, bugIntake, startBug, quality, trace, citations,
       busy, interruptTurn, interruptPending, interruptJob, canRetry, retryJob, skipMissing, accepting, invertDrafts, discardDraft, pendingDraft, assertionReview,
       knowledge, knowledgeInput, filePicker, pickKnowledge, searchKnowledge, clearKnowledge, searchKinds,
@@ -4213,6 +4225,7 @@ workbenchApp.component('visual-reading',window.VisualReview);
 workbenchApp.component('ai-activity',window.AiActivity.Drawer);
 workbenchApp.component('ai-related',window.AiActivity.Related);
 workbenchApp.component('ai-sources',window.AiActivity.Sources);
+workbenchApp.component('card-source',window.AiActivity.CardSource);
 workbenchApp.component('ai-receipt',window.AiActivity.Receipt);
 workbenchApp.component('product-answer',window.ProductAnswer.View);
 workbenchApp.component('skill-receipt',window.WorkspaceAssistant.SkillReceipt);

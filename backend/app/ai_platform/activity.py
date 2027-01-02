@@ -184,7 +184,7 @@ def personal(db, actor, before='', failed=False):
                 items=saved, next=rows[_PAGE-1].id if len(rows)>_PAGE else None)
 
 
-def sources(db: Session, actor: str, run_id: str) -> dict:
+def sources(db: Session, actor: str, run_id: str, *, index: int | None = None) -> dict:
     """Follow a single attempt from in-flight to flushed without trusting any client source ID."""
     from . import activity_sources
 
@@ -197,4 +197,4 @@ def sources(db: Session, actor: str, run_id: str) -> dict:
         if not row:
             raise HTTPException(404, "调用记录不可用，请刷新后重试。")
         live = (f"{row.agent}.{row.task}", row.citations or [])
-    return activity_sources.details(db, actor, *live)
+    return activity_sources.details(db, actor, *live, run_id=run_id, index=index)

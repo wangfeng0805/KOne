@@ -50,7 +50,7 @@ def initialize(job, review, *, automatic=False):
             "仅使用本轮评审资料，依据明确时自动生成草稿并自检。疑点请在待办核对，用例须人工采纳才入库。")
 
 
-def sources(db, job):
+def sources(db, job, *, allow_ocr=True):
     """Resolve immutable revisions once per worker turn, retaining only OCR with the job."""
     if hasattr(job, '_review_sources'):
         return job._review_sources
@@ -68,7 +68,7 @@ def sources(db, job):
             items.append((_label(doc) + ' · 提交时已核对配图', doc["visual_evidence"]))
         for design in doc['designs']:
             key = design['image_id']
-            if key not in words:
+            if key not in words and allow_ocr:
                 image = db.query(FeaturePrdImage).options(undefer(FeaturePrdImage.data)).filter_by(
                     id=key, feature_id=doc['feature_id'], attached=True).first()
                 data = object_storage.read(image) if image else None
@@ -78,15 +78,17 @@ def sources(db, job):
             title = (f"Figma《{design['title']}》节点 {design['node_id']} 版本 {design['version']}"
                      f" · {_label(doc)}")
             # Empty text yields an explicit pending item in build_coverage. Never fetch the live file.
-            items.append((title, words[key]))
+            items.append((title, words.get(key, '')))
     design_text = review['design']
     if re.fullmatch(r'https?://\S+', design_text, re.I):
         # A link is only a pointer, never treat it as a technical requirement.
         items.append((f'技术设计 · {label}（仅提供链接，需人工核对）', ''))
     else:
         items.append((f'技术设计 · {label}', design_text))
-    job._review_sources = dict(enumerate(items, start=1))
-    return job._review_sources
+    result = dict(enumerate(items, start=1))
+    if allow_ocr:
+        job._review_sources = result
+    return result
 
 
 def review_visuals(rows, parts):

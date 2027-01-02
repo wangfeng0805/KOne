@@ -114,8 +114,8 @@ uvicorn.Server(uvicorn.Config(app,log_level="warning")).run(sockets=[sock])
     await shot('completed');
     const text=await panel.innerText();
     assert.match(text,/100%/);
-    assert.match(text,/模型调用\s*4\s*次/);
-    assert.match(text,/Token\s*1,240/);
+    assert.match(text,/已完成\s*\d+\s*批/);
+    assert.doesNotMatch(text,/模型调用|Token|向量/);
     assert.equal(await page.locator('.cr-row:visible').count(),4);
     assert.equal(starts.length,2);
     assert.deepEqual(errors,[]);

@@ -246,8 +246,8 @@ const RegressionSuggestions = {
 
 // A row stays local until its server-owned sources and candidates have been rechecked.
 window.CoverageReview = {
-  components:{ScenarioReview,RegressionSuggestions,JobProcess:window.JobProcess?.Timeline,SharedDecisions:window.SharedDecisions},
-  props: ['card', 'busy', 'label', 'historical', 'delegated', 'openDeferred', 'reviewMatrix','api'],
+  components:{ScenarioReview,RegressionSuggestions,CaseStep:window.JobProcess?.Step||{template:'<slot/>'},JobProcess:window.JobProcess?.Timeline,SharedDecisions:window.SharedDecisions},
+  props: ['card', 'busy', 'label', 'historical', 'delegated', 'openDeferred', 'reviewMatrix','api','flow'],
   emits: ['decide', 'refresh', 'recover', 'refine', 'scenarios', 'flows', 'risk', 'impact', 'pause', 'submit', 'open'],
   setup(props, {emit}) {
     const {computed, ref, watch, nextTick} = Vue;
@@ -496,9 +496,6 @@ window.CoverageReview = {
     });
     const startLabel = computed(() => ({paused:'继续分析',failed:'重试分析'})[status.value] || '自动分批分析');
     const number = n => Number.isFinite(n) ? n.toLocaleString('zh-CN') : '—';
-    const hasUsage = computed(() => analysis.value && (!analysis.value.partial_history || analysis.value.calls>0));
-    const hasTokens = computed(() => hasUsage.value && (!analysis.value.unknown_usage ||
-      analysis.value.unknown_usage<analysis.value.calls || analysis.value.input_tokens>0 || analysis.value.output_tokens>0));
     const markedIds = computed(()=>new Set(marked.value));
     const targets = computed(()=>visible.value.filter(r=>markedIds.value.has(r.id)));
     const allMarked = computed(()=>visible.value.length>0 && targets.value.length===visible.value.length);
@@ -547,6 +544,8 @@ window.CoverageReview = {
         : issue.required ? root.value?.querySelector('.cr-required')
         : issue.pending ? root.value?.querySelector(props.delegated ? '.cr-analysis-head button' : '.cr-pending input')
         : Array.from(root.value?.querySelectorAll('.cr-row')||[]).find(el=>el.dataset.point===issue.row.id);
+      const stage=el?.closest('details.case-step');
+      if(stage)stage.open=true;
       el?.focus({preventScroll:true});
       el?.scrollIntoView({block:'center'});
     }
@@ -655,26 +654,13 @@ window.CoverageReview = {
       recovery,attention,outcomeLabel,ackOpen,basis,dirty,checked,cancelAck,recover,canPreview,
       assessment,canRefine,retained,stale,unsaved,markChanged,filters,options,systems,system,filterBy,resetFilters,editingExclusion,
       pageSize,page,pageCount,pageRows,turnPage,expanded,toggleDetail,mergeOptions,markedIds,
-      locked,required,missing,analysis,status,running,batchProcess,progressLabel,startLabel,percent,number,hasUsage,hasTokens,
+      locked,required,missing,analysis,status,running,batchProcess,progressLabel,startLabel,percent,number,
       root,rowName,review,locate,changeAction,restore,batching,marked,targets,allMarked,toggleBatch,applyBatch};
   },
   template:`
   <section class="card cr-review" ref="root">
-    <div class="cr-bar">
-      <strong>生成前测试范围审核<template v-if="!running"> · {{rows.length}} 项</template></strong>
-      <span v-if="card.project">{{card.project==='*'?'标准通用':card.project}}</span>
-      <el-tag v-if="card.example" size="small">只读样例</el-tag>
-      <el-tag v-else-if="card._submitted" type="success" size="small">已确认</el-tag>
-      <el-button v-else-if="!locked && !batching && !running && !showingScenes" size="small" :disabled="busy" @click="add()">补录测试点</el-button>
-      <el-button v-if="regressionAvailable" size="small" type="primary" link
-        :disabled="busy || unsaved" :aria-expanded="regressionOpen" @click="regressionOpen=!regressionOpen">
-        {{regressionOpen?'收起回归建议':'流程覆盖与回归建议'}}
-      </el-button>
-    </div>
-    <shared-decisions v-if="regressionAvailable && (!analysis || status==='completed')"
-      :api="api" :card="card" :busy="readonly" :dirty="dirty" @decide="body=>$emit('decide',card,body)"/>
-    <regression-suggestions v-if="regressionAvailable && regressionOpen && !unsaved"
-      :api="api" :card="card" :busy="readonly" @pick="addRegression"/>
+    <case-step :step="flow?.steps[3]">
+    <slot name="extraction"/>
     <section v-if="!card.example && (card.total_parts || analysis)" class="cr-analysis" aria-label="资料分析" :data-status="status"
       :class="{'cr-attention':!running && recovery?.reason}">
       <div class="cr-analysis-head">
@@ -696,23 +682,17 @@ window.CoverageReview = {
         <span v-if="recovery.scope_verified">已人工核对范围</span>
         <span v-if="checked && dirty">以上为上次保存结果</span>
       </div>
-      <div v-if="hasUsage || (running && card.point_count!=null)" class="cr-usage">
+      <div v-if="(analysis?.batches && !analysis.partial_history) || (running && card.point_count!=null)" class="cr-usage">
         <span v-if="running && card.point_count!=null">已有 <b>{{number(card.point_count)}}</b> 个测试点</span>
-        <template v-if="hasUsage">
-          <span v-if="!analysis.partial_history">已完成 <b>{{number(analysis.batches)}}</b> 批</span>
-          <span>模型调用 <b>{{number(analysis.calls)}}</b> 次</span>
-          <span>Token <b>{{hasTokens ? number(analysis.input_tokens + analysis.output_tokens) : '—'}}</b></span>
-          <span v-if="hasTokens">输入 {{number(analysis.input_tokens)}} / 输出 {{number(analysis.output_tokens)}}</span>
-        </template>
+        <span v-if="analysis?.batches && !analysis.partial_history">已完成 <b>{{number(analysis.batches)}}</b> 批</span>
       </div>
       <template v-if="batchProcess.process?.length">
-        <div class="cr-meta">{{batchProcess.loading ? '当前批次' : '自动分批记录'}} · 上方统计全部批次的测试点提取。下方仅列自动分批步骤，包含向量检索等调用。</div>
+        <div class="cr-meta">{{batchProcess.loading ? '当前批次' : '自动分批记录'}} · 可展开核对每批提取结果和参考资料。</div>
         <job-process :message="batchProcess"></job-process>
       </template>
-      <div v-if="analysis?.partial_history || (!analysis && card.cursor)" class="cr-meta">部分历史批次缺少记录，仅统计已记录的调用和用量。</div>
-      <div v-if="analysis?.unknown_usage" class="cr-meta">有 {{analysis.unknown_usage}} 次调用未返回 Token 用量，统计仅含已知用量。</div>
+      <div v-if="analysis?.partial_history || (!analysis && card.cursor)" class="cr-meta">部分历史批次缺少记录，请对照原文核对测试点。</div>
       <div v-if="running" class="cr-meta">{{card.queued?'当前批次正在排队，接单后自动继续。':'每批完成后自动保存。暂停将在当前批次结束后生效。'}}</div>
-      <div v-else-if="pending && !locked" class="cr-meta">启动后会逐批分析剩余 {{pending}} 段，调用模型会消耗 Token。完成后由你确认生成范围。</div>
+      <div v-else-if="pending && !locked" class="cr-meta">启动后会逐批分析剩余 {{pending}} 段，会消耗任务用量。完成后由你确认生成范围。</div>
       <div v-if="!locked && (status==='failed' || (status==='paused' && analysis.error))"
         class="cr-warning" role="alert">{{analysis.error || '分析未完成，请重试。'}}</div>
     </section>
@@ -751,6 +731,48 @@ window.CoverageReview = {
         </div>
       </template>
     </section>
+    <div class="cr-bar cr-source" v-if="card.parts?.length">
+      <details>
+        <summary>资料范围 · 查看分段明细</summary>
+        <small>同一权限出现在多张表时，请分别核对表头、适用范围和对应原文。</small>
+        <div v-for="(p,i) in card.parts" :key="i">第 {{i+1}} 段 · {{p.title}} · {{p.range==='无正文'?'无正文':'字符 '+p.range}} · {{outcomeLabel(p)}}<template v-if="p.reason"> · {{p.reason}}</template>
+        <button type="button" class="cr-link" v-if="canPreview(p)"
+          @click="preview(p,'card.parts')">{{excerpt?.part===p && excerpt.area==='card.parts'?'收起原文':'查看原文'}}</button>
+        <div class="cr-excerpt" role="status" v-if="excerpt?.part===p && excerpt.area==='card.parts'">{{excerpt.text}}</div>
+      </div>
+      </details>
+    </div>
+    <div v-if="gaps.length" class="cr-warning">
+      <b>有 {{gaps.length}} 段资料缺少依据或未提取测试点，请核对范围。</b>
+      <div v-for="p in gaps">{{p.title}} · {{p.range==='无正文'?'无正文':'字符 '+p.range}} · {{p.status}}
+        <button type="button" class="cr-link" v-if="canPreview(p)"
+          @click="preview(p,'gaps')">{{excerpt?.part===p && excerpt.area==='gaps'?'收起原文':'查看原文'}}</button>
+        <div class="cr-excerpt" role="status" v-if="excerpt?.part===p && excerpt.area==='gaps'">{{excerpt.text}}</div>
+      </div>
+    </div>
+    <div v-if="pending" class="cr-warning cr-pending">还有 {{pending}} 段资料未分析。
+      <span v-if="locked && card.skipped_reason">本轮跳过原因 · {{card.skipped_reason}}</span>
+      <span v-else-if="delegated">委派任务需要完成全部分段分析。</span>
+      <el-input v-else-if="!locked" v-model.trim="card.skipped_reason" @keydown.enter="$enter($event, () => !batching && !review.blockers.length && $emit('submit', card))" size="small" placeholder="如仅处理当前范围，请填写理由" :disabled="busy"/>
+    </div>
+    </template>
+    </case-step>
+    <case-step v-if="!running" :step="flow?.steps[4]">
+    <div class="cr-bar">
+      <strong>生成前测试范围审核 · {{rows.length}} 项</strong>
+      <span v-if="card.project">{{card.project==='*'?'标准通用':card.project}}</span>
+      <el-tag v-if="card.example" size="small">只读样例</el-tag>
+      <el-tag v-else-if="card._submitted" type="success" size="small">已确认</el-tag>
+      <el-button v-else-if="!locked && !batching && !showingScenes" size="small" :disabled="busy" @click="add()">补录测试点</el-button>
+      <el-button v-if="regressionAvailable" size="small" type="primary" link
+        :disabled="busy || unsaved" :aria-expanded="regressionOpen" @click="regressionOpen=!regressionOpen">
+        {{regressionOpen?'收起回归建议':'流程覆盖与回归建议'}}
+      </el-button>
+    </div>
+    <shared-decisions v-if="regressionAvailable && (!analysis || status==='completed')"
+      :api="api" :card="card" :busy="readonly" :dirty="dirty" @decide="body=>$emit('decide',card,body)"/>
+    <regression-suggestions v-if="regressionAvailable && regressionOpen && !unsaved"
+      :api="api" :card="card" :busy="readonly" @pick="addRegression"/>
     <section v-if="required" class="cr-required" :class="{'cr-warning':required.stale || missing.length}"
       tabindex="-1" aria-label="必测要求">
       <strong v-if="required.stale" role="alert">验收资料已变化，请重新读取资料并核对范围</strong>
@@ -797,34 +819,10 @@ window.CoverageReview = {
       <el-pagination v-if="reviewMatrix.length>20" small class="cr-pages" layout="prev, pager, next"
                      :pager-count="5" v-model:current-page="matrixPage" :page-size="20" :total="reviewMatrix.length"/>
     </details>
-    <div class="cr-bar cr-source" v-if="card.parts?.length">
-      <details>
-        <summary>资料范围 · 查看分段明细</summary>
-        <small>同一权限出现在多张表时，请分别核对表头、适用范围和对应原文。</small>
-        <div v-for="(p,i) in card.parts" :key="i">第 {{i+1}} 段 · {{p.title}} · {{p.range==='无正文'?'无正文':'字符 '+p.range}} · {{outcomeLabel(p)}}<template v-if="p.reason"> · {{p.reason}}</template>
-        <button type="button" class="cr-link" v-if="canPreview(p)"
-          @click="preview(p,'card.parts')">{{excerpt?.part===p && excerpt.area==='card.parts'?'收起原文':'查看原文'}}</button>
-        <div class="cr-excerpt" role="status" v-if="excerpt?.part===p && excerpt.area==='card.parts'">{{excerpt.text}}</div>
-      </div>
-      </details>
-    </div>
-    <div v-if="gaps.length" class="cr-warning">
-      <b>有 {{gaps.length}} 段资料缺少依据或未提取测试点，请核对范围。</b>
-      <div v-for="p in gaps">{{p.title}} · {{p.range==='无正文'?'无正文':'字符 '+p.range}} · {{p.status}}
-        <button type="button" class="cr-link" v-if="canPreview(p)"
-          @click="preview(p,'gaps')">{{excerpt?.part===p && excerpt.area==='gaps'?'收起原文':'查看原文'}}</button>
-        <div class="cr-excerpt" role="status" v-if="excerpt?.part===p && excerpt.area==='gaps'">{{excerpt.text}}</div>
-      </div>
-    </div>
     <details v-if="rules.length" class="cr-detail">
       <summary>范围内规则与风险 {{rules.length}} 项 · 查看对应测试点</summary>
       <div class="cr-meta" v-for="r in rules" :key="r.id">{{r.id}} → {{r.points.join('、')}} · {{r.source}}</div>
     </details>
-    <div v-if="pending" class="cr-warning cr-pending">还有 {{pending}} 段资料未分析。
-      <span v-if="locked && card.skipped_reason">本轮跳过原因 · {{card.skipped_reason}}</span>
-      <span v-else-if="delegated">委派任务需要完成全部分段分析。</span>
-      <el-input v-else-if="!locked" v-model.trim="card.skipped_reason" @keydown.enter="$enter($event, () => !batching && !review.blockers.length && $emit('submit', card))" size="small" placeholder="如仅处理当前范围，请填写理由" :disabled="busy"/>
-    </div>
     <section v-if="assessment || (canRefine && !batching)" class="cr-refine" aria-label="测试点评估">
       <div class="cr-bar">
         <strong v-if="assessment" role="status">原始 {{assessment.original}} 项 → 目前剩余 {{retained}} 项</strong>
@@ -1066,7 +1064,7 @@ window.CoverageReview = {
       </template>
     </div>
     </template>
-    </template>
+    </case-step>
   </section>`
 };
 

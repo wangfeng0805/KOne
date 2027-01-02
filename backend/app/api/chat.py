@@ -100,6 +100,14 @@ def running_process(job_id: str, response: Response, user: User = Depends(requir
         return dict(status=job.status, running_process=job_process.running(job, db))
 
 
+@router.get("/jobs/{job_id}/process/{event_id}/sources/{index}")
+def read_job_source(job_id: str, event_id: str, index: int, response: Response, user: User = Depends(require_qa)):
+    response.headers["Cache-Control"] = "private, no-store"
+    with SessionLocal() as db:
+        job = jobs.load(db, user.username, job_id)
+        return process_sources.read(db, job, event_id, index)
+
+
 @router.get("/jobs/{job_id}")
 def get_job(job_id: str, response: Response, user: User = Depends(require_qa)):
     response.headers["Cache-Control"] = "private, no-store"

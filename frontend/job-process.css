@@ -22,7 +22,7 @@
 .jp-indicator,.jp-body li:before {width:7px; height:7px; border-radius:50%; background:var(--tone)}
 .jp-running>.jp-toggle .jp-indicator,.jp-body .jp-running:before {box-shadow:0 0 0 4px #e0eaff}
 .jp-phase {color:var(--tone); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-.jp-metrics,.jp-model {display:flex; align-items:center; flex-wrap:wrap; gap:3px 14px; color:var(--quiet); font-size:12px}
+.jp-metrics {display:flex; align-items:center; flex-wrap:wrap; gap:3px 14px; color:var(--quiet); font-size:12px}
 .jp-chevron {height:6px; width:6px; border:solid var(--quiet); border-width:0 1.5px 1.5px 0; transform:rotate(45deg) translateY(-2px)}
 .jp-toggle[aria-expanded=true] .jp-chevron {transform:rotate(225deg) translateY(-2px)}
 .jp-body {border-top:1px solid var(--edge)}
@@ -41,14 +41,6 @@
   .jp-running .jp-phase {margin-right:84px}
   .jp-body ol {padding:4px 12px}
 }
-.case-progress { flex:none; padding:7px 18px; background:#f5f8ff; border-block:1px solid #dce5f4; font-size:13px; color:#415779; line-height:1.7; }
-.case-progress summary { cursor:pointer; color:#214d9a; }
-.case-progress summary strong { margin-right:12px; }
-.case-progress summary span { margin-left:10px; text-decoration:underline; }
-.case-progress ol { list-style:none; margin:6px 0; padding:0; overflow:auto; max-height:24vh; }
-.case-progress b { display:inline-block; min-width:155px; }
-.case-progress .finished b { color:#087456; }
-.case-progress [aria-current] { background:#e3edff; color:#174fb2; }
 .jp-filter {display:flex;align-items:center;gap:4px;padding:8px 12px 0}
 .jp-filter button {font:inherit;font-size:12px;line-height:1.6;color:var(--quiet);background:transparent;
   border:0;border-radius:6px;padding:5px 11px;cursor:pointer}
@@ -56,10 +48,122 @@
 .jp-filter button[aria-pressed=true] {font-weight:600}
 .jp-filter button:focus-visible {outline:2px solid var(--accent)}
 .jp-filtered ol {max-height:min(384px,42dvh)}
-/* Keep the already sticky conversation controls clear when navigating long lists. */
-.ai-msgs {scroll-padding-top:38px}
 @supports (height:1cqh) {
   .ai-msgs:has(.jp-filter) {container-type:size}
   .ai-msgs .jp-body:has(.jp-filter) ol {max-height:clamp(130px,100cqh - 161px,248px)}
   .ai-msgs .jp-body.jp-filtered:has(.jp-filter) ol {max-height:clamp(130px,100cqh - 161px,384px)}
 }
+
+/* Keep the overview outside the scrolling conversation. The list overlays the
+   conversation only while open, so short screens keep their working height. */
+.case-progress {
+  position:relative; flex:none; z-index:3; display:grid; align-items:center;
+  grid-template-columns:minmax(0,1fr) auto auto; gap:4px 16px; background:white;
+  padding:7px var(--chat-gutter,14px); border-bottom:1px solid #dce5f2;
+  font-size:13px; line-height:1.55; color:#516682; font-variant-numeric:tabular-nums
+}
+.case-progress button,.case-progress summary {
+  padding:0; font:inherit; color:inherit; cursor:pointer; border:0; background:transparent
+}
+.case-progress :is(button,summary):focus-visible,.case-step>summary:focus-visible {
+  outline:2px solid #3069cd; outline-offset:-2px
+}
+.case-track {display:flex; align-items:center; justify-content:space-between; gap:4px}
+.case-track button {
+  display:flex; gap:6px; align-items:center; white-space:nowrap; min-height:30px;
+  flex:1 1 auto; color:#667791
+}
+.case-track button:not(:last-child):after {
+  content:''; height:2px; flex:auto; background:#e2e9f3; margin:0 3px
+}
+.case-track button:last-child {flex:none}
+.case-track b {
+  display:grid; place-items:center; box-sizing:border-box; width:21px; height:21px;
+  font-size:12px; border-radius:50%; border:1px solid #cbd6e7; background:#f6f8fc
+}
+.case-track .done,.case-progress .finished b {color:#08735e}
+.case-track .done b {background:#e5f6ef; border-color:#a7ddce}
+.case-track button.done:not(:last-child):after {background:#95d7c5}
+.case-track .current {color:#194eb4; font-weight:650}
+.case-track .current b {background:#245bd3; color:white; border-color:#245bd3; box-shadow:0 0 0 3px #e3edff}
+.case-track button:hover span {text-decoration:underline; text-underline-offset:3px}
+.case-now {display:flex; flex-direction:column; font-size:12px; padding-left:16px; border-left:1px solid #dee6f3}
+.case-now strong {color:#1e3965; font-weight:650}
+.case-progress summary {color:#2056b8; white-space:nowrap; padding:5px 0}
+.case-progress summary:hover {text-decoration:underline}
+.case-progress ol {
+  position:absolute; inset:100% var(--chat-gutter,12px) auto auto; margin:0;
+  max-height:45dvh; width:min(780px,95%); box-sizing:border-box; overflow:auto;
+  border:1px solid #d6e1f2; border-radius:10px; box-shadow:0 8px 28px #17386420;
+  padding:5px; list-style:none; background:white
+}
+.case-progress li button {
+  display:grid; width:100%; text-align:left; border-radius:6px; padding:8px 10px;
+  grid-template-columns:136px 54px minmax(0,1fr); align-items:baseline; gap:4px 8px; overflow-wrap:anywhere
+}
+.case-progress li[aria-current] button {background:#e8f0ff; color:#194fb5}
+.case-progress li button:hover {background:#f1f6fe; color:#174fb6}
+.case-progress li b {font-size:12px}
+.case-progress li.finished b:before {content:'✓ '; font-weight:700}
+
+.case-step {
+  --step-color:#536985; --step-tint:#f1f5f9;
+  min-width:0; background:white; border:1px solid #d9e3f0; border-radius:10px;
+  scroll-margin-top:2px; color:#1c3253; overflow-wrap:anywhere; line-height:1.55
+}
+.case-step[data-state=done] {--step-color:#08735e; --step-tint:#e6f6f0}
+.case-step[data-state=current] {--step-color:#1c56be; --step-tint:#e4eeff; border-color:#a9c5fa}
+.case-step + .case-step {margin-top:10px}
+.case-step>summary {
+  display:flex; align-items:center; gap:6px 12px; padding:9px 14px;
+  cursor:pointer; list-style:none; color:#1b3355; font-size:14px; border-radius:inherit
+}
+.case-step>summary::-webkit-details-marker {display:none}
+.case-step[open]>summary {border-bottom:1px solid #e7edf5; border-radius:9px 9px 0 0}
+.case-step[data-state=current]>summary,.case-step>summary:hover {background:#f5f9ff}
+.case-step>summary:before {
+  content:''; width:6px; height:6px; border:solid #607593;
+  border-width:0 1.6px 1.6px 0; transform:rotate(-45deg); flex:none
+}
+.case-step[open]>summary:before {transform:rotate(45deg) translateY(-2px)}
+.case-step>summary strong {font-size:15px; font-weight:650}
+.step-result {font-size:13px; color:#516886; min-width:0}
+.step-status {font-size:12px; font-weight:600; color:var(--step-color); background:var(--step-tint); padding:2px 8px; border-radius:5px}
+.case-step[data-state=done] .step-status:before {content:'✓ '}
+.case-content {padding:8px 12px}
+.msg.bot .case-content > :is(.card,.bubble.md,.jp-timeline),.msg.bot .card.cr-review:has(.case-step) {
+  margin:0; border:0; padding:0; border-radius:0; background:transparent; box-shadow:none
+}
+.case-content>.jp-timeline>.jp-toggle {padding:4px 2px; border-radius:5px}
+.case-content>.jp-timeline .jp-title {font-size:13px; font-weight:500; color:#2258aa}
+.case-content>.jp-timeline .jp-indicator {display:none}
+.msg.bot .case-content>.bubble.md {font-size:13px; color:#475e7c; padding:5px 0}
+.msg.bot .case-content>* + .card {margin-top:7px}
+@container chat (max-width:1050px) {
+  .case-progress {grid-template-columns:1fr auto; gap:0 8px; padding-block:4px}
+  .case-track {grid-column:1/-1}
+  .case-now {flex-direction:row; align-items:center; flex-wrap:wrap; gap:0 10px; border:0; padding:0}
+}
+@container chat (max-width:690px) {
+  .case-track {display:grid; grid-template-columns:repeat(3,1fr); gap:0 4px; font-size:12px}
+  .case-track button {min-height:27px; gap:4px}
+  .case-track button:after {display:none}
+  .case-step>summary {padding:8px 10px; flex-wrap:wrap; gap:5px 8px}
+  .step-result {width:100%; padding-left:16px}
+  .case-progress li button {grid-template-columns:1fr auto}
+  .case-progress li span {grid-column:1/-1}
+  .case-content {padding:6px 8px}
+}
+@container chat (max-width:450px) {
+  .case-now {flex-direction:column; align-items:start}
+  .case-progress summary {font-size:12px}
+  .case-track b {width:18px; height:18px}
+}
+.case-step[data-state=error] {--step-color:#a33725; --step-tint:#fff0e8}
+.case-content>.task-materials>.dc-section:first-child {margin-top:0; border-top:0; padding-top:0}
+@container job (min-width:560px) {
+  .case-content>.jp-timeline>.jp-toggle {grid-template-columns:10px max-content minmax(0,1fr) auto}
+  .case-content>.jp-timeline .jp-metrics {grid-row:auto; grid-column:auto}
+}
+.step-status.review {background:#fff3d9; color:#8c540c}
+.case-step[data-state=done] .step-status.review:before {content:none}

@@ -48,18 +48,20 @@ def _archive(db, source):
     return None, ""
 
 
-def _snapshot(db, source, pid):
+def snapshot(db, source, pid):
     # 直连文档、评审版 PRD 或已更新的归档，只展示知识库中同一版本的已授权片段。
     prefix = f"ek:{source.id}:{source.revision}:"
     rows = (db.query(EnterprisePassage.id, EnterprisePassage.text).filter_by(source_id=source.id)
             .filter(EnterprisePassage.id.startswith(prefix)).all())
     rows.sort(key=lambda row: int(row.id[len(prefix):]))
     lines = []
-    line = 1
+    line = None
     for item in rows:
         if item.id == pid:
             line = len(lines) + 1
         lines.extend(item.text.splitlines())
+    if line is None:
+        raise HTTPException(404, "引用段落已变更或不可用")
     return "\n".join(lines), line
 
 
@@ -114,7 +116,7 @@ def _read(db, user, pid, learn):
         match = re.search(r"第 (\d+) 行$", location)
         result.update(body_text=body, line=int(match[1]) if match else 1)
     else:
-        result["body_text"], result["line"] = _snapshot(db, source, pid)
+        result["body_text"], result["line"] = snapshot(db, source, pid)
     if doc and not learn and transfer_flags(user, roles(db, user), db.get(TransferGrant, user.id))["download"]:
         result.update(archive_id=doc.id, library_id=doc.library_id)
     return result, source.url

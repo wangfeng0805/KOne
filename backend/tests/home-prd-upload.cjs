@@ -87,10 +87,11 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     assert.equal(material.type,'local_prd');
     assert.equal(material.preview,source);
     assert.deepEqual(turns,[]);
-    const note = card.locator('textarea');
+    const confirmation = page.locator('[data-case-step="2"] .local-prd-actions');
+    const note = confirmation.locator('textarea');
     const hasNote = await note.count();
     if (hasNote) await note.fill('请覆盖重复核销');
-    await button(card,'确认资料并分析').click();
+    await button(confirmation,'确认资料并分析').click();
     await page.locator('.decision-card:visible').waitFor();
     assert.equal(uploads.length,1);
     assert.equal(turns.length,1);

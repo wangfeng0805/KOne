@@ -94,6 +94,13 @@ def capturing():
     return _current.get() is not None
 
 
+def source_group(owner, job_id, event_id):
+    """A live step can be opened before the worker persists the reply."""
+    with _lock:
+        timeline = _active.get((owner, job_id))
+        return timeline.rows.get(event_id, {}).get('_pins') if timeline else None
+
+
 def running(job, db=None):
     """Caller verifies ownership and current review permissions."""
     return running_for(job.owner, job.id, db)

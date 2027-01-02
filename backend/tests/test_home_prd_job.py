@@ -37,7 +37,11 @@ def test_prd_job_waits_for_confirmation_and_reaches_real_matrix(client, bucket, 
     jid = response.json()["job_id"]
     detail = client.get("/api/jobs/" + jid).json()
     assert detail["status"] == "tasks" and detail["library_id"] == 1 and not detail["delegated"]
-    card, = detail["messages"][0]["cards"]
+    first = detail["messages"][0]
+    source, = first["process"][0]["sources"]
+    assert source["kind"] == "prd" and source["usage"] == "read"
+    assert "原持有人不得核销" in client.get(source["reader"]).json()["body_text"]
+    card, = first["cards"]
     assert card["type"] == "local_prd" and card["_phase"] == "confirm" and card["job_id"] == jid
     assert card["filename"] == "转赠规则.md" and "原持有人不得核销" in card["preview"]
     assert card["library_id"] == 1

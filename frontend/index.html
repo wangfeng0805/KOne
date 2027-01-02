@@ -840,57 +840,60 @@
       <!-- 右侧 AI 助手（支持上传 PRD Word / 设计文档 / UI 图 + 交互式决策卡片 + 批量草稿审阅） -->
       <el-aside v-if="workspace==='analysis' && !matrixMode" class="ai-panel embedded" :class="{'chat-expanded':chatExpanded}" @keydown.esc="chatExpanded=false" @paste="onAiPaste" @dragover.prevent @drop.prevent="onChatFilesSelected({target:$event.dataTransfer},'prd')">
         <div class="ai-head">
-          <el-button class="mobile-only" @click="treeOpen=true">任务历史</el-button>
-          <b>✦ {{activeJob?.worker_name || '小卡'}} · {{employee.name}}</b>
-          <span class="ai-scope">{{ currentModulePath || '全部产品' }}</span>
-          <div class="spacer"></div>
+          <el-button class="mobile-only" size="small" @click="chatExpanded=false;treeOpen=true">任务历史</el-button>
+          <b :title="employee.name">✦ {{activeJob?.worker_name || '小卡'}}<template v-if="chatExpanded || employees.length > 1"> · {{employee.name}}</template></b>
+          <span class="ai-scope" :title="currentModulePath">{{ currentModulePath || '全部产品' }}</span>
+          <div class="employee-bar" role="group" aria-label="本页助手会话">
+            <div v-for="member in employees" :key="member.id" class="employee-card" :class="{selected:member.id===employeeId}">
+              <button class="employee-select" :aria-pressed="member.id===employeeId" :disabled="employeeLocked" @click="switchEmployee(member.id)" :title="member.name + ' · ' + member.progress">
+                <strong>{{ member.name }}</strong>
+                <span>{{ member.state.waiting ? '◷ 排队中 · ' : member.state.chatting ? '● 工作中 · ' : '○ ' }}{{ member.progress }}</span>
+              </button>
+              <div class="employee-actions">
+                <el-button link :aria-label="'重命名' + member.name" @click="renameEmployee(member)">重命名</el-button>
+                <el-button link type="danger" :aria-label="'删除' + member.name" :disabled="employees.length <= 1 || employeeLocked || member.state.chatting" :title="employees.length <= 1 ? '至少保留一个助手' : '删除助手'" @click="deleteEmployee(member)">删除</el-button>
+              </div>
+            </div>
+            <el-button :disabled="employeeLocked" @click="addEmployee">＋ 添加助手</el-button>
+          </div>
           <div v-if="uiStyle==='ai'" class="ai-context-shortcuts" aria-label="助手快捷入口">
             <el-button size="small" @click="navigate('links')">需求池</el-button>
             <el-button size="small" @click="enterQA('cases')">用例库</el-button>
             <el-button size="small" @click="enterQA('matrix')">测试点覆盖矩阵</el-button>
           </div>
+          <div class="conversation-view-actions">
+            <task-usage v-if="activeJob && jobId" :api="api" :job-id="jobId" :key="jobId"></task-usage>
+            <el-button size="small" @click="chatExpanded=!chatExpanded" :aria-pressed="chatExpanded">{{chatExpanded?'退出全域 ↙':'全域对话 ⛶'}}</el-button>
+          </div>
           <el-button link :disabled="busy" @click="resetChat()">新对话</el-button>
         </div>
-        <div class="employee-bar" aria-label="本页助手会话">
-          <div v-for="member in employees" :key="member.id" class="employee-card" :class="{selected:member.id===employeeId}">
-            <button class="employee-select" :disabled="employeeLocked" @click="switchEmployee(member.id)">
-              <strong>{{ member.name }}</strong>
-              <span>{{ member.state.waiting ? '◷ 排队中 · ' : member.state.chatting ? '● 工作中 · ' : '○ ' }}{{ member.progress }}</span>
-            </button>
-            <div class="employee-actions">
-              <el-button link :aria-label="'重命名' + member.name" @click="renameEmployee(member)">重命名</el-button>
-              <el-button link type="danger" :aria-label="'删除' + member.name" :disabled="employees.length <= 1 || employeeLocked || member.state.chatting" :title="employees.length <= 1 ? '至少保留一个助手' : '删除助手'" @click="deleteEmployee(member)">删除</el-button>
-            </div>
-          </div>
-          <el-button :disabled="employeeLocked" @click="addEmployee">＋ 添加助手</el-button>
-        </div>
         <div class="zt-bar">
-          <div class="zt-title" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
-            <span>从禅道研发需求生成用例</span>
+          <div class="zt-title"><span>从禅道研发需求生成用例</span></div>
+          <div class="zt-row">
+            <el-input ref="ztInput" v-model="ztUrl" clearable :disabled="busy" aria-label="禅道研发需求编号或链接"
+                      placeholder="输入禅道研发需求编号或链接，也可输入「分析禅道需求：#4482，编写测试用例」" @keydown.enter="$enter($event, readZentaoStory)" />
+            <el-button type="primary" :loading="ztLoading" :disabled="busy || !ztUrl.trim()" @click="readZentaoStory()">读取内容</el-button>
+          </div>
+          <div class="zt-options">
+            <div v-if="assignment" class="design-options">
+              <strong>测试数字员工 · {{activeJob?.worker_name || (activeJob?.status==='queued' ? '待分配' : '小卡')}}</strong>
+              <span>本次委派使用禅道需求{{assignment.include_tasks?'、关联研发任务':''}}{{assignment.sources.includes('database')?'、历史用例库':''}}{{assignment.sources.includes('knowledge')?'、公司知识库':''}}</span>
+            </div>
+            <div v-else class="design-options" role="group" aria-label="辅助设计">
+              <strong>辅助设计</strong>
+              <label title="按当前用例库和项目匹配历史用例，供审核复用或补充"><input type="checkbox" v-model="referenceCases" :disabled="busy || designLocked">参考公司用例库</label>
+              <span class="design-code">
+                <label><input type="checkbox" value="code" disabled aria-describedby="design-code-status">获取公司代码辅助设计</label>
+                <span class="design-help" id="design-code-status">代码库对接中。</span>
+              </span>
+              <label title="从公司知识库匹配你有权查看且已授权 AI 使用的文档"><input type="checkbox" v-model="designSources" value="knowledge" :disabled="busy || designLocked">获取公司知识库辅助设计</label>
+              <span v-if="designLocked" class="design-help">新对话可重选。</span>
+            </div>
             <span class="reader-state" :class="{online:reader.id || integrations?.yuque}" role="status">
               <span>{{ reader.outdated ? '请更新语雀助手' : reader.active ? '正在读取语雀…' : reader.id ? '语雀自动读取已连接' + (reader.version ? ' · ' + reader.version : '') + ' · 正文和附件清单' : reader.available ? '语雀助手正在连接…' : integrations?.yuque ? '语雀接口已配置' : '语雀助手未连接' }}</span>
               <a v-if="!reader.available || reader.outdated" href="/static/kasiqa-yuque-extension.zip" download
                  title="解压后在 Chrome 加载 chrome-yuque 文件夹，在自动打开的授权页确认地址即可连接。">下载语雀助手 1.5.1</a>
             </span>
-          </div>
-          <div class="zt-row">
-            <el-input ref="ztInput" v-model="ztUrl" clearable :disabled="busy"
-                      placeholder="输入禅道研发需求编号或链接，也可输入「分析禅道需求：#4482，编写测试用例」" @keydown.enter="$enter($event, readZentaoStory)" />
-            <el-button type="primary" :loading="ztLoading" :disabled="busy || !ztUrl.trim()" @click="readZentaoStory()">读取内容</el-button>
-          </div>
-          <div v-if="assignment" class="design-options">
-            <strong>测试数字员工 · {{activeJob?.worker_name || (activeJob?.status==='queued' ? '待分配' : '小卡')}}</strong>
-            <span>本次委派使用禅道需求{{assignment.include_tasks?'、关联研发任务':''}}{{assignment.sources.includes('database')?'、历史用例库':''}}{{assignment.sources.includes('knowledge')?'、公司知识库':''}}</span>
-          </div>
-          <div v-else class="design-options" role="group" aria-label="辅助设计">
-            <strong>辅助设计</strong>
-            <label title="按当前用例库和项目匹配历史用例，供审核复用或补充"><input type="checkbox" v-model="referenceCases" :disabled="busy || designLocked">参考公司用例库</label>
-            <span class="design-code">
-              <label><input type="checkbox" value="code" disabled aria-describedby="design-code-status">获取公司代码辅助设计</label>
-              <span class="design-help" id="design-code-status">代码库对接中。</span>
-            </span>
-            <label title="从公司知识库匹配你有权查看且已授权 AI 使用的文档"><input type="checkbox" v-model="designSources" value="knowledge" :disabled="busy || designLocked">获取公司知识库辅助设计</label>
-            <span v-if="designLocked" class="design-help">新对话可重选。</span>
           </div>
           <div class="task-project">
             <bug-intake ref="bugIntake" :api="api" :library-id="libraryId" :project="taskProject || ''"
@@ -899,12 +902,8 @@
           <div v-if="integrations && !integrations.zentao" class="zt-warn">禅道尚未连接，请联系管理员配置账号。</div>
         </div>
 
-        <case-progress v-if="activeJob || messages.length" :key="jobId" :status="activeJob?.status" :coverage="latestCoverage" :messages="messages"></case-progress>
+        <case-progress v-if="caseFlow" :key="jobId" :flow="caseFlow" :box="msgBox"></case-progress>
         <div class="ai-msgs" ref="msgBox">
-          <div class="conversation-view-actions">
-          <task-usage v-if="activeJob && jobId" :api="api" :job-id="jobId" :key="jobId"></task-usage>
-          <el-button size="small" @click="chatExpanded=!chatExpanded" :aria-pressed="chatExpanded">{{chatExpanded?'退出全域 ↙':'全域对话 ⛶'}}</el-button>
-          </div>
           <div v-if="!messages.length" class="ai-tips">
             <div class="prd-guide">
               <div class="prd-guide-title">先读取禅道研发需求（Story）</div>
@@ -913,15 +912,19 @@
             </div>
           </div>
 
-          <div v-for="(m, i) in messages" :key="i" :class="['msg', m.role]">
+          <div v-for="(m, i) in messages" :key="(jobId||'')+'-'+i" :class="['msg', m.role]">
             <div v-if="m.files && m.files.length" class="msg-files">
               <span v-for="f in m.files" :key="f.id" class="file-chip">
                 {{ kindIcon(f.kind) }} {{ f.filename }}
               </span>
             </div>
-            <job-process v-if="m.role==='bot' && (m.process?.length || m.steps?.length || m.startedAt)" :message="m"></job-process>
+            <case-step :step="caseFlow?.forMessage(m)">
+            <template v-if="!m.cards?.some(c=>c.type==='coverage')">
+            <job-process v-if="m.role==='bot' && (m.process?.length || m.steps?.length || m.startedAt)" :message="m" :embedded="!!caseFlow?.forMessage(m)"></job-process>
             <div class="bubble" v-if="m.text && m.role==='user'">{{ m.text }}</div>
             <div class="bubble md" v-if="m.text && m.role!=='user'" v-html="renderMd(m.text)" @click="onMdClick"></div>
+
+            </template>
 
             <template v-for="(card, ci) in m.cards" :key="ci">
               <!-- 交互式决策确认卡片（参考小梦 V2 卡片交互） -->
@@ -941,7 +944,7 @@
                   <summary>辅助设计 · 已匹配 {{ card.design_references.length }} 条参考</summary>
                   <ul>
                     <li v-for="item in card.design_references" :key="item.id">
-                      <b>{{ item.label }} · {{ item.title }}</b>
+                      <b>{{ item.label }} · <card-source :message="m" :passage="item.id">{{ item.title }}</card-source></b>
                       <div v-if="item.summary">{{ item.summary }}</div>
                     </li>
                   </ul>
@@ -1079,14 +1082,8 @@
               </div>
 
               <section v-if="card.type==='local_prd'" class="card local-prd-card">
-                <strong>{{card.filename}}</strong><span> · PRD · {{card.characters}} 字</span>
+                <strong><card-source :message="m" upload>{{card.filename}}</card-source></strong><span> · PRD · {{card.characters}} 字</span>
                 <p>{{card.preview}}{{card.characters>card.preview.length?'…':''}}</p>
-                <template v-if="card._phase==='confirm' && activeJob?.status==='tasks'">
-                  <el-input v-model="card._note" :disabled="busy" type="textarea" :rows="2" maxlength="2000"
-                    placeholder="补充测试范围或要求（选填）"/>
-                  <el-button type="primary" :disabled="busy" @click="confirmLocalPrd(card)">确认资料并分析</el-button>
-                </template>
-                <small v-else-if="card._phase==='done'">资料已确认</small>
               </section>
               <!-- 禅道需求卡：已读取文档 + 关联任务确认 -->
               <div v-if="card.type==='zentao_story'" class="card zt-card">
@@ -1116,6 +1113,140 @@
                   </div>
                 </div>
 
+              </div>
+
+              <!-- 本次引用清单 -->
+              <div v-if="card.type==='references'" class="card ref-card">
+                <div class="card-title"><span>本次生成引用的任务与文档（{{ card.items.length }}）</span></div>
+                <div v-for="r in card.items" :key="r.attachment_id" class="src-row ok">
+                  <span class="src-icon">{{ srcIcon(r.source_type) }}</span>
+                  <span class="src-type">{{ r.type_label }}</span>
+                  <a v-if="r.url" class="src-title" :href="r.url" target="_blank" rel="noopener" :title="r.url">{{ r.title }}</a>
+                  <span v-else class="src-title">{{ r.title }}</span>
+                  <span class="src-state">{{ r.chars }} 字</span>
+                </div>
+              </div>
+
+              <!-- 已有用例卡 -->
+              <div v-if="card.type==='case_list'" class="card">
+                <div class="card-title">相关已有用例 {{ card.items.length }} 条</div>
+                <div class="case-item" v-for="it in card.items" :key="it.id" @click="openCase(it.id)">
+                  <span :class="'pri p'+it.priority">{{ it.priority }}</span>
+                  <span class="cid">#{{ it.id }}</span><span class="ctitle">{{ it.title }}</span>
+                  <div class="cmeta">{{ it.module_path }}</div>
+                </div>
+              </div>
+
+              <coverage-review :api="api" :flow="caseFlow" v-if="card.type==='coverage'" :review-matrix="assignment?.delivery && card===latestCoverage ? matrixRows : null"
+                :open-deferred="openGuideDeferred && card===latestCoverage" :card="card" :busy="busy" :label="coverageLabel" :historical="card!==latestCoverage" :delegated="!!assignment"
+                @decide="decideTogether" @refresh="refreshMatrix" @recover="recoverMatrix" @refine="refineMatrix" @scenarios="(target,undo)=>refineMatrix(target,undo,'scenarios')"
+                @flows="(target,undo)=>refineMatrix(target,undo,'flows')" @risk="(target,undo)=>refineMatrix(target,undo,'risk')"
+                @impact="(target,undo)=>refineMatrix(target,undo,'impact')"
+                @pause="pauseMatrix" @submit="confirmCoverage" @open="openCase">
+                <template #extraction>
+                  <job-process v-if="m.process?.length || m.steps?.length || m.startedAt" :message="m" embedded></job-process>
+                  <div class="bubble md" v-if="m.text" v-html="renderMd(m.text)" @click="onMdClick"></div>
+                </template>
+                <auto-decisions :card="card"></auto-decisions>
+              </coverage-review>
+              <div v-if="card.type==='case_drafts' && card.recovery && canRetry" class="card generation-recovery">
+                <strong>已生成 {{ card.items.length }} 条草稿，完成 {{ card.recovery.total - card.recovery.missing.length }}/{{ card.recovery.total }} 个测试点</strong>
+                <p>待生成 {{ card.recovery.missing.join('、') }}。可先人工审核下方草稿，已采纳和已丢弃的决定会保留。</p>
+                <el-button type="primary" :disabled="busy" @click="retryJob">继续生成剩余 {{ card.recovery.missing.length }} 个测试点</el-button>
+                <el-button :disabled="busy" @click="skipMissing(card)">跳过失败项</el-button>
+              </div>
+              <!-- 批量用例草稿卡 -->
+              <div v-if="card.type==='case_drafts'" class="card">
+                <draft-review v-if="card.self_review" :card="card" :busy="busy" @ack="acknowledgeReview"></draft-review>
+                <div class="card-title">
+                  <span>生成用例草稿 {{ card.items.length }} 条</span>
+                  <span>
+                    <el-button size="small" type="primary" link
+                               @click="acceptDrafts(card.items.filter(d => !d._state && d._checked), card.attachment_ids)"
+                               :disabled="busy || reviewRequired(card) || !card.items.some(d => !d._state && d._checked)">
+                      采纳已勾选 ({{ card.items.filter(d => !d._state && d._checked).length }})
+                    </el-button>
+                    <el-button size="small" type="primary" link
+                               :disabled="busy || reviewRequired(card) || !card.items.some(d => !d._state)" @click="acceptDrafts(card.items.filter(d => !d._state), card.attachment_ids)">
+                      全部采纳
+                    </el-button>
+                    <el-button size="small" type="primary" link :disabled="busy || !card.items.some(d => !d._state)"
+                               @click="invertDrafts(card.items)">反选</el-button>
+                  </span>
+                </div>
+                <div v-if="card.assertion_coverage?.total" class="assertion-summary" :class="{'cr-warning':card.assertion_coverage.missing.length}">
+                  <b>逐条断言 {{card.assertion_coverage.covered}} / {{card.assertion_coverage.total}}</b>
+                  <span v-if="card.assertion_coverage.missing.length"> · 请点「编辑后采纳」补齐预期或核准等义改写。</span>
+                  <span v-else> · 已核对草稿设计，实际结果仍需执行验证。</span>
+                </div>
+                <div v-for="d in card.items" :key="d.draft_id" :data-draft-id="d.draft_id" tabindex="-1" :class="['draft', d._state]">
+                  <div class="draft-head">
+                    <span v-if="d.point_ids?.length" class="muted">{{ d.point_ids.join(' · ') }}</span>
+                    <el-checkbox v-if="!d._state" v-model="d._checked" @click.stop style="margin-right:2px" />
+                    <span :class="'pri p'+d.priority" @click="d._open = !d._open">{{ d.priority }}</span>
+                    <span class="ctitle" style="flex:1" @click="d._open = !d._open">{{ d.title }}</span>
+                    <el-tag v-if="d.case_deleted" size="small" type="info">用例已删除</el-tag>
+                    <el-tag v-else-if="d._state==='accepted'" size="small" type="success">已入库</el-tag>
+                    <a v-if="d.accepted_case_id && !d.case_deleted" @click="openCase(d.accepted_case_id)">#{{ d.accepted_case_id }}</a>
+                    <el-tag v-if="d._state==='discarded'" size="small" type="info">已丢弃</el-tag>
+                  </div>
+                  <div class="cmeta">
+                    {{ formatHierarchy(d) || '未指定菜单' }} · {{ d.case_type }} · {{ d.stage || '功能测试阶段' }}
+                    <span v-if="d.version"> · {{ d.version }}</span>
+                    <span v-if="d.requirement_ids"> · {{ d.requirement_ids }}</span>
+                  </div>
+                  <details class="design-references draft-proof" v-if="d.assertions?.length || d.source_links?.length" :open="d.assertions?.some(x=>!x.covered)">
+                    <summary>{{d.assertions?.some(x=>!x.covered)?'缺少必测断言，需编辑':'查看条款与依据'}}</summary>
+                    <div v-for="a in d.assertions" :key="a.rule_id">
+                      <b>{{a.point_id}} · {{a.text}}</b>
+                      <div>{{a.source}} · 第 {{a.part_index+1}} 段 · 修订 {{a.revision.slice(0,8)}}</div>
+                      <div v-if="a.covered">第 {{a.step_index+1}} 步预期 · {{a.expected}}</div>
+                      <div v-else-if="a.reviewable" class="decision-needed">第 {{a.candidate_index+1}} 步为等义候选，需人工核准</div>
+                      <div v-else class="decision-needed">未在预期结果中核实该条款</div>
+                      <div v-if="a.review">核准依据 · {{a.review.basis}}（{{a.review.reviewer}}）</div>
+                    </div>
+                    <div v-for="l in d.source_links">
+                      {{l.point_id}} · {{l.role==='constraint'?'限制或例外':'原文'}} · {{l.source}} · {{l.location}} · 修订 {{l.revision.slice(0,8)}}
+                    </div>
+                  </details>
+                  <div v-if="d.quality?.length" class="cr-warning">
+                    <details><summary>质量提示 {{d.quality.length}} 项 · {{d.quality[0]}}</summary>
+                      <div v-for="msg in d.quality.slice(1)">{{msg}}</div>
+                    </details>
+                  </div>
+                  <div v-if="d.bug_ids" class="cr-hint">线上漏测 · {{d.bug_ids}}</div>
+                  <div v-for="s in citations(d)" class="cr-meta">产品依据 · <a :href="s.url" target="_blank" rel="noopener noreferrer">{{s.title}} / {{s.location}} · R{{s.revision}}</a></div>
+                  <div v-if="d.similar && d.similar.length" class="dup">⚠ 相似已有用例：
+                    <a v-for="s in d.similar" :key="s.id" @click="openCase(s.id)">#{{ s.id }} {{ s.title }} · {{s.reason}}</a>
+                  </div>
+                  <div v-if="d._open" class="draft-body">
+                    <div v-if="d.precondition"><b>前置条件：</b>{{ d.precondition }}</div>
+                    <div v-if="d.keywords"><b>关键字：</b>{{ d.keywords }}</div>
+                    <ol><li v-for="(s, si) in d.steps" :key="si">{{ s.step }}<div class="exp">预期：{{ s.expected }}</div></li></ol>
+                  </div>
+                  <div v-if="!d._state" class="draft-ops">
+                    <el-button size="small" type="primary" :disabled="busy || reviewRequired(card)" @click="acceptDrafts([d], card.attachment_ids)">采纳</el-button>
+                    <el-button size="small" :disabled="busy" @click="editDraft(d, card.attachment_ids)">编辑后采纳</el-button>
+                    <el-button size="small" link @click="d._open = !d._open">{{ d._open ? '收起步骤' : '查看步骤' }}</el-button>
+                    <el-button size="small" text :disabled="busy" @click="discardDraft(d)">丢弃</el-button>
+                  </div>
+                </div>
+              </div>
+            </template>
+            </case-step>
+
+            <!-- 确认资料单独成步，收起需求后仍能处理任务和附件。 -->
+            <template v-for="(card, ci) in m.cards" :key="'materials-'+ci">
+              <case-step v-if="['zentao_story','local_prd'].includes(card.type) || (card.type==='document_review' && fileGroups(card).length)" :step="caseFlow?.steps[1]">
+              <section v-if="card.type==='local_prd'" class="card local-prd-actions">
+                <template v-if="card._phase==='confirm' && activeJob?.status==='tasks'">
+                  <el-input v-model="card._note" :disabled="busy" type="textarea" :rows="2" maxlength="2000"
+                    placeholder="补充测试范围或要求（选填）"/>
+                  <el-button type="primary" :disabled="busy" @click="confirmLocalPrd(card)">确认资料并分析</el-button>
+                </template>
+                <small v-else-if="card._phase==='done'">资料已确认</small>
+              </section>
+              <div v-if="card.type==='zentao_story' && (card.tasks.length || activeJob?.status!=='tasks')" class="card task-materials">
                 <div v-if="card.tasks.length" class="dc-section">
                   <div class="dc-label">关联研发任务（{{ card.tasks.length }}）· 勾选需要继续读取的任务</div>
                   <el-checkbox-group v-model="card._taskChecked" :disabled="card._phase !== 'confirm'">
@@ -1218,117 +1349,7 @@
                 </el-button>
               </section>
 
-              <!-- 本次引用清单 -->
-              <div v-if="card.type==='references'" class="card ref-card">
-                <div class="card-title"><span>本次生成引用的任务与文档（{{ card.items.length }}）</span></div>
-                <div v-for="r in card.items" :key="r.attachment_id" class="src-row ok">
-                  <span class="src-icon">{{ srcIcon(r.source_type) }}</span>
-                  <span class="src-type">{{ r.type_label }}</span>
-                  <a v-if="r.url" class="src-title" :href="r.url" target="_blank" rel="noopener" :title="r.url">{{ r.title }}</a>
-                  <span v-else class="src-title">{{ r.title }}</span>
-                  <span class="src-state">{{ r.chars }} 字</span>
-                </div>
-              </div>
-
-              <!-- 已有用例卡 -->
-              <div v-if="card.type==='case_list'" class="card">
-                <div class="card-title">相关已有用例 {{ card.items.length }} 条</div>
-                <div class="case-item" v-for="it in card.items" :key="it.id" @click="openCase(it.id)">
-                  <span :class="'pri p'+it.priority">{{ it.priority }}</span>
-                  <span class="cid">#{{ it.id }}</span><span class="ctitle">{{ it.title }}</span>
-                  <div class="cmeta">{{ it.module_path }}</div>
-                </div>
-              </div>
-
-              <coverage-review :api="api" v-if="card.type==='coverage'" :review-matrix="assignment?.delivery && card===latestCoverage ? matrixRows : null"
-                :open-deferred="openGuideDeferred && card===latestCoverage" :card="card" :busy="busy" :label="coverageLabel" :historical="card!==latestCoverage" :delegated="!!assignment"
-                @decide="decideTogether" @refresh="refreshMatrix" @recover="recoverMatrix" @refine="refineMatrix" @scenarios="(target,undo)=>refineMatrix(target,undo,'scenarios')"
-                @flows="(target,undo)=>refineMatrix(target,undo,'flows')" @risk="(target,undo)=>refineMatrix(target,undo,'risk')"
-                @impact="(target,undo)=>refineMatrix(target,undo,'impact')"
-                @pause="pauseMatrix" @submit="confirmCoverage" @open="openCase"><auto-decisions :card="card"></auto-decisions></coverage-review>
-              <div v-if="card.type==='case_drafts' && card.recovery && canRetry" class="card generation-recovery">
-                <strong>已生成 {{ card.items.length }} 条草稿，完成 {{ card.recovery.total - card.recovery.missing.length }}/{{ card.recovery.total }} 个测试点</strong>
-                <p>待生成 {{ card.recovery.missing.join('、') }}。可先人工审核下方草稿，已采纳和已丢弃的决定会保留。</p>
-                <el-button type="primary" :disabled="busy" @click="retryJob">继续生成剩余 {{ card.recovery.missing.length }} 个测试点</el-button>
-                <el-button :disabled="busy" @click="skipMissing(card)">跳过失败项</el-button>
-              </div>
-              <!-- 批量用例草稿卡 -->
-              <div v-if="card.type==='case_drafts'" class="card">
-                <draft-review v-if="card.self_review" :card="card" :busy="busy" @ack="acknowledgeReview"></draft-review>
-                <div class="card-title">
-                  <span>生成用例草稿 {{ card.items.length }} 条</span>
-                  <span>
-                    <el-button size="small" type="primary" link
-                               @click="acceptDrafts(card.items.filter(d => !d._state && d._checked), card.attachment_ids)"
-                               :disabled="busy || reviewRequired(card) || !card.items.some(d => !d._state && d._checked)">
-                      采纳已勾选 ({{ card.items.filter(d => !d._state && d._checked).length }})
-                    </el-button>
-                    <el-button size="small" type="primary" link
-                               :disabled="busy || reviewRequired(card) || !card.items.some(d => !d._state)" @click="acceptDrafts(card.items.filter(d => !d._state), card.attachment_ids)">
-                      全部采纳
-                    </el-button>
-                    <el-button size="small" type="primary" link :disabled="busy || !card.items.some(d => !d._state)"
-                               @click="invertDrafts(card.items)">反选</el-button>
-                  </span>
-                </div>
-                <div v-if="card.assertion_coverage?.total" class="assertion-summary" :class="{'cr-warning':card.assertion_coverage.missing.length}">
-                  <b>逐条断言 {{card.assertion_coverage.covered}} / {{card.assertion_coverage.total}}</b>
-                  <span v-if="card.assertion_coverage.missing.length"> · 请点「编辑后采纳」补齐预期或核准等义改写。</span>
-                  <span v-else> · 已核对草稿设计，实际结果仍需执行验证。</span>
-                </div>
-                <div v-for="d in card.items" :key="d.draft_id" :data-draft-id="d.draft_id" tabindex="-1" :class="['draft', d._state]">
-                  <div class="draft-head">
-                    <span v-if="d.point_ids?.length" class="muted">{{ d.point_ids.join(' · ') }}</span>
-                    <el-checkbox v-if="!d._state" v-model="d._checked" @click.stop style="margin-right:2px" />
-                    <span :class="'pri p'+d.priority" @click="d._open = !d._open">{{ d.priority }}</span>
-                    <span class="ctitle" style="flex:1" @click="d._open = !d._open">{{ d.title }}</span>
-                    <el-tag v-if="d.case_deleted" size="small" type="info">用例已删除</el-tag>
-                    <el-tag v-else-if="d._state==='accepted'" size="small" type="success">已入库</el-tag>
-                    <a v-if="d.accepted_case_id && !d.case_deleted" @click="openCase(d.accepted_case_id)">#{{ d.accepted_case_id }}</a>
-                    <el-tag v-if="d._state==='discarded'" size="small" type="info">已丢弃</el-tag>
-                  </div>
-                  <div class="cmeta">
-                    {{ formatHierarchy(d) || '未指定菜单' }} · {{ d.case_type }} · {{ d.stage || '功能测试阶段' }}
-                    <span v-if="d.version"> · {{ d.version }}</span>
-                    <span v-if="d.requirement_ids"> · {{ d.requirement_ids }}</span>
-                  </div>
-                  <details class="design-references draft-proof" v-if="d.assertions?.length || d.source_links?.length" :open="d.assertions?.some(x=>!x.covered)">
-                    <summary>{{d.assertions?.some(x=>!x.covered)?'缺少必测断言，需编辑':'查看条款与依据'}}</summary>
-                    <div v-for="a in d.assertions" :key="a.rule_id">
-                      <b>{{a.point_id}} · {{a.text}}</b>
-                      <div>{{a.source}} · 第 {{a.part_index+1}} 段 · 修订 {{a.revision.slice(0,8)}}</div>
-                      <div v-if="a.covered">第 {{a.step_index+1}} 步预期 · {{a.expected}}</div>
-                      <div v-else-if="a.reviewable" class="decision-needed">第 {{a.candidate_index+1}} 步为等义候选，需人工核准</div>
-                      <div v-else class="decision-needed">未在预期结果中核实该条款</div>
-                      <div v-if="a.review">核准依据 · {{a.review.basis}}（{{a.review.reviewer}}）</div>
-                    </div>
-                    <div v-for="l in d.source_links">
-                      {{l.point_id}} · {{l.role==='constraint'?'限制或例外':'原文'}} · {{l.source}} · {{l.location}} · 修订 {{l.revision.slice(0,8)}}
-                    </div>
-                  </details>
-                  <div v-if="d.quality?.length" class="cr-warning">
-                    <details><summary>质量提示 {{d.quality.length}} 项 · {{d.quality[0]}}</summary>
-                      <div v-for="msg in d.quality.slice(1)">{{msg}}</div>
-                    </details>
-                  </div>
-                  <div v-if="d.bug_ids" class="cr-hint">线上漏测 · {{d.bug_ids}}</div>
-                  <div v-for="s in citations(d)" class="cr-meta">产品依据 · <a :href="s.url" target="_blank" rel="noopener noreferrer">{{s.title}} / {{s.location}} · R{{s.revision}}</a></div>
-                  <div v-if="d.similar && d.similar.length" class="dup">⚠ 相似已有用例：
-                    <a v-for="s in d.similar" :key="s.id" @click="openCase(s.id)">#{{ s.id }} {{ s.title }} · {{s.reason}}</a>
-                  </div>
-                  <div v-if="d._open" class="draft-body">
-                    <div v-if="d.precondition"><b>前置条件：</b>{{ d.precondition }}</div>
-                    <div v-if="d.keywords"><b>关键字：</b>{{ d.keywords }}</div>
-                    <ol><li v-for="(s, si) in d.steps" :key="si">{{ s.step }}<div class="exp">预期：{{ s.expected }}</div></li></ol>
-                  </div>
-                  <div v-if="!d._state" class="draft-ops">
-                    <el-button size="small" type="primary" :disabled="busy || reviewRequired(card)" @click="acceptDrafts([d], card.attachment_ids)">采纳</el-button>
-                    <el-button size="small" :disabled="busy" @click="editDraft(d, card.attachment_ids)">编辑后采纳</el-button>
-                    <el-button size="small" link @click="d._open = !d._open">{{ d._open ? '收起步骤' : '查看步骤' }}</el-button>
-                    <el-button size="small" text :disabled="busy" @click="discardDraft(d)">丢弃</el-button>
-                  </div>
-                </div>
-              </div>
+              </case-step>
             </template>
           </div>
           <div v-if="interruptTurn || (!chatting && inProgress(activeJob?.status))" class="steps job-progress" role="status">
@@ -1345,7 +1366,9 @@
               {{activeJob?.status==='interrupted'?'继续处理':'重试'}}
             </el-button>
           </div>
-          <job-process v-if="!chatting && runningProcess?.process.length && inProgress(activeJob?.status)" :message="runningProcess"></job-process>
+          <case-step v-if="!chatting && runningProcess?.process.length && inProgress(activeJob?.status)" :step="caseFlow?.active">
+            <job-process :message="runningProcess" embedded></job-process>
+          </case-step>
           <div v-if="activeJob && !chatting && !ztLoading && !inProgress(activeJob.status)" :key="activeJob.id" class="job-rating" @paste.stop="pastePhoto"
                @dragover.stop.prevent @drop.stop.prevent="addPhotos($event.dataTransfer.files)" role="group" aria-label="对话结果评分">
             <strong>结果评分</strong>
@@ -2038,6 +2061,7 @@
 <script src="/static/bugs.js"></script>
 <link rel="stylesheet" href="/static/platform.css">
 <link rel="stylesheet" href="/static/workbench.css">
+<link rel="stylesheet" href="/static/chat-layout.css">
 <link rel="stylesheet" href="/static/support.css">
 <link rel="stylesheet" href="/static/model-modes.css">
 <link rel="stylesheet" href="/static/model-settings.css">

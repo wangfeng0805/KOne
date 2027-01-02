@@ -79,7 +79,7 @@ const receipt=Buffer.from(JSON.stringify({total:1,events:[model]})).toString('ba
     await group.getByText(/生成参考/).first().waitFor()
     const filter=timeline.getByRole('button',{name:'只看来源'})
     const all=timeline.getByRole('button',{name:'全部步骤'})
-    const setup=timeline.getByText('核对任务设置',{exact:true})
+    const setup=timeline.locator('.jp-body').getByText('核对任务设置',{exact:true})
     await setup.waitFor()
     await filter.click()
     assert.equal(await filter.getAttribute('aria-pressed'),'true')

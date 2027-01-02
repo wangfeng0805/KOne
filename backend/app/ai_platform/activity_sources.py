@@ -104,7 +104,7 @@ def guide_pin(key: str, text: str) -> str:
     return f"guide:{key}:" + _pin(text)
 
 
-def _guide(keys: list[str]) -> dict:
+def _guide(keys: list[str], *, include_text=False) -> dict:
     from ..services.operation_guide import BY_ID
     found = {}
     for key in keys:
@@ -118,6 +118,8 @@ def _guide(keys: list[str]) -> dict:
         for label, text in (("仅标题", title), ("章节摘要", summary), ("完整步骤", full)):
             if key == guide_pin(chapter["id"], text):
                 found[key] = dict(kind="guide", title=title, usage="context", location=label)
+                if include_text:
+                    found[key]["body_text"] = text
                 break
     return found
 
@@ -182,12 +184,15 @@ def _editor(db: Session, user, keys: Iterable[str], *, prior=False) -> dict:
     return found
 
 
-def details(db: Session, username: str, scene: str, refs: list | tuple) -> dict:
+def details(db: Session, username: str, scene: str, refs: list | tuple, *,
+            run_id: str | None = None, index: int | None = None) -> dict:
+    from ..services import source_reader
+
     # Preserve input order. Old or malformed pins are counted without displaying their contents.
     keys = list(dict.fromkeys(k for k in refs if isinstance(k, str)))
     found = {}
     if scene in ("guide.answer", "guide.image"):
-        found = _guide(keys)
+        found = _guide(keys, include_text=index is not None)
     elif keys and all(k.startswith("home:") for k in keys):
         # Home uploads are ephemeral. No filename, path, or text is persisted.
         for key in keys:
@@ -205,16 +210,34 @@ def details(db: Session, username: str, scene: str, refs: list | tuple) -> dict:
             user = acl.actor(db, username)
             jobs = roles(db, user) if user else []
             if not user or (user.role != "admin" and "QA" not in jobs and "PM" not in jobs):
+                if index is not None:
+                    raise source_reader.unavailable()
                 return dict(sources=[], unavailable=len(refs))
             if user.role != "admin" and "QA" not in jobs:
                 scope = "product_review"
             if editor:
                 found = _editor(db, user, keys)
                 if not found:
+                    if index is not None:
+                        raise source_reader.unavailable()
                     return dict(sources=[], unavailable=len(refs))
         found.update(resolve(db, username, keys, scope))
         if scene == "kasiqa.analyze" and any(k.startswith("prior:") for k in keys):
             if user := acl.reader(db, username):
                 found.update(_editor(db, user, keys, prior=True))
+    # Positions in the original attempt never change when permission to a sibling is revoked.
+    for position, key in enumerate(keys):
+        if key not in found or not run_id:
+            continue
+        item = found[key]
+        ref = key.removeprefix("learn:")
+        if not (ref.startswith(("archive:", "prior:", "guide:", "br:")) or
+                (ref.startswith("ek:") and item.get("id") == ref)):
+            continue
+        if index == position:
+            return source_reader.reference(db, ref, item)
+        item["reader"] = f"/api/platform/my-activity/{run_id}/sources/{position}"
+    if index is not None:
+        raise source_reader.unavailable()
     unknown = len(keys) - len(found) + sum(not isinstance(k, str) for k in refs)
     return dict(sources=[found[k] for k in keys if k in found], unavailable=unknown)

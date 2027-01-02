@@ -24,10 +24,95 @@ window.AiActivity = (() => {
   // render public fields, never URLs, markdown or arbitrary event payloads.
   const kinds={document:'文档',prd:'PRD',story:'需求',knowledge:'知识库',case:'用例',rule:'规则',archive:'归档',guide:'手册'}
   const uses={read:'已读取',match:'检索命中',context:'生成参考',cite:'已引用',reuse:'已复用'}
+  const readerPath=/^\/api\/(?:jobs\/[a-z0-9_-]{1,32}\/process\/[a-f0-9]{32}|platform\/my-activity\/[a-z0-9_-]{1,32})\/sources\/\d{1,5}$/i
+  const DocumentReader={
+    props:['source'],
+    emits:['close'],
+    setup(p,{emit}){
+      const {api}=Vue.inject('activityAccess')
+      const dialog=ref(null),body=ref(null),mark=ref(null),doc=ref(null),failed=ref(false)
+      let request
+      const content=computed(()=>{
+        const {body_text:text,offset}=doc.value
+        if(!Number.isSafeInteger(offset)||offset<0||offset>=text.length||(!offset&&!p.source.location))return [text]
+        const line=text.indexOf('\n',offset)
+        const end=Math.min(line<0?text.length:line,offset+300)
+        return [text.slice(0,offset),text.slice(offset,end),text.slice(end)]
+      })
+      function locate(){mark.value?.scrollIntoView({block:'center'})}
+      async function load(){
+        failed.value=false
+        const ctl=request=new AbortController()
+        try{
+          const data=await api(p.source.reader,{quiet:true,cache:'no-store',signal:ctl.signal})
+          if(ctl.signal.aborted)return
+          if(typeof data?.body_text!=='string'||!data.body_text)failed.value=true
+          else{
+            doc.value=data
+            await Vue.nextTick()
+            locate()
+          }
+        }catch{
+          if(!ctl.signal.aborted)failed.value=true
+        }
+      }
+      Vue.onMounted(()=>{dialog.value.showModal();load()})
+      onBeforeUnmount(()=>{request?.abort();dialog.value?.close()})
+      return {dialog,body,mark,doc,failed,content,load,locate,close:()=>emit('close')}
+    },
+    template:`
+      <teleport to="body">
+        <dialog ref="dialog" class="aia-reader" aria-label="查看资料" @cancel.prevent="close" @keydown.esc.stop>
+          <div class="aia-reader-head">
+            <strong>查看资料</strong>
+            <button type="button" autofocus @click="close">关闭</button>
+          </div>
+          <div class="aia-reader-title">{{source.title}}<span v-if="source.revision"> · R{{source.revision}}</span></div>
+          <div v-if="source.location" class="aia-reader-location">{{source.location}}</div>
+          <div v-if="failed" class="aia-reader-feedback" role="alert">
+            暂时无法查看，请核对资料版本和查看权限。
+            <button type="button" @click="load">重试</button>
+          </div>
+          <div v-else-if="!doc" class="aia-reader-feedback" role="status">正在核对资料版本和权限…</div>
+          <template v-else>
+            <div class="aia-reader-controls">
+              <span>{{doc.partial?'仅显示已读取的部分内容':'已读取的资料'}} · 脱敏文本</span>
+              <button v-if="content[1]" type="button" @click="locate">定位引用</button>
+              <button type="button" @click="body.scrollTop=0">回到开头</button>
+            </div>
+            <div ref="body" class="aia-reader-text" tabindex="0">{{content[0]}}<mark v-if="content[1]" ref="mark">{{content[1]}}</mark>{{content[2]}}</div>
+          </template>
+        </dialog>
+      </teleport>`
+  }
+  // The same authorized pin may also be opened from the owning card. Never
+  // match a document by title, or substitute an unversioned URL from the card.
+  const CardSource={
+    props:{message:Object,passage:String,upload:Boolean},
+    components:{DocumentReader},
+    setup(p){
+      const access=Vue.inject('activityAccess',null)
+      const open=ref(false)
+      const source=computed(()=>{
+        const sources=p.message.process?.flatMap(row=>row.sources||[])||[]
+        const matches=sources.filter(s=>p.upload ? s.kind==='prd'&&s.usage==='read' : p.passage&&s.id===p.passage)
+        if((!p.upload||matches.length===1)&&access?.api&&readerPath.test(matches[0]?.reader))return matches[0]
+      })
+      watch(source,()=>open.value=false)
+      if(access)watch([access.canQA,access.libraryId],()=>open.value=false)
+      return {source,open}
+    },
+    template:`<template v-if="source">
+      <button class="aia-card-source" type="button" aria-haspopup="dialog" @click="open=true"><slot/> ↗</button>
+      <document-reader v-if="open" :source="source" @close="open=false"/>
+    </template><slot v-else/>`
+  }
   const Sources={
+    components:{DocumentReader},
     props:['sources','total','locate'],
     setup(p){
       const access=Vue.inject('activityAccess',null)
+      const reading=ref(null)
       const more=ref(false), selected=ref(null), preview=ref(null), message=ref('')
       const groups=computed(()=>{
         const map=new Map()
@@ -49,10 +134,18 @@ window.AiActivity = (() => {
       }
       const canView=s=>!!p.locate || (access?.canQA.value && s.kind==='case' &&
         Number.isSafeInteger(s.id) && s.id>0 && Number.isSafeInteger(s.revision) && s.revision>0)
+      const canRead=s=>!!access?.api && typeof s.reader==='string' && readerPath.test(s.reader)
+      function unavailable(s){
+        if(s.unavailable==='未记录原版本')return s.unavailable
+        if(s.location==='编辑中的草稿'||s.title.startsWith('本次上传的 '))return '未保存本次正文'
+        if(s.kind==='knowledge'&&s.title==='已核准的问答摘要')return '仅提供摘要'
+        return ''
+      }
       const box=ref(null)
       let request
       function close(){
         request?.abort()
+        reading.value=null
         selected.value=null
         preview.value=null
         message.value=''
@@ -60,6 +153,8 @@ window.AiActivity = (() => {
       // Polling recreates every row. Retain a preview only while the same
       // authorized case and revision still appear in this step.
       watch(()=>p.sources,rows=>{
+        if(reading.value&&!rows?.some(s=>s.reader===reading.value.reader&&s.revision===reading.value.revision&&
+          s.title===reading.value.title&&s.location===reading.value.location))close()
         if(!selected.value)return
         const current=rows?.find(s=>s.kind==='case' && s.id===selected.value.id &&
           s.revision===selected.value.revision && s.title===selected.value.title && s.usage===selected.value.usage)
@@ -89,7 +184,7 @@ window.AiActivity = (() => {
           if(!ctl.signal.aborted)message.value='暂时无法查看此用例，请核对当前权限和版本。'
         }
       }
-      return {groups,more,hidden,name,canView,view,close,selected,preview,message,box}
+      return {groups,more,hidden,name,canRead,reading,unavailable,canView,view,close,selected,preview,message,box}
     },
     template:`
       <div v-if="groups.length" class="aia-sources">
@@ -100,7 +195,9 @@ window.AiActivity = (() => {
               <button v-if="canView(s)" type="button" class="aia-chip" :aria-expanded="locate?null:selected===s" @click="view(s)">
                 {{name(s)}} <span aria-hidden="true">{{locate?'↓':selected===s?'−':'＋'}}</span>
               </button>
-              <span v-else class="aia-chip">{{name(s)}}</span>
+              <button v-else-if="canRead(s)" type="button" class="aia-chip aia-doc-link" aria-haspopup="dialog"
+                :title="'查看资料 · '+s.title" @click="close();reading=s">{{name(s)}} <span aria-hidden="true">↗</span></button>
+              <span v-else class="aia-chip">{{name(s)}}<template v-if="unavailable(s)"> · {{unavailable(s)}}</template></span>
             </template>
           </div>
           <div ref="box" v-if="selected&&rows.includes(selected)" class="aia-preview">
@@ -118,6 +215,7 @@ window.AiActivity = (() => {
         </div>
         <button v-if="hidden" type="button" class="aia-link" :aria-expanded="more" @click="close();more=!more">{{more?'收起更多':'再显示 '+hidden+' 项'}}</button>
         <span v-if="total>sources.length">另有 {{total-sources.length}} 项未列出</span>
+        <document-reader v-if="reading" :source="reading" @close="close"/>
       </div>`
   }
   // A receipt is not a lasting grant. Resolve on demand and clear on close.
@@ -184,7 +282,9 @@ window.AiActivity = (() => {
           const rows=p.archives.map(s=>({kind:'archive',title:'[文档'+s.index+'] '+s.title,
             usage:'context',location:[s.doc_updated_at?.slice(0,10),s.status_label].filter(Boolean).join(' · ')}))
           if(p.result?.prior_prd)rows.push(p.result.prior_prd)
-          return rows
+          const call=data.value?.events.findLast(e=>e.status==='ok'&&e.id&&e.references===rows.length&&
+            ['历史文档分析','合成现行 PRD'].includes(e.label))
+          return call?rows.map((s,i)=>({...s,reader:'/api/platform/my-activity/'+call.id+'/sources/'+i})):rows
         }
         return p.sources
       })
@@ -304,5 +404,5 @@ window.AiActivity = (() => {
         </div>
       </el-drawer>`
   }
-  return {attach,Drawer,Receipt,Related,Sources,receiptOf:body=>body?.[key] ? {[key]:body[key]} : null}
+  return {attach,Drawer,Receipt,Related,Sources,CardSource,receiptOf:body=>body?.[key] ? {[key]:body[key]} : null}
 })()

@@ -194,9 +194,14 @@ node backend/tests/operation-guide.cjs
 
 用 `KONE-REG-321` 至 `KONE-REG-325` 核对来源。准备两条可区分的历史用例、一份退款 PRD 和可撤权的知识库文档，比较检索命中、生成参考、实际引用及复用结果。模拟版本变化、撤权、无明细的旧任务和只有摘要权限的账号。用两个账号交叉检查个人调用与任务权限。个人项目和产品工作空间各用独立授权的虚构文件。
 
+用 `KONE-REG-332` 至 `KONE-REG-334` 复核小卡在宽屏、窄屏与全域下的可操作性。逐步比对导航、同名内容和已完成数，覆盖等待确认、跳过、重试与生成后待审核。打开文档核对记录版本和位置。保持来源标签打开，模拟撤权或换版后再次点击，检查服务端拒绝返回正文。
+
 ```bash
-(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_activity_sources.py tests/test_process_sources.py tests/test_operation_guide.py tests/test_guide_updates.py)
+(cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_activity_sources.py tests/test_process_sources.py tests/test_source_reader.py tests/test_operation_guide.py tests/test_guide_updates.py)
 node backend/tests/ai-process.cjs
+node backend/tests/chat-layout.cjs
+node backend/tests/case-progress.cjs
+node backend/tests/source-reader.cjs
 KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/ai-source-flow.cjs
 node backend/tests/archive-knowledge.cjs
 node backend/tests/operation-guide.cjs

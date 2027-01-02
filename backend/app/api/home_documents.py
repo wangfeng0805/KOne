@@ -10,7 +10,7 @@ from ..db import get_db
 from ..services.ai_safety import check_request
 from ..models import Library, User
 from ..services import home_documents as documents
-from ..services import external_docs, jobs, object_storage, work_skills
+from ..services import external_docs, job_process, jobs, object_storage, process_sources, work_skills
 from ..services.audit import record
 from ..services.auth import current_user, require_qa
 
@@ -68,7 +68,12 @@ def create_prd_job(response: Response, file: UploadFile = File(...),
     job.state.update(library_id=library_id, skill_ids=skill_ids)
     card = dict(type="local_prd", filename=name, characters=len(text), preview=text[:500],
                 library_id=library_id, attachment_ids=[attachment.id], _phase="confirm")
-    jobs.append(job, "已读取上传的 PRD，请核对分析资料。", [card])
+    # The tester can verify the uploaded text before granting permission to analyze.
+    with job_process.capture(lambda _: None):
+        job_process.mark("读取上传的 PRD", f"已读取 {len(text)} 字。",
+                         sources=process_sources.collect(db, job, "read", [process_sources.document(job, attachment.id)]))
+        jobs.append(job, "已读取上传的 PRD，请核对分析资料。", [card],
+                    process=job_process.finish("需求已读取，请确认资料"))
     record(db, user.username, "上传 PRD 编写用例", job.id)
     db.commit()
     return dict(job_id=job.id, status=job.status)

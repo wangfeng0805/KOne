@@ -376,7 +376,8 @@ async function main({page,origin,token,errors,questions}) {
     const upload=page.waitForResponse(origin+'/api/home/documents/test-job');
     await button('上传并核对',picker).click();
     const {job_id}=await (await upload).json();
-    const pending=page.locator('.local-prd-card:visible').filter({hasText:name});
+    await page.locator('.local-prd-card:visible').filter({hasText:name}).waitFor();
+    const pending=page.locator('[data-case-step="2"] .local-prd-actions:visible');
     await button('确认资料并分析',pending).waitFor();
     await button('首页',page.locator('.workspace-nav')).click();
     await home.waitFor();
