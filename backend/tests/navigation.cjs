@@ -74,7 +74,7 @@ const {once}=require('node:events');
       ].map(item=>item.label),user);
       for(const label of expected)assert.ok(labels.includes(label),'missing '+label);
       assert.equal(labels.length,new Set(labels).size);
-      for(const label of ['系统操作指引','提意见','本地记忆','我的记忆','我的意见','传统风格','AI Native 风格','AI 处理过程','产品知识问答'])
+      for(const label of ['系统操作指引','提意见','设备管理','工具下载','本地记忆','我的记忆','我的意见','传统风格','AI Native 风格','AI 处理过程','产品知识问答'])
         assert.ok(labels.includes(label),'missing '+label);
       for(const label of ['数据备份','Agent 启停','自动化测试','退出登录'])assert.ok(!labels.includes(label));
       console.log(user.username,labels.length,'commands including',expected.length,'platform/delivery destinations');
@@ -108,9 +108,23 @@ const {once}=require('node:events');
     await button('个人设置').click();
     await menu.getByRole('menuitem').first().waitFor();
     assert.deepEqual(await menu.getByRole('menuitem').allInnerTexts().then(rows=>rows.map(s=>s.replace('✓','').trim())),
-      ['本地记忆','我的记忆','我的意见','传统风格','AI Native 风格','退出登录']);
+      ['设备管理','工具下载','本地记忆','我的记忆','我的意见','传统风格','AI Native 风格','退出登录']);
     await button('个人设置').click();
     await menu.waitFor({state:'hidden'});
+    await personal('工具下载');
+    const tools=dialog('工具下载');
+    await tools.getByText('暂未发布',{exact:true}).first().waitFor();
+    assert.equal(await tools.getByRole('link').count(),1);
+    await tools.getByRole('link',{name:/语雀助手/}).waitFor();
+    const inventory='**/api/workspace-device/installers';
+    await page.route(inventory,route=>route.abort(),{times:1});
+    await button('重新检查',tools).click();
+    await tools.getByText('获取安装包列表失败').waitFor();
+    await page.route(inventory,route=>route.fulfill({json:['windows','mac-arm64']}),{times:1});
+    await button('重新检查',tools).click();
+    await tools.getByRole('link',{name:/Windows/}).waitFor();
+    assert.equal(await tools.getByRole('link').count(),3);
+    await checkDialog('工具下载');
     const admin=await audit(user);
     for(const label of ['导入用例','新建用例','写用例','写 PRD','查版本状态','新建 PRD','管理语雀与飞书文档','发起在线评审','任务协作','需求全景','验收依据','协同复核'])
       assert.ok(admin.includes(label),'missing '+label);
@@ -186,6 +200,8 @@ const {once}=require('node:events');
     await home.waitFor();
     const prompt=home.locator('.hc-composer textarea');
     assert.match(await prompt.getAttribute('placeholder'),/^写 PRD、/);
+    await command('工具下载');
+    await checkDialog('工具下载');
     const member=await audit(pm.user);
     for(const label of ['用户与角色','新建用户','系统参数配置','意见管理','操作日志','导入用例','写用例','测试用例库','测试执行中心','模型配置'])
       assert.ok(!member.includes(label),'unexpected '+label);

@@ -96,6 +96,8 @@
         </template>
       </el-dropdown>
     </el-header>
+    <tool-downloads v-if="downloadsOpen" @close="downloadsOpen=false"
+      @devices="downloadsOpen=false; onUserCmd('devices')"></tool-downloads>
     <lan-manager v-if="lan.s.open"></lan-manager>
     <product-workspace v-if="pw.s.open" :ctrl="pw"></product-workspace>
     <collaboration-center v-if="desk.collab.enabled" :ctrl="desk.collab"></collaboration-center>

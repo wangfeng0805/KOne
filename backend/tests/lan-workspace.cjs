@@ -1,7 +1,7 @@
 // Real HTTP UI and outbound WebSocket. Only DNS, OS selection and native approval use fixtures.
 const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
-const {spawn}=require('node:child_process');
+const {spawn,execFileSync}=require('node:child_process');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {createInterface}=require('node:readline');
 const {once}=require('node:events');
@@ -49,6 +49,35 @@ uvicorn.Server(uvicorn.Config(app,log_level='warning')).run(sockets=[s])`);
    await page.goto(origin);
    assert.equal(await page.evaluate(()=>window.isSecureContext),false);
    const click=(name,root=page)=>root.getByRole('button',{name,exact:true}).click();
+   await click('个人设置');
+   await page.getByRole('menuitem',{name:'工具下载',exact:true}).click();
+   const tools=page.getByRole('dialog',{name:'工具下载'});
+   const links=tools.getByRole('link');
+   await tools.getByRole('link',{name:/Windows/}).waitFor();
+   assert.equal(await links.count(),3);
+   if(env.KONE_UI_OUTPUT)await page.screenshot({path:path.join(env.KONE_UI_OUTPUT,'downloads.png')});
+   for(const [label,file] of [[/Windows/,'KasiOne-Setup.exe'],[/Mac/,'KasiOne-AppleSilicon.dmg'],[/语雀助手/,'kasiqa-yuque-extension.zip']]){
+     const download=page.waitForEvent('download');
+     await tools.getByRole('link',{name:label}).click();
+     const item=await download;
+     assert.equal(item.suggestedFilename(),file);
+     const saved=await item.path();
+     if(file.endsWith('.zip')){
+       execFileSync(env.KASI_PYTHON||'python3',['-c',`
+from zipfile import ZipFile
+import json,sys
+with ZipFile(sys.argv[1]) as package, ZipFile(sys.argv[2]) as base:
+    assert package.testzip() is None
+    assert json.loads(package.read('chrome-yuque/workbench.json'))=={'origin':sys.argv[3]}
+    assert all(package.read(name)==base.read(name) for name in base.namelist())
+`,saved,path.join(__dirname,'../../frontend',file),origin]);
+     }else assert.equal(fs.readFileSync(saved,'utf8'),'fixture');
+   }
+   await page.setViewportSize({width:360,height:680});
+   assert(await tools.evaluate(el=>el.scrollWidth<=el.clientWidth));
+   await click('设备管理',tools);
+   await click('关闭',page.locator('.lan-modal[open]'));
+   await page.setViewportSize({width:1366,height:900});
    await click('新建项目',page.locator('.hcx-rail'));
    const dlg=page.locator('.hcx-dialog:visible');
    await dlg.getByLabel('项目名称').fill('内网样例');

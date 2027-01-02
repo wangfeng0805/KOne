@@ -7,7 +7,7 @@
 
 | PRD 规则 | 后端自动化（`backend/tests/`） | 浏览器自动化（`backend/tests/`） | L2 回归用例 | 真实联调 / 覆盖缺口 |
 |---|---|---|---|---|
-| `R-WS-01` 首页、个人设置与双风格分流 | `test_platform.py`, `test_workbench_roles.py`, `test_personal_story.py`, `test_operation_guide.py` | `ai-home-source.cjs`, `zentao-input.cjs`, `p0-workbench.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs`, `navigation.cjs` | `KONE-REG-01`, `KONE-REG-212`, `KONE-REG-213`, `KONE-REG-233` | 核对两种风格下的返回路径、个人菜单及自测与授权委派 |
+| `R-WS-01` 首页、个人设置与双风格分流 | `test_platform.py`, `test_workbench_roles.py`, `test_personal_story.py`, `test_operation_guide.py` | `ai-home-source.cjs`, `zentao-input.cjs`, `p0-workbench.cjs`, `home-parallel.cjs`, `home-queue-flow.cjs`, `navigation.cjs`, `lan-workspace.cjs` | `KONE-REG-01`, `KONE-REG-212`, `KONE-REG-213`, `KONE-REG-233` | 核对两种风格下的返回路径、个人菜单、三项工具下载、缺包提示及自测与授权委派 |
 | `R-WS-02` 用户与角色、账号权限 | `test_workbench_roles.py`, `test_role_context.py` | `p0-workbench.cjs`, `navigation.cjs` | `KONE-REG-02`, `KONE-REG-234` | 新建用户并修改岗位后刷新回读，核对管理权限未变化 |
 | `R-WS-03` 服务端权限隔离 | `test_platform.py`, `test_workbench_roles.py`, `test_support.py` | `ai-role-preferences.cjs`, `navigation.cjs` | `KONE-REG-02`, `KONE-REG-234`, `KONE-REG-235`, `KONE-REG-236` | 核对菜单、命令与接口权限，普通账号仅看本人统计 |
 | `R-WS-04` 只读 Agent 工具拦截 | `test_platform.py`, `test_product_eval.py` | `p0-workbench.cjs` | `KONE-REG-25` | 无显著缺口 |

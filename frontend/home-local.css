@@ -77,3 +77,16 @@
 .wd-update .lan-line button:first-of-type{margin-left:auto}
 .wd-update small{display:block;margin-top:5px;color:#526680}
 .wd-update a{color:#2055bb;text-underline-offset:3px}
+
+.tool-downloads{box-sizing:border-box;width:min(540px,94vw);padding:18px 22px;font-size:14px;line-height:1.55}
+.tool-downloads header{margin:0 0 14px;font-size:16px}
+.tool-downloads h4{font-size:15px;margin:0}
+.tool-downloads section+section{border-top:1px solid #dbe4f1;padding-top:12px;margin-top:16px}
+.tool-downloads p,.tool-downloads .lan-line:not(header){color:#51647e;font-size:13px;margin:6px 0}
+.tool-downloads small,.tool-row>span{display:block;color:#60718a;font-size:12px}
+.tool-downloads>small{color:#875114;margin-top:14px}
+.tool-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;overflow-wrap:anywhere}
+.tool-row>a{border-radius:7px;padding:6px 16px;background:#2257cc;color:#fff;text-decoration:none;font-size:13px;font-weight:600}
+.tool-row>a:hover{background:#1646af}
+.tool-row>a,.tool-row>span{flex:none}
+@media(max-width:450px){.tool-downloads{padding:14px}.tool-row>a{padding:6px 12px}}

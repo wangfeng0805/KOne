@@ -43,6 +43,14 @@ window.WorkspaceDevice = (() => {
   // permission grant. The owner must still scan with a fresh scoped ticket.
   request.update=version=>localPost('update',version==='check'?{check:true}:{version});
   request.probe=()=>localPost('challenge',{});
+  request.installerBase='/api/workspace-device/installers';
+  request.installers=async()=>{
+    const response=await fetch(request.installerBase,{cache:'no-store',credentials:'same-origin',
+      signal:AbortSignal.timeout(8000)});
+    const items=await response.json();
+    if(!response.ok||!Array.isArray(items))throw new Error('安装包列表暂不可用');
+    return items;
+  };
   return request;
 })();
 
@@ -59,7 +67,7 @@ window.WorkspaceInstaller={
     const platform=ref(mac?'mac-arm64':'windows');
     const supported=ref(/Win/.test(navigator.platform)||(mac&&navigator.maxTouchPoints<2));
     const available=ref(null), pairing=ref(false), downloading=ref(false), detected=ref(false);
-    const base='/api/workspace-device/installers';
+    const base=window.WorkspaceDevice.installerBase;
     const desktop=ref(),progress=ref(null),sending=ref(false),error=ref(''),online=ref(true);
     async function upgrade(version){
       if(sending.value)return;
@@ -74,9 +82,7 @@ window.WorkspaceInstaller={
     let alive=true, probing=false, timer, manuallySelected=false;
     async function inventory(){
       try{
-        const response=await fetch(base,{cache:'no-store',credentials:'same-origin'});
-        const items=await response.json();
-        available.value=Array.isArray(items)?items:[];
+        available.value=await window.WorkspaceDevice.installers();
       }catch{available.value=[]}
     }
     async function check(){
@@ -192,4 +198,54 @@ window.WorkspaceInstallHelp={
     <summary>安装与连接帮助<span v-if="lan?.enabled"> · {{lan.active.value?.name||"内网设备"}} · 切换设备</span></summary>
     <workspace-installer v-if="open" :busy="busy" :connected="true" @ready="$emit('refresh')"/>
   </details>`
+};
+
+// This entry only reads the public inventory. Opening it never contacts a desktop.
+window.ToolDownloads={
+  emits:['close','devices'],
+  setup(){
+    const dialog=Vue.ref(null),available=Vue.ref(null),failed=Vue.ref(false);
+    const packages=[
+      {id:'windows',name:'Windows x64',file:'KasiOne-Setup.exe'},
+      {id:'mac-arm64',name:'Mac · Apple M 系列芯片',file:'KasiOne-AppleSilicon.dmg'}
+    ];
+    async function refresh(){
+      available.value=null;
+      failed.value=false;
+      try{available.value=await window.WorkspaceDevice.installers()}
+      catch{failed.value=true;available.value=[]}
+    }
+    Vue.onMounted(()=>{dialog.value.showModal();refresh()});
+    return {dialog,packages,available,failed,refresh,base:window.WorkspaceDevice.installerBase,
+      lan:Vue.inject('workspaceLan').enabled};
+  },
+  template:`
+    <dialog ref="dialog" class="lan-modal tool-downloads" aria-label="工具下载" @close="$emit('close')">
+      <header class="lan-line"><h3>工具下载</h3><button type="button" @click="dialog.close()">关闭</button></header>
+      <section>
+        <h4>本地助手</h4>
+        <p>在个人项目和产品工作空间检索本机资料。按电脑系统选择一个版本。</p>
+        <div class="tool-row" v-for="pkg in packages" :key="pkg.id">
+          <div><strong>{{pkg.name}}</strong><small>{{pkg.file}}</small></div>
+          <a v-if="available?.includes(pkg.id)" :href="base+'/'+pkg.id" download :aria-label="'下载本地助手 '+pkg.name">下载</a>
+          <span v-else>{{!available?'检查中…':failed?'暂不可用':'暂未发布'}}</span>
+        </div>
+        <div class="lan-line" v-if="available&&packages.some(pkg=>!available.includes(pkg.id))">
+          <span role="status">{{failed?'获取安装包列表失败':'缺少安装包时请联系管理员'}}</span>
+          <button type="button" @click="refresh">重新检查</button>
+        </div>
+        <p class="lan-line" v-if="lan">首次安装请先生成绑定信息，已有设备可检查更新。
+          <button type="button" @click="$emit('devices')">设备管理</button>
+        </p>
+        <p v-else>打开项目的「本地资料」或「工作空间」，运行安装包并确认本站地址。</p>
+      </section>
+      <section>
+        <div class="tool-row">
+          <div><h4>语雀助手</h4><small>Chrome 扩展 · ZIP</small></div>
+          <a href="/static/kasiqa-yuque-extension.zip" download aria-label="下载语雀助手 Chrome 扩展">下载</a>
+        </div>
+        <p>解压后打开 Chrome 的扩展程序管理页，开启开发者模式，点「加载已解压的扩展程序」，选择 chrome-yuque 文件夹，核对工作台地址后授权。</p>
+      </section>
+      <small v-if="lan">内网 HTTP 下载未加密，请在安装前通过可信渠道核实来源。</small>
+    </dialog>`
 };

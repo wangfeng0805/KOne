@@ -382,6 +382,7 @@ const workbenchApp = createApp({
     UserMemoryDrawer:window.UserMemoryDrawer,
     HomeContext:window.HomeContext, ContextSuggestions:window.ContextSuggestions, ContextPolicy:window.ContextPolicy,
     LanManager:window.WorkspaceLan.Manager,
+    ToolDownloads:window.ToolDownloads,
     ProductWorkspace:window.ProductWorkspace.Panel,
     HomeActions:window.HomeActions, HomeDesk:window.HomeDesk, SmartImport:window.SmartImport, WorkReport:window.WorkReport, XiaokaLauncher:window.XiaokaLauncher, TestRail:window.TestRail, AgentHub:window.AgentHub,
     BusinessRules:window.BusinessRules, PlatformPanel:window.PlatformPanel, ScopeRules:window.ScopeRules, CoverageReview:window.CoverageReview,
@@ -1195,8 +1196,10 @@ const workbenchApp = createApp({
       if(a)items.push({id:'manage',label:'平台管理',tags:['管理后台']});
       return items;
     });
+    const downloadsOpen=ref(false);
     const personalItems=[
       {id:'devices',label:'设备管理',tags:['本地助手','绑定','安装','解绑']},
+      {id:'toolDownloads',label:'工具下载',tags:['本地助手','Windows','Mac','语雀助手','Chrome','安装包']},
       {id:'localMemory',label:'本地记忆',tags:['清空','浏览器','提示','偏好','补全']},
       {id:'memories',label:'我的记忆'},
       {id:'mySupport',label:'我的意见'},
@@ -1447,6 +1450,7 @@ const workbenchApp = createApp({
       featureState.id = featureState.scope = null;
       guideOpen.value = false;
       memoryOpen.value = false;
+      downloadsOpen.value = false;
       supportSection.value = '';
       Object.assign(aiHome,newHome());
       employees.splice(0, employees.length, {id: ++employeeSequence, name: '测试助手1', state: {}, progress: '待命'});
@@ -4034,6 +4038,7 @@ const workbenchApp = createApp({
       finally { systemParameters.saving = false; }
     }
     async function onUserCmd(cmd) {
+      if(cmd==='toolDownloads'){downloadsOpen.value=true;return}
       if(cmd==='devices'){lan.s.open=true;return}
       if (cmd==='localMemory'){ simple.settings=true;return; }
       if (cmd === 'memories') {
@@ -4296,7 +4301,7 @@ const workbenchApp = createApp({
       insightTab, openInsightTeam, decideTogether, refreshMatrix, recoverMatrix, refineMatrix, pauseMatrix, api, editorRules, taskProject, referenceCases, designSources, designLocked, bugIntake, startBug, quality, trace, citations,
       busy, interruptTurn, interruptPending, interruptJob, canRetry, retryJob, skipMissing, accepting, invertDrafts, discardDraft, pendingDraft, assertionReview,
       knowledge, knowledgeInput, filePicker, pickKnowledge, searchKnowledge, clearKnowledge, searchKinds,
-      guideOpen, openGuideDeferred, memoryOpen, modelMode, platformMode, personalMode, setModelMode,
+      downloadsOpen, guideOpen, openGuideDeferred, memoryOpen, modelMode, platformMode, personalMode, setModelMode,
       token, user, canDownloadOriginal, loginForm, loggingIn, login, logout, meta, libraryId, tree, treeRef, treeFilter, filterTreeNode, moduleId, totalAll,
       currentModulePath, formatHierarchy, levelOptions, onHierarchyLevelChange, applyCandidatePath,
       selectModule, addModule, renameModule, deleteModule,
