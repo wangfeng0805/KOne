@@ -151,16 +151,20 @@
         <home-actions ref="homeActionsRef" :api="api" :desk="desk" :library-id="libraryId" :state="aiHome" :can-qa="canQA"
           :parse-story="parseTestSource" @story="startQuickStory" @uploaded="openPrdJob"
           @knowledge="knowledge.productOpen=true"></home-actions>
+        <template #resume>
+          <button type="button" v-if="canQA" @click="enterQA('analysis')" title="打开小卡测试助手">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v12H9l-5 4zM8 9h8m-8 4h5"/></svg>继续对话
+          </button>
+        </template>
+        <template #pages>
+          <el-dropdown-item v-if="canPool" @click="navigate('links')">需求池</el-dropdown-item>
+          <el-dropdown-item @click="navigate('cockpit')">研发决策驾驶舱</el-dropdown-item>
+          <el-dropdown-item v-if="canQA" @click="enterQA('cases')">用例库</el-dropdown-item>
+          <el-dropdown-item v-if="mainNav.some(item=>item.id==='knowledge')" @click="navigate('knowledge')">知识库</el-dropdown-item>
+        </template>
       </home-desk>
       <el-alert v-if="aiHome.error && !aiHome.optionsOpen && desk.s.retry?.text!==aiHome.input" :title="aiHome.error" type="error"/>
       <p v-if="!aiCapabilities.length && !desk.actions.length">当前角色尚无已开放的对话能力，请联系管理员。</p>
-      <div class="ai-native-shortcuts">
-        <el-button v-if="canQA" @click="enterQA('analysis')">继续对话</el-button>
-        <el-button v-if="canPool" @click="navigate('links')">需求池</el-button>
-        <el-button @click="navigate('cockpit')">研发决策驾驶舱</el-button>
-        <el-button v-if="canQA" @click="enterQA('cases')">用例库</el-button>
-        <el-button v-if="mainNav.some(item=>item.id==='knowledge')" @click="navigate('knowledge')">知识库</el-button>
-      </div>
       <work-report :library-id="libraryId" @review="jumpToReview" @inbox-open="openInbox" :inbox-opened="inboxOpened" :simple="true" :active-job-id="jobId" @patrol="openPatrol" @patrol-update="patrolItems=$event" :user="user" :patrol-only="!aiCapabilities.length" :key="user.id" :api="api" :product-version="aiHome.turns.length" :busy="employeeLocked" :version="aiHome.reportVersion" :personal-version="aiHome.personalVersion" :live-tasks="liveTasks" @assistant="openAssistant" @roster="aiHome.workers=$event" @worker-changed="jobWorkerChanged" @retry-read="delegateStory" @resume="openReportTask"></work-report>
     </main>
     </div>

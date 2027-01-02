@@ -127,10 +127,10 @@ window.HomeActions = {
   },
   template:`
     <nav v-if="!menuOnly" aria-label="快捷操作" class="home-actions">
-      <button v-for="[key,name,desc,icon] in available" type="button" :key="key" :aria-label="name"
+      <button v-for="[key,name,desc,icon] in available" type="button" :key="key" :aria-label="name" :title="desc"
         :disabled="key!=='knowledge' && (desk.busy||state.reuseSaving||state.optionsOpen||submitting)" @click="open(key)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icon"/></svg>
-        <span><b>{{name}}</b><small>{{desc}}</small></span>
+        {{name}}
       </button>
     </nav>
     <el-dialog :model-value="!!panel" :title="title" width="min(94vw,600px)" class="home-picker"

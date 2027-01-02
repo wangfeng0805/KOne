@@ -136,6 +136,8 @@ node backend/tests/operation-guide.cjs
 
 ## 首页常用操作与产品知识问答
 
+`KONE-REG-149` 核对桌面和手机上的快捷操作。用测试、产品和研发账号分别打开「更多操作」，验证「快捷提问」和「常用页面」的权限。保留未发送的草稿，检查选择预设问题只提交该问题。有对话卡片或附件时，确认预设问题隐藏，仍能按权限进入常用页面和小卡测试助手。
+
 `KONE-REG-216` 至 `KONE-REG-220` 使用隔离库、不同岗位的账号、模拟禅道和私有对象存储。选用无客户项目的标准产品资料，把当前修订设为公开并授权 AI 和产品助手。保留未公开、仅一项授权、未分类、定制和已撤权样本作对照。单独检查云端传输授权和仅问答账号的摘要范围。延迟模型响应，核对回答前的步骤、引用本地原文与来源，检查写用例和写 PRD 的确认点、项目隔离和跨周版本。
 
 `KONE-REG-218` 用宽表格和多行单元格复现原文排版问题。引用落在单元格第二行时，检查「定位引用」能否高亮正确的表格行，并对照「原文」。在引用和本地原文分别检查可用的禅道原链接，另测只有编号、占位链接和仅问答账号。外部链接用模拟页面核对新窗口和目标地址，真实源站的登录与访问权限另验。
@@ -144,6 +146,7 @@ node backend/tests/operation-guide.cjs
 
 ```bash
 (cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_product_stream.py tests/test_product_citations.py tests/test_prd_publication.py tests/test_home_prd_job.py tests/test_home_requests.py tests/test_operation_guide.py tests/test_guide_updates.py)
+env -u DATABASE_URL KASIQA_TEST_MODE=1 KASI_PYTHON="$PWD/.venv/bin/python" node backend/tests/home-shortcuts.cjs
 node backend/tests/home-prd-upload.cjs
 node --test backend/tests/product-document.test.cjs
 (cd backend && env -u DATABASE_URL KASIQA_TEST_MODE=1 ../.venv/bin/python -B -m pytest -q tests/test_svg_preview.py)

@@ -431,7 +431,7 @@
   --home-gap:18px;flex:1;overflow:auto;padding:clamp(24px,4vh,56px) 24px;max-width:100%;
   background:radial-gradient(ellipse at 50% 0,#e6efff,transparent 65%),#f7f9fd
 }
-.ai-native-home>p,.ai-native-identity,.ai-native-shortcuts{text-align:center}
+.ai-native-home>p,.ai-native-identity{text-align:center}
 .ai-native-identity{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px 12px}
 .ai-native-wordmark{flex-basis:100%;font-size:11px;line-height:14px;font-weight:600;letter-spacing:3px;color:#46669b}
 .ai-native-wordmark strong{color:#2057c7;font-weight:750}
@@ -440,7 +440,6 @@
 .ai-native-identity p{margin:0;font-size:14px}
 .ai-native-composer,.ai-native-conversation{box-sizing:border-box;max-width:var(--home-width);margin:var(--home-gap) auto}
 .ai-native-composer{padding:18px 22px;background:white;border:1px solid #b6cdef;border-radius:18px;box-shadow:0 12px 45px #244c8612}
-.ai-native-shortcuts{margin:var(--home-gap) 0}
 .ai-native-conversation article{padding:18px;background:white;border:1px solid #e1e8f2;border-radius:12px;margin:12px 0}.ai-native-conversation article.user{background:#eaf1ff}
 
 .ai-start-row,.assign-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:14px}
@@ -627,8 +626,6 @@
   .ai-native-identity h1{font-size:22px}
   .ai-native-identity p{flex-basis:100%;font-size:13px}
   .ai-native-composer,.work-report{padding:14px}
-  .ai-native-shortcuts{display:flex;justify-content:center;flex-wrap:wrap;gap:8px}
-  .ai-native-shortcuts .el-button+.el-button{margin-left:0}
   .work-report .wr-group{padding:10px}
   .work-report .wr-heading{gap:6px}
   .work-report .wr-people{gap:12px}

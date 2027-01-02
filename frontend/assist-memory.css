@@ -9,6 +9,3 @@
 .assist-ghost:hover span{color:#2858ae}
 .assist-overlay .assist-ghost kbd[hidden]{display:none}
 @media(pointer:coarse){.assist-ghost kbd{font-size:0}.assist-ghost kbd::after{content:'补齐';font-size:11px}}
-.desk-start .desk-more{display:inline-flex;align-items:center;gap:6px;border-color:transparent;background:transparent;color:#566d8b}
-.desk-start .desk-more::after{content:'';width:5px;height:5px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
-.desk-start .desk-more[aria-expanded=true]::after{transform:translateY(1px) rotate(225deg)}

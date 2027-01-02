@@ -83,7 +83,6 @@ window.HomeDesk = (() => {
     setup(p,{emit,expose}){
       const pw=Vue.inject('productWorkspace',null);
       const local=Vue.inject('homeLocal',null);
-      const expanded=ref(false);
       const h=p.state, picker=ref(null), box=ref(null), dragging=ref(false), active=ref(null), doc=ref(null);
       const result=ref(null), sending=ref(false), selected=reactive({}), consent=ref(false);
       const panel=ref(''), search=ref(''), items=ref([]), loading=ref(false), problem=ref(''), editing=ref(null);
@@ -97,6 +96,11 @@ window.HomeDesk = (() => {
       });
       // 卡片仅在首页隐藏。保留原始顺序和结果，供追问、侧栏和「新对话」使用。
       const hasVisibleTurns=computed(()=>h.turns.some(turn=>!turn.dismissed));
+      // 仅在开始新对话时推荐问题。写 PRD 已有独立入口，页面导航始终保留。
+      const questions=computed(()=>doc.value||active.value||hasVisibleTurns.value ? [] :
+        p.desk.shortcuts.filter(a=>a.intent!=='prd'));
+      const progress=computed(()=>questions.value.find(a=>a.intent==='progress'));
+      const moreQuestions=computed(()=>questions.value.filter(a=>a!==progress.value));
       const enabled=computed(()=>p.capabilities.length>0||p.desk.actions.length>0);
       const hasChoices=computed(()=>Object.values(selected).some(v=>v.trim()));
       const accept=computed(()=>'.pdf,.docx,.md,.txt'+(p.canQa?',.xlsx,.csv':''));
@@ -273,9 +277,9 @@ window.HomeDesk = (() => {
         if(doc.value)return analyze(r.target);
         focus();
       }
-      return {pw,local,restart,expanded,icons,kinds,presets,panels,tools,documents,methods,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
+      return {pw,local,restart,progress,moreQuestions,icons,kinds,presets,panels,tools,documents,methods,prompts,h,active,doc,result,picker,box,dragging,accept,selected,
         busy,localOnly,enabled,consent,hasChoices,attach,detach,submit,clear,analyze,open,close,panel,search,problem,visible,
-        loading,editing,pick,remove,save,edit,sheet,title,dismiss,focus,hasVisibleTurns,
+        loading,editing,pick,remove,save,edit,sheet,title,dismiss,focus,
         importDoc:()=>sheet(toCSV(doc.value.file.name,result.value.cases))};
     },
     template:`
@@ -401,12 +405,31 @@ window.HomeDesk = (() => {
       </form>
       <slot v-if="!doc && !active && !localOnly" name="suggestions"></slot>
       <slot></slot>
-      <nav class="desk-start" v-if="desk.shortcuts.length && !doc && !active && !hasVisibleTurns" aria-label="常用工作">
-        <button v-for="action in (expanded ? desk.shortcuts : desk.shortcuts.slice(0,2)).filter(a=>a.intent!=='prd')" type="button" :disabled="busy" :key="action.intent"
-          @click="expanded=false;desk.ask(action.label,action.intent)">{{action.label}}</button>
-        <button type="button" class="desk-more" v-if="desk.shortcuts.length>2" :aria-expanded="expanded" @click="expanded=!expanded">
-          {{expanded?'收起提问':'更多提问'}}
+      <nav class="ai-native-shortcuts" aria-label="常用工作">
+        <button v-if="progress" type="button" :disabled="busy" @click="desk.ask(progress.label,progress.intent)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 17 6-6 4 4 8-9m-6 0h6v6"/></svg>{{progress.label}}
         </button>
+        <slot name="resume"></slot>
+        <el-dropdown ref="moreMenu" trigger="click" placement="bottom" popper-class="home-more-menu" max-height="min(300px, 48dvh)">
+          <button type="button" @keydown.esc.stop="$refs.moreMenu.handleClose()" @keydown.tab="$refs.moreMenu.handleClose()">
+            更多操作<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <li v-if="moreQuestions.length" role="group" aria-label="快捷提问">
+                <strong>快捷提问</strong>
+                <ul role="presentation">
+                  <el-dropdown-item v-for="action in moreQuestions" :key="action.intent" :disabled="busy"
+                    @click="desk.ask(action.label,action.intent)">{{action.label}}</el-dropdown-item>
+                </ul>
+              </li>
+              <li role="group" aria-label="常用页面">
+                <strong>常用页面</strong>
+                <ul role="presentation"><slot name="pages"></slot></ul>
+              </li>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </nav>
       <div class="desk-home-focus" v-if="desk.s.focus && !doc"><span>继续追问 · {{desk.s.focus}}</span>
         <button type="button" class="desk-link" @click="desk.clearScope()" :disabled="busy">清除范围</button></div>

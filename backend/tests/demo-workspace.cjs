@@ -110,12 +110,21 @@ async function rehearsal(run) {
         if(username==='pmo'){
           assert.equal(await remove.count(),0);
           await button('继续演示').click();
-          for(const [label,answer] of [['查研发进度','与我相关的需求共'],['近一周发版风险','计划中版本 5 个']]){
-            await button(label).click();
-            await page.getByText(answer,{exact:false}).first().waitFor();
-            await page.reload();
-          }
-          await button('研发决策驾驶舱').first().click();
+          const shortcuts=page.locator('.ai-native-shortcuts');
+          const more=shortcuts.getByRole('button',{name:'更多操作',exact:true});
+          const menu=page.locator('.home-more-menu:visible');
+          const item=name=>menu.getByRole('menuitem',{name,exact:true});
+          await shortcuts.getByRole('button',{name:'查研发进度',exact:true}).click();
+          await page.getByText('与我相关的需求共',{exact:false}).first().waitFor();
+          await page.reload();
+          await more.click();
+          await item('近一周发版风险').click();
+          await page.getByText('计划中版本 5 个',{exact:false}).first().waitFor();
+          await menu.waitFor({state:'hidden'});
+          await more.click();
+          await item('研发决策驾驶舱').waitFor();
+          assert.equal(await item('近一周发版风险').count(),0);
+          await item('研发决策驾驶舱').click();
           await page.getByRole('heading',{name:'研发决策驾驶舱'}).waitFor();
           await page.locator('.ki-panel').getByText(/星港票务/).first().waitFor();
         }else{

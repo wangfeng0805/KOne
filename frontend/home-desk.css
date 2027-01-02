@@ -108,17 +108,16 @@
 @media(max-width:400px){.hc-tools button:not(:first-child) svg{display:none}}
 
 /* 常用工作紧贴输入框。只显示有权限的操作，窄屏按两列换行。 */
-.home-actions{display:flex;max-width:var(--home-width);margin:0 auto var(--home-gap);gap:10px;flex-wrap:wrap}
-.home-actions button{flex:1 1 180px;display:flex;align-items:center;gap:12px;text-align:left;
+.home-actions{display:flex;max-width:var(--home-width);margin:0 auto;gap:10px;flex-wrap:wrap}
+.home-actions button{flex:1 1 0;display:flex;align-items:center;justify-content:center;gap:8px;
   min-width:0;cursor:pointer;color:#183963;border:1px solid #d5e1f3;background:#ffffffd9;
-  border-radius:12px;padding:12px 16px;font:inherit;transition:background .14s,border-color .14s}
-.home-actions button:first-child{background:#e4eeff;border-color:#b6cdfb;color:#174eae}
-.home-actions button:hover:not(:disabled){background:#f8fbff;border-color:#648fee}
+  border-radius:10px;min-height:44px;padding:8px;font:inherit;font-size:14px;font-weight:600;
+  transition:background .14s,border-color .14s}
+.home-actions button:hover:not(:disabled){background:#edf4ff;border-color:#8db1f2;color:#194fb7}
 .home-actions button:disabled,.quick-list button:disabled{cursor:default;opacity:.55}
-.home-actions svg{width:22px;height:22px;stroke:#295fca;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;fill:none;flex:none}
-.home-actions b,.home-actions small,.quick-list b,.quick-list small{display:block}
-.home-actions b{font-size:15px;line-height:1.4}
-.home-actions small,.home-picker small{font-size:12px;line-height:1.6;color:#546d90;margin-top:2px}
+.home-actions svg,.ai-native-shortcuts svg{width:19px;height:19px;stroke:#295fca;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;fill:none;flex:none}
+.quick-list b,.quick-list small{display:block}
+.home-picker small{font-size:12px;line-height:1.6;color:#546d90;margin-top:2px}
 .home-picker.el-dialog{padding:22px 24px;border-radius:15px;color:#203d62;max-height:88dvh;overflow:auto}
 .home-picker .el-dialog__title{font-size:19px;font-weight:650}
 .home-picker p{line-height:1.6;margin:0 0 12px}
@@ -146,17 +145,29 @@
 .quick-list [data-risk=就绪]{color:#087059}
 .local-prd-card p{padding:12px 16px;background:#f4f8ff;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:26vh;overflow:auto}
 .local-prd-card .el-button{margin-top:10px}
-.ai-native-home .ai-native-shortcuts{display:flex;justify-content:center;flex-wrap:wrap;gap:6px 15px;margin:8px auto}
-.ai-native-shortcuts .el-button{margin:0;height:26px;font-size:13px;border:0;color:#405b82;padding:0 6px;background:none}
-.ai-native-shortcuts .el-button:hover{color:#2155c6;text-decoration:underline}
-@media(max-width:880px){
+.ai-native-shortcuts{display:flex;align-items:center;justify-content:center;gap:12px;margin:8px auto 0}
+.ai-native-shortcuts button{display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  min-height:34px;padding:5px 10px;border:0;border-radius:8px;background:none;cursor:pointer;
+  color:#405b82;font:inherit;font-size:13px;line-height:1.5;white-space:nowrap}
+.ai-native-shortcuts svg{width:16px;height:16px;stroke:currentColor}
+.ai-native-shortcuts button:hover:not(:disabled),.ai-native-shortcuts button[aria-expanded=true]{color:#1b54bf;background:#e3edff}
+.ai-native-shortcuts button:disabled{opacity:.55;cursor:default}
+.ai-native-shortcuts button:focus-visible{outline:2px solid #3975e8;outline-offset:1px}
+.home-more-menu .el-dropdown-menu{display:flex;padding:8px}
+.home-more-menu [role=group]{min-width:132px;padding:0 4px;list-style:none}
+.home-more-menu [role=group]+[role=group]{border-left:1px solid #e1e8f2}
+.home-more-menu strong{display:block;font-size:12px;color:#607594;padding:6px 10px}
+.home-more-menu ul[role=presentation]{margin:0;padding:0}
+.home-more-menu .el-dropdown-menu__item{border-radius:6px;padding:7px 10px;line-height:20px;font-size:13px}
+@media(max-width:640px){
   .home-actions{gap:8px}
-  .home-actions button{flex-basis:calc(50% - 4px);padding:10px;gap:8px}
-  .home-actions b{font-size:14px}
-  .home-actions small{font-size:11px}
+  .home-actions button{flex-basis:calc(50% - 4px);gap:6px}
   .home-actions svg{width:18px;height:18px}
+  .ai-native-shortcuts{gap:4px}
+  .ai-native-shortcuts button{padding:6px;min-height:40px}
   .home-picker.el-dialog{padding:16px}
 }
+@media(max-width:380px){.ai-native-shortcuts>button svg{display:none}}
 
 .ai-native-home .hc-current{box-sizing:border-box;max-width:var(--home-width);margin:var(--home-gap) auto;padding:11px 16px;border:1px solid #d5e3fa;border-radius:12px;background:#f8fbff;color:#34527a;font-size:14px;overflow-wrap:anywhere}
 .hc-current>div{display:flex;align-items:center;gap:12px;justify-content:space-between}

@@ -115,6 +115,8 @@ window.WorkspaceAssistant = (() => {
       if (!text || home.busy || home.reuseSaving || s.navigating || home.optionsOpen) return;
       if (text.length>4000) { home.error='问题请控制在 4000 字以内。';return; }
       const seq=generation, origin=page.value, scope=s.context, library=libraryId.value;
+      // 快捷提问发送的是按钮上的问题，保留输入框中尚未提交的其他内容。
+      const keepDraft=origin==='home' && choice && home.input.trim() && home.input.trim()!==text;
       const source=parse(text);
       const field=document.activeElement;
       const remember=()=>window.AssistMemory?.remember('home',text);
@@ -172,7 +174,7 @@ window.WorkspaceAssistant = (() => {
           home.contextVersion++;
         }
         home.conversation='';
-        if (s.visible) s.input=''; else home.input='';
+        if (s.visible) s.input=''; else if(!keepDraft) home.input='';
         const result=data.mode==='local'?null:{...data,question:text,library};
         if(result && progress?.steps.length)result.progress={steps:progress.steps,elapsed:progress.elapsed};
         home.turns.push({role:'user',text},{role:'assistant',label:data.label,text:data.answer,result,localId});
@@ -191,11 +193,11 @@ window.WorkspaceAssistant = (() => {
         });
       } catch(e) {
         if(generation===seq && library===libraryId.value && page.value===origin){
-          if(progress?.retryable){
+          if(!keepDraft && progress?.retryable){
             home.input=text;
             s.retry={text,run:()=>ask(text,choice,model)};
           }
-          if(progress && e.status===429){
+          if(!keepDraft && progress && e.status===429){
             home.input=text;
             s.retry={text};
           }

@@ -1,9 +1,9 @@
-.desk-start,.desk-links,.desk-home-focus,.desk-panel header,.desk-panel footer>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.desk-start,.desk-home-focus{max-width:var(--home-width);justify-content:center;margin:0 auto 14px}
-.desk-start button,.desk-links button,.desk-reopen,.desk-primary{font:inherit;font-size:13px;line-height:1.5;background:white;color:#2456a7;padding:6px 12px;border:1px solid #ceddf5;border-radius:8px;cursor:pointer}
+.desk-links,.desk-home-focus,.desk-panel header,.desk-panel footer>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.desk-home-focus{max-width:var(--home-width);justify-content:center;margin:0 auto 14px}
+.desk-links button,.desk-reopen,.desk-primary{font:inherit;font-size:13px;line-height:1.5;background:white;color:#2456a7;padding:6px 12px;border:1px solid #ceddf5;border-radius:8px;cursor:pointer}
 .desk-links{margin-top:10px}
 .desk-links button{background:#f6f9ff}
-.desk-links button:hover,.desk-start button:hover,.desk-item:hover{border-color:#699bf4;background:#edf4ff}
+.desk-links button:hover,.desk-item:hover{border-color:#699bf4;background:#edf4ff}
 .desk-primary,.desk-links .desk-primary,.desk-reopen{background:#2158ce;color:white;border-color:#2158ce}
 .desk-links .desk-primary:hover,.desk-primary:hover,.desk-reopen:hover{background:#1747af}
 .desk-result,.desk-panel,.desk-home-focus{font-size:14px;line-height:1.55;color:#233e63;overflow-wrap:anywhere}
@@ -42,7 +42,7 @@
 .desk-scroll p{white-space:pre-line;margin:6px 0}
 .desk-question{background:#edf4ff;border-radius:8px;padding:8px 12px;margin:0 0 12px}
 .desk-reopen{bottom:36px;right:12px;box-shadow:0 3px 16px #1e499933}
-:is(.desk-panel,.desk-result,.desk-start) button:disabled{opacity:.55;cursor:default}
+:is(.desk-panel,.desk-result) button:disabled{opacity:.55;cursor:default}
 .skill-receipt{font-size:13px;line-height:1.65;margin-top:8px;color:#425979;overflow-wrap:anywhere}
 .skill-receipt summary{color:#2456a7;cursor:pointer;width:fit-content;max-width:100%}
 .skill-receipt summary:hover{text-decoration:underline}

@@ -159,7 +159,9 @@ def test_navigation_paths_in_manual(client):
         "product_workspace": ("研发管理 → 我的产品", "工作空间", "下载本地助手", "检查连接", "添加文件夹",
                               "解除授权", "上次查询", "查看变化", "已查阅", "确认发送", "允许本次发送到云端模型",
                               "AI Native 首页", "选择产品", "记住来源", "常用资料", "取消记忆"),
-        "navigation": ("首页", "首页概览", "返回首页", "传统风格", "AI Native 风格", "退出登录"),
+        "navigation": ("首页", "首页概览", "返回首页", "传统风格", "AI Native 风格", "退出登录",
+                       "查研发进度", "继续对话", "更多操作", "快捷提问", "常用页面", "悬停"),
+        "desk_assistant": ("更多操作 → 快捷提问", "近一周发版风险", "新对话"),
         "work_skills": ("工作方法", "搜索技能", "步骤", "智能推荐", "采纳", "忽略", "手动指定", "最多 3 项",
                         "直接处理", "新任务", "资料库", "账号", "头脑风暴", "需求澄清", "制定计划", "系统化排查",
                         "测试驱动", "反向评审", "多方案对比", "影响范围分析", "交付前验证", "复盘总结", "信息整理", "多角色评审"),
@@ -167,7 +169,7 @@ def test_navigation_paths_in_manual(client):
                     "查研发进度", "研发人员", "多个岗位", "通用提示", "文档技能"),
         "simple_workspace": ("个人设置 → 本地记忆", "个人设置 → 我的记忆", "Ctrl+K", "⌘K", "业务规则",
                              "新建测试计划", "多维统计报告", "长期未使用自动复核", "上传文档（含 Figma）"),
-        "rd_cockpit": ("需求中心 → 决策与度量 → 研发决策驾驶舱", "需求池权限"),
+        "rd_cockpit": ("需求中心 → 决策与度量 → 研发决策驾驶舱", "需求池权限", "更多操作 → 常用页面"),
         "ai_efficiency": ("需求中心 → 决策与度量 → AI 效能评估", "平台管理 → AI 观测与安全 → AI 效能评估"),
         "admin": ("AI 配置与调度", "AI 观测与安全", "系统管理", "文件与导出授权", "AI 安全事件", "AI 效能评估"),
         "product": ("首页 → 产品 Agent → 产品知识问答", "标准产品", "查看本地原文", "排版预览", "定位引用", "禅道原链接", "按 Esc 返回文档"),
@@ -193,6 +195,7 @@ def test_navigation_paths_in_manual(client):
                      "平台管理 → 组织与权限", "平台管理 → AI 安全治理", "平台管理 → Agent 管理", "平台管理 → AI 使用分析", "AI 使用分析 →"):
         assert obsolete not in manual
     assert {"admin", "simple_workspace", "feedback", "product", "desk_assistant", "home_files"} <= set(guide.BY_ID["navigation"]["related"])
+    assert "更多提问" not in manual
     assert {"simple_workspace", "home_files", "home_shortcuts", "roles"} <= set(guide.BY_ID["routing"]["related"])
     for key in ("navigation", "simple_workspace", "home_files", "home_shortcuts"):
         assert "work_sidebar" in guide.BY_ID[key]["related"]
@@ -225,6 +228,11 @@ def test_chapter_questions(client):
         ("navigation", "怎么退出登录？", "个人设置"),
         ("navigation", "个人设置里有哪些功能？", "我的意见"),
         ("navigation", "首页有哪些快捷操作？", "产品知识问答"),
+        ("navigation", "首页按钮的功能说明在哪里？", "悬停"),
+        ("navigation", "点快捷提问会发出我的草稿吗？", "草稿保留"),
+        ("navigation", "首页的更多操作里有什么？", "常用页面"),
+        ("navigation", "继续对话和左侧最近有什么区别？", "小卡测试助手"),
+        ("navigation", "首页的用例库和知识库去哪了？", "更多操作 → 常用页面"),
         ("work_skills", "首页推荐的技能会自动使用吗？", "采纳"),
         ("work_skills", "头脑风暴一直转圈，怎么停止生成或重试？", "重新生成"),
         ("work_skills", "为什么新对话也提示云端额度不足？", "北京时间零点"),
@@ -310,6 +318,9 @@ def test_chapter_questions(client):
         ("pool", "如何进入需求中心？", "研发决策驾驶舱"),
         ("demo_workspace", "怎么一键删除演示数据？", "确认删除"),
         ("demo_workspace", "独立演示站的账号和口令在哪里？", "主持人"),
+        ("demo_workspace", "如何用演示数据展示研发进度和发版风险？", "新对话"),
+        ("pool", "如何查看需求详情？", "更多操作 → 常用页面"),
+        ("rd_cockpit", "研发决策驾驶舱在哪里？", "更多操作 → 常用页面"),
         ("rd_cockpit", "为什么打开需求中心直接进入驾驶舱？", "需求池权限"),
         ("ai_efficiency", "在哪里查看 AI 效能评估？", "平台管理 → AI 观测与安全"),
         ("roles", "权限管理在哪里？", "下载原件"),
@@ -365,6 +376,9 @@ def test_chapter_questions(client):
         ("sources", "输入禅道号后为什么只回答问题？", "点击下方指令"),
         ("desk_assistant", "在首页怎么查需求进展和上线时间？", "目标发布日期"),
         ("desk_assistant", "首页怎么写 PRD？", "新建 PRD"),
+        ("desk_assistant", "怎么找回首页收起的常用问题？", "更多操作 → 快捷提问"),
+        ("desk_assistant", "上传文件后为什么看不到快捷提问？", "文档技能"),
+        ("desk_assistant", "首页怎么查近一周发版风险？", "快捷提问"),
         ("navigation", "首页有哪些常用操作？", "查版本状态"),
         ("home_files", "从首页写用例可以上传 PRD 吗？", "确认资料并分析"),
         ("desk_assistant", "怎么从首页选用户需求写 PRD？", "创建并编辑"),
@@ -898,6 +912,7 @@ def test_confident_questions_skip_clients_and_model_queue(client, monkeypatch):
         ("首页怎么同时提交多个测试问题？", "tabs"),
         ("首页怎么同时提交多个任务？", "tabs"),
         ("首页工作侧栏如何展开？", "work_sidebar"),
+        ("首页更多操作在哪里？", "navigation"),
         ("首页工作侧栏怎么查看更早的任务？", "work_sidebar"),
         ("怎么查看首页历史对话？", "work_sidebar"),
         ("怎么在首页手动指定技能？", "work_skills"),

@@ -58,7 +58,9 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     const home=page.locator('.ai-native-home');
     const input=home.locator('.hc-composer textarea');
     const hint=home.locator('.assist-ghost');
-    const click=name=>home.getByRole('button',{name,exact:true}).click();
+    const shortcuts=home.locator('.ai-native-shortcuts');
+    const more=shortcuts.getByRole('button',{name:'更多操作',exact:true});
+    const menu=page.locator('.home-more-menu:visible');
     const has=async word=>{
       await hint.waitFor({state:'visible'});
       assert.ok((await hint.innerText()).includes(word),await hint.innerText());
@@ -70,10 +72,15 @@ uvicorn.Server(uvicorn.Config(app, log_level='warning')).run(sockets=[sock])
     await page.goto(origin);
     await input.waitFor();
     assert.equal(await page.evaluate(()=>!!window.AssistMemory),true);
-    assert.equal(await home.locator('.desk-start button').count(),3);
-    await click('更多提问');
-    assert.ok(await home.locator('.desk-start button').count()>3);
-    await click('收起提问');
+    assert.equal(await shortcuts.getByRole('button').count(),3);
+    await input.fill('保留未提交的问题');
+    await more.click();
+    await menu.getByRole('menuitem',{name:'近一周发版风险',exact:true}).waitFor();
+    await menu.getByRole('menuitem',{name:'研发决策驾驶舱',exact:true}).waitFor();
+    await more.click();
+    await menu.waitFor({state:'hidden'});
+    assert.equal(await input.inputValue(),'保留未提交的问题');
+    assert.ok(!requests.includes('/api/home/assistant'));
 
     // A real response supplies the suggestion, Tab fills it, only Enter submits.
     const question='我今天有哪些待办？';
