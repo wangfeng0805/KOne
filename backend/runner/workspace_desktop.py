@@ -247,7 +247,19 @@ def self_test():
         device.verify = lambda *_: dict(scope="test", username="tester", name="Demo")
         def call(action, **kwargs):
             return device.execute(dict(action=action, nonce=device.challenge()["nonce"], ticket="test", **kwargs))
-        assert call("add", **call("choose"))["count"] == 2
+        result = call("add", **call("choose"))
+        if result["count"] != 2:
+            # Re-run against the two synthetic files only. Surface the exact
+            # packaging/OS error that a normal scan reports as skipped.
+            from workspace_index import _load, _stamp, _extract
+            for path in docs.iterdir():
+                stamp = _stamp(path.lstat())
+                with path.open("rb") as stream:
+                    opened = _stamp(os.fstat(stream.fileno()))
+                if stamp != opened:
+                    raise AssertionError((stamp, opened))
+                _extract(_load(path, None, stamp), path.suffix[1:])
+            raise AssertionError(result)
         assert len(call("search", query="KasiOne")["results"]) == 2
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             server.device = device
